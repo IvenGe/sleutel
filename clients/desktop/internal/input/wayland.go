@@ -568,13 +568,7 @@ func (w *Wayland) Scroll(dir string, amount int, mods []uint32) error {
 // keyboard it has now (TypeSyms): else nothing of it, and a NoKeys says why. The desktop tells no app which window has
 // the keyboard (into is 0 here): the agent decides every key on Wayland as typed into a terminal.
 func (w *Wayland) Type(ctx context.Context, text string, into uint32) error {
-	var desk *XDesk
-	if w.Desk != nil {
-		if d, err := w.Desk(); err == nil {
-			desk = &d
-		}
-	}
-	syms, err := TypeSyms(text, desk)
+	syms, err := TypeSyms(text, w.desk())
 	if err != nil {
 		return err
 	}
@@ -604,6 +598,9 @@ func (w *Wayland) Keys(ctx context.Context, groups [][]uint32, repeat int, into 
 	if err != nil {
 		return err
 	}
+	if err := KeysOn(groups, w.desk()); err != nil {
+		return err
+	}
 	for r := 0; r < max(repeat, 1); r++ {
 		for _, g := range groups {
 			if err := ctx.Err(); err != nil {
@@ -626,6 +623,18 @@ func (w *Wayland) Keys(ctx context.Context, groups [][]uint32, repeat int, into 
 		}
 	}
 	return nil
+}
+
+// desk is the keyboard the desktop types with now, as its XWayland server says it; nil where the client cannot read it.
+func (w *Wayland) desk() *XDesk {
+	if w.Desk == nil {
+		return nil
+	}
+	d, err := w.Desk()
+	if err != nil {
+		return nil
+	}
+	return &d
 }
 
 // Pointer is where Sleutel put the pointer in this session: a Wayland desktop tells no app where the pointer is.

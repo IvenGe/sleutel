@@ -9,6 +9,7 @@
 package input
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -36,35 +37,42 @@ func at(r []uint32, i int) uint32 {
 	return 0
 }
 
-// levelsOf are what key i makes at the three levels the desktop can reach (none, Shift, AltGr: mutter presses Shift for
-// the second and ISO_Level3_Shift for the third) in the group the keyboard is in; ok false in a third or fourth group,
-// which the core map does not hold. The core map gives the first group's two levels, the second group's two, then the
-// first group's third and fourth and the second group's; a key of one group repeats it in the second's columns. A
-// letter whose second level is none has its capital there (the X protocol's rule).
-func (m Keymap) levelsOf(i int) (l [3]uint32, ok bool) {
+// levelsOf are what key i makes at its first four levels (none, Shift, AltGr, Shift+AltGr) in the group the keyboard
+// is in; ok false in a third or fourth group, which the core map does not hold. The core map gives the first group's
+// two levels, the second group's two, then the first group's third and fourth and the second group's; a key of one
+// group repeats it in the second's columns. The levels are the layout's own: the desktop reads no capital into a key
+// that has none (the old X rule for a second level left empty holds only for X clients).
+func (m Keymap) levelsOf(i int) (l [4]uint32, ok bool) {
 	r := m.row(i)
 	single := len(r) < 4 || (r[2] == 0 && r[3] == 0) || (r[2] == r[0] && r[3] == r[1])
 	switch {
-	case m.Group == 0 || single:
-		l = [3]uint32{at(r, 0), at(r, 1), at(r, 4)}
+	case m.Group == 0:
+		return [4]uint32{at(r, 0), at(r, 1), at(r, 4), at(r, 5)}, true
+	case m.Group == 1 && single && at(r, 6) == 0 && at(r, 7) == 0:
+		return [4]uint32{at(r, 0), at(r, 1), at(r, 4), at(r, 5)}, true
 	case m.Group == 1:
-		l = [3]uint32{r[2], r[3], at(r, 6)}
-	default:
-		return l, false
+		return [4]uint32{r[2], r[3], at(r, 6), at(r, 7)}, true
 	}
-	if l[1] == 0 {
-		l[1] = upperOf(l[0])
-	}
-	return l, true
+	return l, false
 }
 
-// level is the key and the level (0 to 2) that make a keysym in the keyboard's group, the lowest level first; ok false
-// where no key does.
+// level is the key and the level (0 to 2) the desktop types a keysym with. GNOME (mutter's notify_keyval) takes the
+// first key, in the order of their codes, that has it at any level of the keyboard's group, and presses Shift for the
+// second level and ISO_Level3_Shift (AltGr) for the third; a fourth it does not reach, and it would press that key
+// without either, so typing another character. ok false where no key has it, or where that first one has it on its
+// fourth level.
 func (m Keymap) level(sym uint32) (key, level int, ok bool) {
-	for lv := 0; lv < 3; lv++ {
-		for i := 0; i < m.count(); i++ {
-			if l, readable := m.levelsOf(i); readable && sym != 0 && l[lv] == sym {
-				return i, lv, true
+	if sym == 0 {
+		return 0, 0, false
+	}
+	for i := 0; i < m.count(); i++ {
+		l, readable := m.levelsOf(i)
+		if !readable {
+			continue
+		}
+		for lv, s := range l {
+			if s == sym {
+				return i, lv, lv < 3
 			}
 		}
 	}
@@ -98,7 +106,7 @@ func keysymOf(r rune) (int32, bool) {
 	return WaylandSym(s), true
 }
 
-// listOf names characters for the person: each once, in order, a line break and a tab by name.
+// listOf names characters for the person: each once, in order, a space, a line break and a tab by name.
 func listOf(rs []rune) string {
 	var out []string
 	seen := map[rune]bool{}
@@ -110,11 +118,61 @@ func listOf(rs []rune) string {
 		switch r {
 		case ' ':
 			out = append(out, "the space")
+		case '\n', '\r':
+			out = append(out, "the line break")
+		case '\t':
+			out = append(out, "the tab")
 		default:
 			out = append(out, string(r))
 		}
 	}
 	return strings.Join(out, ", ")
+}
+
+// KeysOn says whether the desktop presses every key of a key step (groups of X keysyms, as Keys takes them) with the
+// keyboard desk says: each at one of the three levels it reaches, in the layout the person is in now. A NoKeys names
+// the ones it would drop; nil where the layout cannot be read (desk nil), as the keys of a chord are named keys.
+func KeysOn(groups [][]uint32, desk *XDesk) error {
+	if desk == nil || desk.Map.Group > 1 {
+		return nil
+	}
+	var missing []string
+	seen := map[int32]bool{}
+	for _, g := range groups {
+		for _, k := range g {
+			sym := WaylandSym(k)
+			if _, _, ok := desk.Map.level(uint32(sym)); ok || seen[sym] {
+				continue
+			}
+			seen[sym] = true
+			missing = append(missing, symName(sym))
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return &NoKeys{Words: "Your keyboard layout has no key for " + strings.Join(missing, ", ") + ", and your desktop presses only keys the layout has, so Sleutel pressed nothing of this step."}
+}
+
+// symName names a keysym for the person: the character it types, or its X name (Control_L, Delete), as the key
+// action takes them.
+func symName(sym int32) string {
+	switch {
+	case sym > 0x20 && sym < 0x7f, sym >= 0xa0 && sym <= 0xff:
+		return string(rune(sym))
+	case sym&0x7f000000 == 0x01000000:
+		return string(rune(sym & 0xffffff))
+	}
+	name := ""
+	for n, s := range names {
+		if int32(s) == sym && (name == "" || n < name) {
+			name = n
+		}
+	}
+	if name == "" {
+		return fmt.Sprintf("the key U+%04X", sym)
+	}
+	return name
 }
 
 // TypeSyms are the keysyms that type a text on a Wayland desktop whose keyboard desk says (nil where the client cannot
@@ -147,12 +205,12 @@ func TypeSyms(text string, desk *XDesk) ([]int32, error) {
 			continue
 		}
 		if desk.Caps && cased(r) {
-			// Caps Lock turns the case of a letter of the first two levels of its key; the other case, on the same key at
-			// the other of those levels, comes out as this one. A letter of the third level, or one whose other case is
-			// on no such key, would come out in a case nobody can tell.
+			// Caps Lock turns the case of a letter of the first two levels of its key; the other case, which the desktop
+			// finds on the same key at the other of those levels, comes out as this one. A letter of the third level, or
+			// one whose other case the desktop would take from another key, would come out in a case nobody can tell.
 			o, _ := keysymOf(other(r))
-			l, _ := desk.Map.levelsOf(key)
-			if lv > 1 || l[1-lv] != uint32(o) {
+			okey, olv, ok := desk.Map.level(uint32(o))
+			if lv > 1 || !ok || okey != key || olv != 1-lv {
 				turned = append(turned, r)
 				continue
 			}

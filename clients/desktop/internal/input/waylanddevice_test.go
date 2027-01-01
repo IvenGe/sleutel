@@ -240,7 +240,8 @@ func TestTypingIsAKeysymDownAndUpACharacterAndKeysArePressedTogetherInTurn(t *te
 	d := newDevice(r)
 	// A layout with €, as the desktop types only what the layout the person is in has (layout_test.go).
 	d.Desk = func() (XDesk, error) {
-		return XDesk{Map: layout(0, map[int][]uint32{38: {'a', 'A', 'a', 'A'}, 26: {'e', 'E', 'e', 'E', 0x20ac, 0}, 36: {0xff0d, 0, 0xff0d, 0}})}, nil
+		return XDesk{Map: layout(0, map[int][]uint32{38: {'a', 'A', 'a', 'A'}, 26: {'e', 'E', 'e', 'E', 0x20ac, 0}, 36: {0xff0d, 0, 0xff0d, 0},
+			37: {0xffe3, 0, 0xffe3, 0}, 119: {0xffff, 0, 0xffff, 0}})}, nil
 	}
 	d.Begin(context.Background())
 	defer d.End()

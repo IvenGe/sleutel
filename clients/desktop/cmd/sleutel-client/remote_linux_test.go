@@ -152,12 +152,16 @@ func TestABatchOnGNOMEWaylandOpensTheDesktopsSessionDoesItsStepsAndClosesIt(t *t
 	if r := srv.of(t, "j-shotshot0001"); r.Status != "done" || r.Image == nil || r.Image.W != 192 {
 		t.Fatalf("%+v", r)
 	}
-	// A layout with h, é and €, as XWayland would say it: the desktop types only what the layout the person is in has.
+	// A layout with h, é, €, Ctrl, a and Return, as XWayland would say it: the desktop types and presses only what the
+	// layout the person is in has.
 	c.desk.hands.(*input.Wayland).Desk = func() (input.XDesk, error) {
 		syms := make([]uint32, 2*248)
 		copy(syms[(43-8)*2:], []uint32{'h', 'H'})
 		copy(syms[(19-8)*2:], []uint32{0xe9, 0xc9})
 		copy(syms[(26-8)*2:], []uint32{0x20ac, 0})
+		copy(syms[(37-8)*2:], []uint32{0xffe3, 0})
+		copy(syms[(38-8)*2:], []uint32{'a', 'A'})
+		copy(syms[(36-8)*2:], []uint32{0xff0d, 0})
 		return input.XDesk{Map: input.Keymap{Min: 8, Per: 2, Syms: syms}}, nil
 	}
 	n := len(fake.Calls())

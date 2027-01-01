@@ -53,6 +53,16 @@ func TestSleutelTypesOnlyWhatTheKeyboardLayoutHas(t *testing.T) {
 	if _, err := TypeSyms("a", &XDesk{Map: two}); !errors.As(err, &no) {
 		t.Errorf("the first layout's letter, while in the second: %v", err)
 	}
+	// GNOME takes the first key, in the order of their codes, that has a keysym at any level, and reaches only three
+	// levels (none, Shift, AltGr): on a key's fourth level (Shift+AltGr) it would type that key's first one instead.
+	// And it reads the levels the layout has, not the old X rule that a capital goes with a small letter.
+	fourth := layout(0, map[int][]uint32{10: {'1', '!', '1', '!', 0xb9, 0xa1}, 19: {0xa1, 0, 0xa1, 0}, 56: {'b', 0, 'b', 0}})
+	if _, err := TypeSyms("¡", &XDesk{Map: fourth}); !errors.As(err, &no) {
+		t.Errorf("a keysym GNOME finds first on a fourth level: %v", err)
+	}
+	if _, err := TypeSyms("B", &XDesk{Map: fourth}); !errors.As(err, &no) {
+		t.Errorf("a capital the layout does not have: %v", err)
+	}
 	// A layout the client cannot read (no XWayland): plain letters, digits and signs only.
 	if syms, err := TypeSyms("ls -la ~/Mail\tx\n", nil); err != nil || len(syms) != 16 {
 		t.Errorf("plain text: %#x %v", syms, err)
@@ -93,5 +103,27 @@ func TestTheDeviceTypesNothingOfATextTheLayoutCannotType(t *testing.T) {
 	}
 	if got := r.seen(); len(got) != 0 {
 		t.Errorf("sent %q", got)
+	}
+}
+
+// A key step too: GNOME drops a key the layout the person is in has not (Ctrl+A while a Russian layout is on), so
+// nothing of the step is pressed, and the step says which.
+func TestTheDevicePressesNoKeyOfAStepTheLayoutLacks(t *testing.T) {
+	r := newRemote()
+	ru := layout(1, map[int][]uint32{37: {0xffe3, 0, 0xffe3, 0}, 38: {'a', 'A', 0x6c6, 0x6e6}, 36: {0xff0d, 0, 0xff0d, 0}})
+	d := &Wayland{Start: func(context.Context, string) (Remote, string, error) { return r, "", nil }, Desk: func() (XDesk, error) { return XDesk{Map: ru}, nil }}
+	if err := d.Begin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	err := d.Keys(context.Background(), [][]uint32{{0xff0d}, {0xffe3, 'a'}}, 1, 0)
+	var no *NoKeys
+	if !errors.As(err, &no) || !strings.Contains(err.Error(), "no key for a,") || strings.Contains(err.Error(), "Control") {
+		t.Errorf("%v", err)
+	}
+	if got := r.seen(); len(got) != 0 {
+		t.Errorf("sent %q", got)
+	}
+	if err := d.Keys(context.Background(), [][]uint32{{0xffe3, 0x6c6}}, 1, 0); err != nil {
+		t.Errorf("the layout's own key: %v", err)
 	}
 }

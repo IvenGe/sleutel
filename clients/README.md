@@ -312,7 +312,10 @@ compositor, and never answers or hides the desktop's dialogs: they are your answ
     letter, so the client sends the other case of such a letter and it comes out as asked; a letter whose case Caps
     Lock would turn in a way the client cannot tell (one on the third level, AltGr) is not typed, and the step says
     `Caps Lock is on, ...`. Keys and chords (Ctrl+A) go as their keysyms, modifiers let go at the end, also when a
-    batch stops half way.
+    batch stops half way; a key step the layout has no key for (Ctrl+A while a Russian layout is on) is pressed not at
+    all and names the key. XWayland hears which layout is on and whether Caps Lock is on from the desktop while one of
+    its windows has the keyboard, so after you switch the layout in another app it may still say the one before; the
+    owner's checklist covers that.
   - **Taking the choice back.** Turn the mouse and keyboard Off in the Terms page: the client forgets the restore
     token, so the desktop asks again the next time. Or take it back in your desktop's privacy settings where it lists
     remote interaction, or end the sharing in GNOME's top-bar mark while Sleutel acts. The desktop keeps a remembered
@@ -376,7 +379,10 @@ For this version of that list, on GNOME 50 and on KDE Plasma 6.x, each signed in
     monitors in a 2×2 grid and only one chosen in the desktop's dialog, a batch is refused as sharing other screens;
     typing `é €` in a text editor with a layout that has both (German, say) types them, and with a US layout types
     nothing and names them; typing `Ab` with Caps Lock on types `Ab`; with a second layout (us,ru) switched to the
-    second, typing `ф` types it; pressing Ctrl+A does what it says.
+    second while a Wayland app (GNOME Text Editor, Kate) has the keyboard, typing `ф` should type it (nothing at all,
+    or `a`, means XWayland still said the first layout: write down which); with Caps Lock turned on while such an app
+    has the keyboard, typing `Ab` should type `Ab` (`aB` means XWayland did not hear Caps Lock: write it down);
+    pressing Ctrl+A does what it says, and with the Russian layout on is refused and names `a`.
 11. The stop key: the desktop's dialog for the shortcut shows at the client's start; once bound, the key stops and
     pauses Sleutel while another app has the keyboard, and the Terms page and the tray line name the key the desktop
     shows (also after you change it in the desktop's settings) and no longer say to use the tray.
