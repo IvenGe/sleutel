@@ -1391,6 +1391,11 @@ What only the owner can show, on the machines this repository cannot run:
   but those of the files the workflow signed;
 - on a real phone, the update notice: the Updates notification, Open the release page and Not now, and installing the
   release's APK over the app (Android, Updates in the Android section).
+- the signing commands of Making a release, step 5, with the owner's own certificates (none is here): the osslsigncode
+  line on each Windows zip (then `./sleutel-sign verify … --files` passes and a signed Windows client takes the update),
+  and, with a Developer ID, the `rcodesign sign` and `rcodesign notary-submit` lines of the pinned rcodesign version
+  (their options as `--help` names them), after which `codesign --verify --deep --strict` and `spctl --assess` pass on
+  a Mac and a signed Mac client takes the update.
 
 ## Making a release (the owner)
 
