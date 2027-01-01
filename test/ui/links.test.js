@@ -68,3 +68,50 @@ test('a file larger than the limit is not read, also when an older server sends 
   assert.ok((await stepsOf()).includes('Could not read reports.example | Many pages are being read on this server right now. Try again in a moment.'), JSON.stringify(await stepsOf()));
   await ui.page.unroute('**/api/fetch');
 });
+
+// IMPROVE3 note 10 (errors-3, recent-1): with a Sleutel server the page reads a link through it only. When the server
+// answers with a page of nginx in its place, with the sign-in page of Cloudflare Access (a sign-in that ran out), or not
+// at all, the step says so, in the form 'Could not read <host>: <reason>', and the linked site gets no request from the
+// browser, which would tell it who reads it and fail anyway. Only a page without a Sleutel server reads a site straight
+// from the browser, as before.
+test('a link the Sleutel server cannot read now says why, and is never read straight from the browser while the page has a server', async () => {
+  const page = ui.page, NGINX = '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>';
+  let direct = 0;
+  await page.route('https://example.test/**', r => { direct++; return r.abort('blockedbyclient'); });
+  const ANSWERS = [
+    ['a page of nginx', r => r.fulfill({ status: 502, contentType: 'text/html', body: NGINX }), 'the Sleutel server did not answer properly (error 502); send the message again in a moment'],
+    ['the sign-in page', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2Fapi%2Ffetch' }, body: '' }), 'you are signed out of this site; open this site in another tab to sign in again'],
+    ['the API\'s own 401', r => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'Not signed in through Cloudflare Access', detail: 'no header' }) }), 'you are signed out of this site; open this site in another tab to sign in again'],
+    ['no answer', r => r.abort('connectionrefused'), 'the Sleutel server could not be reached'],
+  ];
+  try {
+    for (const [what, answer, why] of ANSWERS) {
+      await page.route('**/api/fetch', answer);
+      await ui.say(`say: Noted ${what}.\n\nWhat is on https://example.test/a?`);
+      await ui.reply(/Noted/);
+      assert.deepEqual(await stepsOf(), ['Could not read example.test | ' + why], what);
+      assert.equal(direct, 0, what + ': no request to the linked site');
+      await page.unroute('**/api/fetch');
+    }
+  } finally { await page.unroute('**/api/fetch').catch(() => {}); await page.unroute('https://example.test/**'); }
+  // A page without a Sleutel server (the API is not there): the site is read straight from the browser, where it lets
+  // a browser read it.
+  await page.route('**/api/fetch', r => r.abort('connectionrefused'));
+  await page.route('https://example.test/**', r => { direct++; return r.fulfill({ status: 200, contentType: 'text/html', headers: { 'access-control-allow-origin': '*' }, body: page0('<h1>Notes</h1><p>The notes of the meeting are here.</p>') }); });
+  try {
+    const got = await ui.sl(async () => {
+      const { SYNC } = await import('/app/core/sync.js'), { readLinks } = await import('/app/features/links.js');
+      const on = SYNC.on; SYNC.on = () => false;
+      try {
+        const last = { role: 'user', content: [{ type: 'text', text: 'What is on https://example.test/b?' }] }, steps = [];
+        await readLinks({ id: 'no-server' }, [last], s => { steps.push(s); return s; }, () => {}, new AbortController().signal);
+        return { steps: steps.map(s => `${s.label} | ${s.reason}`), read: last.content.map(b => b.fileName || '').filter(Boolean), text: last.content[0].text };
+      } finally { SYNC.on = on; }
+    });
+    assert.deepEqual(got.steps, ['Read example.test | Notes - Example']);
+    assert.deepEqual(got.read, ['https://example.test/b']);
+    assert.match(got.text, /The notes of the meeting are here\./);
+    assert.equal(direct, 1);
+  } finally { await page.unroute('**/api/fetch'); await page.unroute('https://example.test/**'); }
+});
+const page0 = body => `<!DOCTYPE html><html><head><title>Notes - Example</title></head><body>${body}</body></html>`;

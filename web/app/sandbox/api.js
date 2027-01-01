@@ -3,6 +3,7 @@ import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { renderModes } from '../ui/modes.js';
 import { isDeviceKey } from '../paired/registry.js';
+import { SIGNED_OUT_ELSEWHERE } from '../core/server.js';
 import { chatComputers, envNet, envPkgs, NET_TEXT } from './envs.js';
 
 // Why the sandbox of the server cannot run commands now, from the last answer to sbxLoad: '' (it answered, or it was not
@@ -23,16 +24,26 @@ const NEVER_REACHED = [521, 523, 525, 526];
 // A request that got no answer at all and was not stopped (no connection, or one that broke before the answer came)
 // says so in the words of the page, never the browser's own ('Failed to fetch'): unreached, without a status. Whether
 // it reached the server first, the page cannot tell (lostWhy). A Stop stays an AbortError.
+// A sign-in to this site that ran out, read as core/server.js api() and chat/api.js apiError read it: Cloudflare Access
+// answers with a redirect to its sign-in page, which comes back unfollowed (redirect: 'manual', opaqueredirect), or the
+// API answers 401 with no type of error (api/lib/app.js: 'Not signed in through Cloudflare Access'). The request never
+// reached the Sleutel server, so nothing ran: auth, without a status, in the words for a place that a reload would end
+// (a command of a reply, the terminal), which core/server.js serverWords gives for Settings as the words of a reload.
+// The runner's own 401 ('no': the API and the runner do not agree on RUNNER_TOKEN), which the API passes on, is a
+// refusal of the server, not a sign-in.
+const signedOut = () => Object.assign(new Error(SIGNED_OUT_ELSEWHERE), { auth: true });
 export async function sbxCall(route, body, signal) {
   let res;
   try {
-    res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
+    res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', redirect: 'manual', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
   } catch (e) {
     if ((e && e.name === 'AbortError') || (signal && signal.aborted)) throw e;
     throw Object.assign(new Error('the Sleutel server could not be reached'), { unreached: true });
   }
+  if (res.type === 'opaqueredirect') throw signedOut();
   let notJson = false;
   const j = await res.json().catch(() => { notJson = true; return { error: `HTTP ${res.status}` }; });
+  if (res.status === 401 && !(j && j.error && typeof j.error === 'object' && j.error.type) && !(j && j.error === 'no')) throw signedOut();
   // lost: the server says the command may have run although it could not give its answer (api/lib/sandbox.js). A 5xx
   // that is no JSON is not an answer of the API (its own failures are JSON, api/lib/http.js listener) but a page of what
   // stands in front of it: nginx's 502, 503 or 504 (the API restarted while the command ran, say), or Cloudflare's 520 to
@@ -53,9 +64,10 @@ export async function sbxCall(route, body, signal) {
 // request that got no answer while the browser was online (online: read before it went) may have, as the connection
 // can break after it went; so may one the server says it lost (a 504 or 502 with lost, api/lib/sandbox.js) and one a
 // page of nginx or Cloudflare answered (sbxCall). It sets err.lost and err.why for those, and gives err back. Offline
-// when it went, nothing left this device: err is what it was.
+// when it went, nothing left this device: err is what it was. So is a sign-in that ran out (sbxCall: auth), which the
+// Sleutel server never got.
 export function lostWhy(err, online) {
-  if (!err || typeof err !== 'object') return err;
+  if (!err || typeof err !== 'object' || err.auth) return err;
   if (online && !err.status && (err.unreached || err.name === 'TypeError')) { err.lost = true; if (!err.why) err.why = 'the connection to the Sleutel server broke'; }
   if (err.lost && !err.why && err.status === 504) err.why = 'it did not answer in time';
   if (err.lost && !err.why && err.status === 502) err.why = 'it stopped answering while the command ran';

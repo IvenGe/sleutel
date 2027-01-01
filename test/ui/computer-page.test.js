@@ -1052,4 +1052,42 @@ test('the refusals of the API of 500 and more keep their words in Stop all and t
   }
 });
 
+// IMPROVE3 note 10 (recent-1): a sign-in to this site that ran out answers with a redirect to the sign-in page of
+// Cloudflare Access, which the page does not follow, or the API answers 401 with no type of error: Stop all and the Setup
+// log say so, and that a reload signs in again (Settings keeps nothing a reload would lose), never that the Sleutel
+// server could not be reached. The runner's own 401 (the API and the runner do not agree on RUNNER_TOKEN), which the API
+// passes on, is a refusal of the server, not a sign-in.
+test('signed out of this site, Stop all and the Setup log say to reload the page to sign in again', async () => {
+  const SIGNED_OUT = 'You are signed out of this site. Reload the page to sign in again.';
+  const ANSWERS = [['a redirect to the sign-in page', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2Fapi%2Fsandbox%2Fstop' }, body: '' }), SIGNED_OUT],
+    ['the API\'s own 401', r => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'Not signed in through Cloudflare Access', detail: 'no header' }) }), SIGNED_OUT],
+    ['the runner\'s 401', r => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'no' }) }), 'The Sleutel server refused this (error 401).']];
+  await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-signed-out' })] });
+  try {
+    for (const [what, answer, want] of ANSWERS) {
+      await page.route('**/api/sandbox/stop', answer);
+      await computer();
+      await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+      await button('Stop all', running()).click();
+      await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+      await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && document.getElementById('toast').textContent, null, { timeout: 10000, polling: 50 });
+      assert.equal(await page.evaluate(() => document.getElementById('toast').textContent), want, 'Stop all, ' + what);
+      await page.unroute('**/api/sandbox/stop');
+      await page.route('**/api/sandbox/log', answer);
+      await computer();
+      await option('Default · sandbox of one chat', 'Setup log');
+      await page.waitForFunction(() => { const d = document.getElementById('panel'); return d.open && !/Loading…/.test(d.innerText); }, null, { timeout: 10000, polling: 50 });
+      assert.equal(await page.locator('#pnBody').innerText(), want, 'the Setup log, ' + what);
+      await page.unroute('**/api/sandbox/log');
+      await page.evaluate(() => { for (const id of ['panel', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); } });
+    }
+  } finally {
+    await page.unroute('**/api/sandbox/stop').catch(() => {});
+    await page.unroute('**/api/sandbox/log').catch(() => {});
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await page.evaluate(() => { const d = document.getElementById('panel'); if (d.open) d.close(); });
+    await closeSettings();
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

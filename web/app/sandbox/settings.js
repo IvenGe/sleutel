@@ -281,7 +281,7 @@ function serverFold(info, body, opened) {
     warns = true;
     note('This server runs an older sandbox that only knows the default environment. Run install.sh on the server again to use environments.');
     const b = pbtn('Remove my sandboxes', async () => {
-      try { await sbxCall('stop', {}); sbxState.clear(); toast('All your sandboxes were removed.'); } catch { toast('The server could not be reached.'); }
+      try { await sbxCall('stop', {}); sbxState.clear(); toast('All your sandboxes were removed.'); } catch (err) { toast(actFailed(err)); }
       if (body.isConnected) fillRunning(body, true);
     }, 'btn btn-small');
     b.style.marginTop = '8px'; box.appendChild(b);

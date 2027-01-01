@@ -5,6 +5,7 @@ import { $, el, isSmall, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { S } from '../core/settings.js';
+import { SIGNED_OUT_ELSEWHERE } from '../core/server.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { commandAsShown, hardToSee, uiOf } from '../ui/steps.js';
@@ -615,6 +616,9 @@ const WITH_PLACEHOLDERS = 'Ran with placeholders for private values (privacy mas
 const CUT_OFF = 'The server kept only the first part of the output';
 /* ---- the commands of a round ---- */
 export const LIMIT_TEXT = `Not run: the limit of ${SANDBOX_MAX_ROUNDS} command rounds for one reply was reached. Give your answer now with what you have.`;
+// What the model is told of a command the page could not send as the sign-in to this site ran out (runOn).
+const SIGNED_OUT_TEXT = 'Not run: the user is signed out of this site and has to sign in again in another tab. Nothing reached the sandbox. '
+  + 'Do not run this or other commands until the user says they signed in.';
 const SCREEN_LIMIT_TEXT = `Not run: the limit of ${SCREEN_MAX_ROUNDS} rounds of commands and screen actions for one reply was reached. Give your answer now with what you have.`;
 // The rounds a reply may take: more when it offers a screen (chat/send.js).
 export const roundsFor = offer => offer && offer.screen ? SCREEN_MAX_ROUNDS : SANDBOX_MAX_ROUNDS;
@@ -991,6 +995,14 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
       Object.assign(st, { error: `Sleutel lost the answer of the sandbox (${why}), so this command may have run`, stopped: true, lost: true, done: true });
       if (whyReplaced()) st.note = whyReplaced(); queue();
       return `${lead}Sleutel did not get the answer of the sandbox (${why}): the command may have run, in part or to its end, or not at all. Check what it did (look at its files, or at what runs) before you run it again.`;
+    }
+    // A sign-in to this site that ran out (sandbox/api.js sbxCall: auth): the request never reached the Sleutel server,
+    // so the command did not run. The step says to sign in from another tab, where a reload would end this reply, and the
+    // line above the steps counts it as not run (ui/step-lines.js). The model is told to run nothing more until then:
+    // every command would be refused the same way.
+    if (err.auth) {
+      Object.assign(st, { error: SIGNED_OUT_ELSEWHERE, done: true }); if (whyReplaced()) st.note = whyReplaced(); queue();
+      return `${lead}${SIGNED_OUT_TEXT}`;
     }
     // The runner's own words for a sandbox or program that Docker did not make in time (runner/lib/run.js answers 504
     // with them) say already that the command did not run: they go as they are, not after the words that say it again.

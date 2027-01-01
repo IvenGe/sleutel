@@ -3,6 +3,7 @@ import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
+import { SIGNED_OUT_ELSEWHERE } from '../core/server.js';
 import { app } from '../core/app.js';
 import { usedIn } from '../core/computers.js';
 import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from '../paired/registry.js';
@@ -151,10 +152,13 @@ export function openTerminal(e, chat) {
       if (blocked.length) line('refused by the network list: ' + blocked.join(', '));
     } catch (err) {
       // An answer lost on its way (a connection that broke, a page of nginx in its place): the command may have run. Any
-      // other failure but a Stop left it unrun: not sent (offline), refused by the server, or before it (the environment).
+      // other failure but a Stop left it unrun: not sent (offline), refused by the server, or before it (the environment),
+      // or a sign-in to this site that ran out (sandbox/api.js sbxCall: auth), which the terminal says to renew in another
+      // tab, as a reload would close it.
       if (err.name !== 'AbortError' && !err.lost) io.unsent = true;
       line(err.name === 'AbortError' ? (sbxHas('stop') ? 'stopped' : 'no longer waiting; on this server the command itself can run on until its time is up')
-        : err.lost ? `Sleutel lost the answer of the sandbox (${err.why || err.message}), so this command may have run` : err.message || 'the Sleutel server could not be reached');
+        : err.auth ? SIGNED_OUT_ELSEWHERE
+          : err.lost ? `Sleutel lost the answer of the sandbox (${err.why || err.message}), so this command may have run` : err.message || 'the Sleutel server could not be reached');
     }
   }, about);
 }

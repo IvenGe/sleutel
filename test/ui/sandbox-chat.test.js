@@ -2827,3 +2827,33 @@ test('a command Docker did not start in time says so once, in the words of the s
     assert.deepEqual(results(), [NOT_RUN]);
   } finally { await stop(); }
 });
+
+/* ---------------- signed out of this site (IMPROVE3) ---------------- */
+// A sign-in to this site that ran out: Cloudflare Access answers the page's requests with a redirect to its sign-in page
+// (which the page does not follow), or the API answers 401 with no type of error (api/lib/app.js). The request never
+// reached the Sleutel server, so nothing ran: the step says to sign in again in another tab (a reload would end the
+// reply), the line above the steps counts it as not run, and the model is told to run nothing until the person says
+// they signed in, never that the command may have run.
+test('a command while the sign-in to this site ran out says to sign in in another tab, and the model is told nothing ran', { skip }, async () => {
+  await stop();
+  await start();
+  try {
+    const SIGNED_OUT = 'You are signed out of this site. Open this site in another tab to sign in again.';
+    const NOT_RUN = 'Not run: the user is signed out of this site and has to sign in again in another tab. Nothing reached the sandbox. Do not run this or other commands until the user says they signed in.';
+    await page.click('#newChat');
+    await pick('Default');
+    for (const [what, answer] of [['a redirect to the sign-in page', { status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2Fapi%2Fsandbox%2Frun' }, body: '' }],
+      ['the API\'s own 401', { status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'Not signed in through Cloudflare Access', detail: 'no header' }) }]]) {
+      let asked = 0;
+      await page.route('**/api/sandbox/run', r => { asked++; return r.fulfill(answer); });
+      try {
+        await ask('run: touch /workspace/signed-out');
+        const [s] = await steps();
+        assert.deepEqual([await head(), s.exit], ['Could not run 1 command', SIGNED_OUT], what);
+        assert.deepEqual(results(), [NOT_RUN], what);
+        assert.doesNotMatch(JSON.stringify(results()) + await reply().innerText(), /may have run/i, what);
+        assert.equal(asked, 1, what);
+      } finally { await page.unroute('**/api/sandbox/run'); }
+    }
+  } finally { await stop(); }
+});

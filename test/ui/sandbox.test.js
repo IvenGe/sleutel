@@ -198,3 +198,26 @@ test('Ask about this says I tried to run this for a command that was not sent or
     await page.fill('#input', '');
   } finally { await ui.ctx.setOffline(false); await page.unroute('**/api/sandbox/run').catch(() => {}); await closePanel(); }
 });
+
+// IMPROVE3 note 10 (recent-1): a sign-in to this site that ran out answers the page's requests with a redirect to the
+// sign-in page of Cloudflare Access, which the page does not follow: the command never reached the Sleutel server. The
+// terminal says to sign in again in another tab (a reload would close it), never that the command may have run, and Ask
+// about this says it was tried.
+const SIGN_IN = { status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2Fapi%2Fsandbox%2Frun' }, body: '' };
+test('the terminal of a chat signed out of this site says to sign in again in another tab, never that the command may have run', { skip }, async () => {
+  const page = ui.page, SIGNED = '[You are signed out of this site. Open this site in another tab to sign in again.]\n';
+  await closePanel();                                          // a test before that failed may have left it open
+  await page.click('#newChat');
+  await ui.say('say: a chat for a terminal signed out'); await ui.reply();
+  await chatTerminal();
+  let asked = 0;
+  try {
+    await page.route('**/api/sandbox/run', r => { asked++; return r.fulfill(SIGN_IN); });
+    assert.equal(await typeIn('touch /workspace/signed-out'), SIGNED);
+    assert.equal(asked, 1, 'one request, not asked again');
+    assert.doesNotMatch(await page.textContent('#pnBody .term-out'), /may have run|could not be reached/);
+    assert.equal(await askAboutIt(), 'I tried to run this in the terminal of this chat:\n\n```console\n$ touch /workspace/signed-out\n' + SIGNED + '```\n\n');
+    await page.fill('#input', '');
+  } finally { await page.unroute('**/api/sandbox/run').catch(() => {}); await closePanel(); }
+});
+
