@@ -31,6 +31,11 @@ const pageHTML = `<!DOCTYPE html>
 </section>
 <section id="terms">
 <div id="kinds"></div>
+<h2>Folders of Files</h2>
+<p class="sub">Sleutel reads and writes files only in these folders, as Files allows. Choose a folder for what you want it to see, not your whole home folder.</p>
+<ul id="folders"></ul>
+<p><label>Folder <input id="folder-path" placeholder="~/Documents" autocomplete="off"></label> <button id="add-folder">Add folder</button></p>
+<p id="folder-warning" class="warn" hidden><span id="folder-warning-text"></span> <button id="folder-confirm">Confirm</button></p>
 <p class="sub" id="standing-note">For when nobody is at this computer. Then Sleutel can act here without asking you, and so can anyone who can use your Sleutel account, whoever runs your Sleutel server, and anyone who can change its code. What is on the screen, in a file or in a web page can steer the AI. Anthropic advises giving an AI a separate computer for this. Everything is still in the log, and the frame shows while the screen is used.</p>
 <p>When nobody answers a question within <input id="question" type="number" min="30" max="300" step="1"> seconds, the answer is No.</p>
 <p>“Allow this chat” lasts <select id="chat"><option value="5">5</option><option value="15">15</option><option value="60">60</option></select> minutes.</p>
@@ -78,6 +83,9 @@ textarea { width: 100%; min-height: 4em; font: 13px monospace; }
 input, select, textarea, button { font: inherit; }
 button { padding: 4px 12px; }
 button.danger { color: #a10000; }
+#folders { padding-left: 0; list-style: none; }
+#folders li { display: flex; gap: 12px; align-items: baseline; padding: 4px 0; }
+#folders .path { color: #555; font-size: 13px; overflow-wrap: anywhere; }
 #log { font: 12px/1.5 monospace; padding-left: 0; list-style: none; max-height: 360px; overflow: auto; background: #fff; border: 1px solid #ddd; padding: 6px; }
 `
 
@@ -98,7 +106,28 @@ async function call(route, body) {
   let j = {}; try { j = await r.json(); } catch {}
   if (j.view) draw(j.view);
   say(j.error || j.text || (r.ok ? 'Done.' : 'That did not work.'));
-  return r.ok;
+  return j.home ? 'home' : r.ok;
+}
+// Add folder: the client's own window names the folder and asks. The home folder is first answered with its warning,
+// shown here with Confirm, which sends the same path again with the person's confirmation.
+async function addFolder(confirm) {
+  const path = $('folder-path').value.trim();
+  if (!path) { say('Type the path of a folder, as ~/Documents.'); return; }
+  const done = await call('/api/folders/add', confirm ? { path, confirm: true } : { path });
+  $('folder-warning').hidden = done !== 'home';
+  $('folder-warning-text').textContent = done === 'home' ? $('message').textContent : '';
+  if (done === true) $('folder-path').value = '';
+}
+function drawFolders(fs) {
+  const ul = $('folders'); ul.textContent = '';
+  if (!fs.length) { const li = document.createElement('li'); li.className = 'sub'; li.textContent = 'No folders yet: Files can do nothing here.'; ul.append(li); }
+  for (const f of fs) {
+    const li = document.createElement('li');
+    const name = document.createElement('b'); name.textContent = f.name;
+    const where = document.createElement('span'); where.className = 'path'; where.textContent = f.path;
+    const b = document.createElement('button'); b.textContent = 'Remove'; b.addEventListener('click', () => call('/api/folders/remove', { name: f.name }));
+    li.append(name, where, b); ul.append(li);
+  }
 }
 const pad = n => String(n).padStart(2, '0');
 const local = ms => { const d = new Date(ms); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()); };
@@ -134,6 +163,7 @@ function draw(v) {
   const kinds = $('kinds'); kinds.textContent = '';
   for (const k of v.kinds) kinds.append(kindBox(k, v.terms.terms[k.kind] || { scope: 'off' }));
   const s = v.terms.settings;
+  drawFolders(s.folders || []);
   $('question').value = s.questionSeconds; $('chat').value = String(s.chatMinutes); $('hide').checked = !!s.hideSecrets;
   $('signin').checked = !!s.startAtSignIn; $('connected').checked = !!s.stayConnected; $('typedout').checked = !!s.leaveTypedOut; $('logdays').value = s.logDays;
   $('paused').checked = !!v.terms.terms.paused;
@@ -187,6 +217,8 @@ document.addEventListener('DOMContentLoaded', () => {
   $('unpair').addEventListener('click', () => call('/api/unpair'));
   $('remove').addEventListener('click', () => call('/api/remove'));
   $('clear').addEventListener('click', () => call('/api/log/clear'));
+  $('add-folder').addEventListener('click', () => addFolder(false));
+  $('folder-confirm').addEventListener('click', () => addFolder(true));
   $('pair').addEventListener('click', () => call('/api/pair', { address: $('pair-address').value, code: $('pair-code').value, name: $('pair-name').value }));
   load(false);
   setInterval(() => load(true), 5000);

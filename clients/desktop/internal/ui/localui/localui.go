@@ -357,6 +357,8 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		Code    string      `json:"code"`
 		Name    string      `json:"name"`
 		ID      string      `json:"id"`
+		Path    string      `json:"path"`
+		Confirm bool        `json:"confirm"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "That cannot be read."})
@@ -384,6 +386,17 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		answer("", s.A.ChangeTerms(ctx, *body.Terms, terms.TermsPage))
+	case "/api/folders/add":
+		// The page sends a path; the client's own window names the folder and shows its path before it is added. The
+		// home folder is first answered with its warning (§1.9), which the page shows with Confirm.
+		err := s.A.AddFolder(ctx, body.Path, body.Confirm, terms.TermsPage)
+		if errors.Is(err, agent.ErrHomeFolder) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "home": true, "view": s.View()})
+			return
+		}
+		answer("", err)
+	case "/api/folders/remove":
+		answer("", s.A.RemoveFolder(body.Name, terms.TermsPage))
 	case "/api/pause":
 		answer("Sleutel is paused on this computer.", s.A.Pause(terms.TermsPage))
 	case "/api/resume":
