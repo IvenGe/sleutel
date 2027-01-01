@@ -264,24 +264,59 @@ test('a long pasted text larger than what a chat keeps inline stays in the quest
 });
 
 // An open pasted text scrolls within itself, and a swipe on it scrolls it, not the chat: in a short window (a phone held
-// sideways, the keyboard up, 400 % zoom) it leaves room above and below it to scroll the chat (index.html .pasted-text:
-// at most 55 % of the window's height, 45 % in a window no higher than 500 px). Seen failing before the repair (the
-// probe p6-private of the person's check): 300 px high in a window of 390 px, and of 256 px at 320x256.
+// sideways, the keyboard up, 400 % zoom) it stays lower than the part of the chat that shows between the top bar and the
+// message box, with a strip of that chat left above or below it to scroll the chat by (index.html .pasted-text: at most
+// 55 % of the window's height, 45 % in a window no higher than 500 px, and never more than the window less the top bar,
+// the message box and that strip). Seen failing before the repair (the probe p6-private of the person's check): 300 px
+// high in a window of 390 px, and of 256 px at 320x256; and after the first repair (its recheck), on a touch phone at
+// 320x256, 115 px high where 98 px of the chat showed.
+const ROOM = 24;          // px of the chat left beside an open pasted text, to put a finger on and scroll the chat
+const SIZES = [[1280, 800], [844, 390], [390, 450], [568, 320], [360, 300], [320, 256], [390, 844]];
+async function foldRoom(p) {
+  return p.evaluate(() => {
+    const d = document.querySelector('#thread > .msg-user details.pasted-fold');
+    d.open = true; d.querySelector('pre.pasted-text').scrollIntoView({ block: 'center' });
+    const pre = d.querySelector('pre.pasted-text').getBoundingClientRect(), sc = document.getElementById('scroll').getBoundingClientRect();
+    const comp = document.querySelector('.composer-wrap').getBoundingClientRect(), top = document.querySelector('.topbar').getBoundingClientRect();
+    return { high: Math.round(pre.height), shown: Math.round(Math.min(comp.top, sc.bottom) - Math.max(top.bottom, sc.top)) };
+  });
+}
+function roomOk(where, w, h, { high, shown }) {
+  assert.ok(high > 40, `${where} ${w}x${h}: the open text is only ${high} px high`);
+  assert.ok(high <= 301, `${where} ${w}x${h}: the open text is ${high} px high, more than 24em`);
+  assert.ok(high <= shown - ROOM, `${where} ${w}x${h}: the open text is ${high} px high where ${shown} px of the chat show`);
+}
 test('an open pasted text leaves room to scroll the chat in a short window', async () => {
   assert.ok(pastedChat, 'the chat of the first test');
   await ui.sl(title => window.__sl.openChat(window.__sl.chats.find(c => c.title === title).id), pastedChat);
   const was = page.viewportSize();
   try {
-    for (const [w, h, most] of [[1280, 800, 300], [844, 390, 0.45 * 390], [390, 450, 0.45 * 450], [320, 256, 0.45 * 256], [390, 844, 300]]) {
+    for (const [w, h] of SIZES) {
       await page.setViewportSize({ width: w, height: h });
-      await page.evaluate(() => { const d = document.querySelector('#thread > .msg-user details.pasted-fold'); d.open = true; });
-      const high = await page.evaluate(() => document.querySelector('#thread > .msg-user details.pasted-fold > pre.pasted-text').getBoundingClientRect().height);
-      assert.ok(high <= most + 1 && high > 40, `${w}x${h}: the open text is ${high} px high, at most ${most}`);
+      await sleep(100);
+      roomOk('desktop', w, h, await foldRoom(page));
     }
   } finally {
     await page.setViewportSize(was);
     await page.evaluate(() => { const d = document.querySelector('#thread > .msg-user details.pasted-fold'); if (d) d.open = false; });
   }
+  // A touch phone, whose lines and buttons are 40 px high, in the same windows.
+  const u = await open(app, { viewport: { width: 320, height: 256 }, context: { isMobile: true, hasTouch: true } });
+  try {
+    await u.use('anthropic', 'claude-sonnet-5');
+    await u.sl(() => {
+      const sl = window.__sl, at = Date.now(), id = 'room' + at.toString(36), t = Array.from({ length: 200 }, (_, i) => `row ${i}`).join('\n');
+      sl.chats.push({ id, title: 'Room', titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', fileName: 'Pasted text.txt', pasted: true, text: `<file name="Pasted text.txt">\n${t}\n</file>` }, { type: 'text', text: 'What is in it?' }] }, { role: 'assistant', content: [{ type: 'text', text: 'Rows.' }], provider: 'anthropic', model: 'claude-sonnet-5' }] });
+      sl.saveChats(); sl.openChat(id);
+    });
+    await until('the fold on the phone', () => u.page.locator('#thread > .msg-user details.pasted-fold').count());
+    for (const [w, h] of SIZES) {
+      await u.page.setViewportSize({ width: w, height: h });
+      await sleep(100);
+      roomOk('touch', w, h, await foldRoom(u.page));
+    }
+    assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await u.close(); }
 });
 
 // Drawing a chat of many short questions reads each earlier message once for each question only where a fold needs its
