@@ -12,8 +12,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/testbus"
 	"sleutel/client/internal/ui"
+	"sleutel/client/internal/ui/localui"
 )
 
 // results is a pretend server: the results the agent posts.
@@ -308,8 +311,120 @@ func TestOnGNOMEWaylandTheStopKeyIsTheDesktopsShortcutAndTheTermsPageAndTraySayI
 	if !c.a.State().Terms.Terms.Paused {
 		t.Fatal("the desktop's shortcut did not stop and pause Sleutel")
 	}
-	if c.a.NoStopKey || slices.Contains(c.notes(), portal.StopKeyText) || !slices.Contains(c.notes(), portal.TakeoverText(true)) {
-		t.Errorf("after: %v %q", c.a.NoStopKey, c.notes())
+	// The pretend desktop binds the key it was asked for, and names it in its own words.
+	if name, ok := c.a.StopKeyOf(); !ok || name != "CTRL+ALT+SHIFT+Escape" || slices.Contains(c.notes(), portal.StopKeyText) ||
+		!slices.Contains(c.notes(), portal.TakeoverText("CTRL+ALT+SHIFT+Escape")) {
+		t.Errorf("after: %q %v %q", name, ok, c.notes())
+	}
+}
+
+// boundAs is the pretend desktop's answer to BindShortcuts with the stop key bound to trigger ("" for none, as GNOME
+// lists a shortcut the person gave no key).
+func boundAs(trigger string) testbus.PortalAnswer {
+	return testbus.PortalAnswer{Results: map[string]dbus.Variant{"shortcuts": dbus.MakeVariant([]struct {
+		ID    string
+		Props map[string]dbus.Variant
+	}{{"stop", map[string]dbus.Variant{"description": dbus.MakeVariant(portal.StopShortcut.Description), "trigger_description": dbus.MakeVariant(trigger)}}})}}
+}
+
+// trayWhileActing is the tray's line while Sleutel takes a screenshot (the desktop answers it after a moment).
+func trayWhileActing(t *testing.T, c *core, fake *testbus.Portal, srv *results, job string) string {
+	t.Helper()
+	fake.Answer(testbus.ScreenshotIf+".Screenshot", testbus.PortalAnswer{Delay: 700 * time.Millisecond})
+	c.a.Jobs([]proto.Job{jobOf(job, proto.Act{Do: "screenshot"})})
+	line := ""
+	for end := time.Now().Add(3 * time.Second); !strings.Contains(line, "using the screen") && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		line = c.a.Status()
+	}
+	srv.of(t, job)
+	return line
+}
+
+// The stop key the Terms page and the tray name is the one the desktop bound, in its words: its dialog lets the person
+// choose another, its settings can change it or take it away, and it can end the shortcut's session. Where it bound
+// none, they send the person to the tray menu (§1.8).
+func TestTheKeyTheDesktopBoundIsTheOneTheTermsPageAndTrayName(t *testing.T) {
+	c, fake, srv := waylandCore(t, "KDE")
+	fake.Answer(testbus.ShortcutsIface+".BindShortcuts", boundAs("Meta+F12"))
+	c.bindStopKey()
+	bind := pressed(t, fake, testbus.ShortcutsIface+".BindShortcuts")
+	page := localui.New(c.a, c.asker, localui.Actions{NotesOf: c.notes, StopKeyOf: func() string { n, _ := c.desk.stopKeyNow(); return n }})
+	if v := page.View(); v.StopKey != "Meta+F12" || !slices.Contains(v.Notes, portal.TakeoverText("Meta+F12")) || slices.Contains(v.Notes, portal.StopKeyText) {
+		t.Errorf("the Terms page: %q %q", v.StopKey, v.Notes)
+	}
+	if line := trayWhileActing(t, c, fake, srv, "j-shotshot0001"); !strings.Contains(line, "Press the stop key your desktop set (Meta+F12) to stop.") {
+		t.Errorf("the tray: %q", line)
+	}
+	// The person changes the key in the desktop's settings.
+	fake.ChangeShortcuts(bind.Path, "stop", "Meta+Shift+F12")
+	until(t, func() bool { n, _ := c.a.StopKeyOf(); return n == "Meta+Shift+F12" })
+	if !slices.Contains(page.View().Notes, portal.TakeoverText("Meta+Shift+F12")) {
+		t.Errorf("after the change: %q", page.View().Notes)
+	}
+	// The desktop ends the shortcut's session: no key reaches Sleutel, and both say so.
+	fake.CloseSession(bind.Path)
+	until(t, func() bool { _, ok := c.a.StopKeyOf(); return !ok })
+	if v := page.View(); !slices.Contains(v.Notes, portal.StopKeyText) || !slices.Contains(v.Notes, portal.TakeoverText("")) {
+		t.Errorf("after the desktop ended it: %q", v.Notes)
+	}
+	if line := trayWhileActing(t, c, fake, srv, "j-shotshot0002"); !strings.Contains(line, "Stop it in the tray menu.") {
+		t.Errorf("the tray: %q", line)
+	}
+}
+
+func TestADesktopThatBindsTheStopKeyToNoKeyIsNamedAsNone(t *testing.T) {
+	c, fake, _ := waylandCore(t, "GNOME")
+	fake.Answer(testbus.ShortcutsIface+".BindShortcuts", boundAs(""))
+	c.bindStopKey()
+	pressed(t, fake, testbus.ShortcutsIface+".BindShortcuts")
+	if _, ok := c.a.StopKeyOf(); ok || !slices.Contains(c.notes(), portal.StopKeyText) || !slices.Contains(c.notes(), portal.TakeoverText("")) {
+		t.Errorf("%q", c.notes())
+	}
+}
+
+// xdg-desktop-portal restarts while the client runs (an update, a crash): the client asks the new one nothing on its
+// old connection, registers again on a fresh one first, binds its stop key again there, and takes its next
+// screenshot through it. Meanwhile the Terms page says the key does not reach Sleutel.
+func TestAfterThePortalRestartsTheClientRegistersAgainFirstAndBindsItsStopKeyAgain(t *testing.T) {
+	c, fake, srv := waylandCore(t, "GNOME")
+	c.bindStopKey()
+	pressed(t, fake, testbus.ShortcutsIface+".BindShortcuts")
+	if _, ok := c.a.StopKeyOf(); !ok {
+		t.Fatal("the key was not bound")
+	}
+	old := fake.Calls()[0].Sender
+	dirs := []string{}
+	fake.Set(func(p *testbus.Portal) { dirs = p.DesktopDirs })
+	fake.Close()
+	until(t, func() bool { _, ok := c.a.StopKeyOf(); return !ok })
+	if !slices.Contains(c.notes(), portal.StopKeyText) {
+		t.Errorf("while the portal is away: %q", c.notes())
+	}
+	second, err := testbus.ServePortal(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(second.Close)
+	second.Set(func(p *testbus.Portal) { p.DesktopDirs = dirs; p.Picture = testbus.TestPicture(192, 108) })
+	c.a.Jobs([]proto.Job{jobOf("j-shotshot0001", proto.Act{Do: "screenshot"})})
+	if r := srv.of(t, "j-shotshot0001"); r.Status != "done" || r.Image == nil {
+		t.Fatalf("a screenshot after the restart: %+v", r)
+	}
+	until(t, func() bool { _, ok := c.a.StopKeyOf(); return ok })
+	calls := second.Calls()
+	if len(calls) == 0 || calls[0].Method != testbus.RegistryIface+".Register" || calls[0].Sender == old {
+		t.Fatalf("the new portal's first call: %+v", calls)
+	}
+	for _, call := range calls {
+		if call.Sender == old {
+			t.Errorf("the new portal got %s on the old connection", call.Method)
+		}
+		if call.Method != testbus.RegistryIface+".Register" && second.AppID(call.Sender) == "" {
+			t.Errorf("%s from a connection with no app id", call.Method)
+		}
+	}
+	if !slices.Contains(second.Methods(), testbus.ShortcutsIface+".BindShortcuts") {
+		t.Errorf("the stop key was not bound again: %v", second.Methods())
 	}
 }
 
@@ -325,4 +440,15 @@ func TestOnSwayTheMouseAndKeyboardAreRefusedWithItsTermsPageLine(t *testing.T) {
 	if !slices.Contains(c.notes(), portal.WLRootsText) || slices.Contains(c.notes(), portal.BlindText) {
 		t.Errorf("%q", c.notes())
 	}
+}
+
+// until waits for ok, five seconds at most.
+func until(t *testing.T, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatal("waited in vain")
 }

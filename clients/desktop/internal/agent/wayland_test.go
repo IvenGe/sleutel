@@ -119,3 +119,19 @@ func TestTheTrayLineSaysWhereToStopSleutelWhereTheStopKeyDoesNotReachIt(t *testi
 		t.Errorf("Wayland: %q", line)
 	}
 }
+
+// On a Wayland desktop the stop key is whatever the desktop bound in its own dialog, or none: the tray line names that
+// key as the desktop names it, or the tray menu while there is none (§1.8).
+func TestTheTrayLineNamesTheKeyTheDesktopBoundOrTheTrayMenu(t *testing.T) {
+	w := newWorld(t, nil)
+	j := &proto.Job{Chat: proto.Chat{Title: "Plan the trip"}, Act: proto.Act{Do: "batch"}}
+	key := "Meta+F12"
+	w.a.StopKeyOf = func() (string, bool) { return key, key != "" }
+	if line := w.a.statusFor(j, false); line != "Sleutel client: using the screen for the chat “Plan the trip”. Press the stop key your desktop set (Meta+F12) to stop." {
+		t.Errorf("bound: %q", line)
+	}
+	key = ""
+	if line := w.a.statusFor(j, false); line != "Sleutel client: using the screen for the chat “Plan the trip”. Stop it in the tray menu." {
+		t.Errorf("none bound: %q", line)
+	}
+}

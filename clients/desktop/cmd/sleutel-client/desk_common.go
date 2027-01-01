@@ -45,9 +45,9 @@ type desk struct {
 	notes   []string
 	notesOf func() []string
 	// noStopKey: the stop key does not reach the client wherever the person is (Wayland): the tray line says where to
-	// stop Sleutel instead, unless keyBound says the desktop bound it (its GlobalShortcuts portal).
-	noStopKey bool
-	keyBound  func() bool
+	// stop Sleutel instead, unless stopKeyNow says the desktop bound one (its GlobalShortcuts portal), and which.
+	noStopKey  bool
+	stopKeyNow func() (name string, everywhere bool)
 	// noInput says why this desktop gives no app the mouse and keyboard with the person's consent (Sway, Hyprland).
 	noInput string
 	// gone is closed when the desktop the client's own windows are on has gone away (the person signed out); nil

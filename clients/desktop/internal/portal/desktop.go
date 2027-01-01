@@ -81,8 +81,9 @@ type Desktop struct {
 	Screen  bool // screenshots through the Screenshot portal, after the desktop's own dialog
 	Input   bool // the mouse and keyboard through RemoteDesktop 2 with a ScreenCast source, after the desktop's dialog
 	StopKey bool // a stop key through the GlobalShortcuts portal
-	// Bound: the desktop bound the stop key for the client (after its own dialog); the client sets it once it has.
-	Bound bool
+	// Trigger is the stop key the desktop bound for the client, as the desktop names it (after its own dialog, where
+	// the person may choose another key than asked); "" while it has bound none. The client sets it.
+	Trigger string
 }
 
 // Decide says what a desktop offers, from its environment, the names on the session bus (with the ones the bus starts
@@ -119,12 +120,12 @@ const (
 )
 
 // TakeoverText says that the desktop tells Sleutel nothing of the person's own mouse and keyboard, so moving them does
-// not stop it there (§1.8), and what does: the stop key where the desktop bound it, else the tray menu, and the end of
-// the sharing that the desktop shows while Sleutel acts.
-func TakeoverText(bound bool) string {
+// not stop it there (§1.8), and what does: the stop key the desktop bound (trigger, as the desktop names it), else the
+// tray menu, and the end of the sharing that the desktop shows while Sleutel acts.
+func TakeoverText(trigger string) string {
 	stop := "stop it in the tray menu"
-	if bound {
-		stop = "press Ctrl+Alt+Shift+Esc"
+	if trigger != "" {
+		stop = "press the stop key your desktop set (" + trigger + ")"
 	}
 	return "Your desktop does not tell Sleutel when you use the mouse or keyboard yourself, so moving them does not stop it here: " + stop + ", or end the sharing that your desktop shows while Sleutel acts."
 }
@@ -136,7 +137,7 @@ func NoPortalText(portal string) string {
 
 // stopKeyLine adds the stop key's line while the desktop has not bound the key for the client.
 func (d Desktop) stopKeyLine(lines []string) []string {
-	if d.Bound {
+	if d.Trigger != "" {
 		return lines
 	}
 	return append(lines, StopKeyText)
@@ -151,7 +152,7 @@ func (d Desktop) Lines() []string {
 		}
 		lines := []string{AsksText, CommandsText, NoBlankText}
 		if d.Input {
-			lines = append(lines, BlindText, TakeoverText(d.Bound))
+			lines = append(lines, BlindText, TakeoverText(d.Trigger))
 		} else {
 			lines = append(lines, NoRemoteText)
 		}

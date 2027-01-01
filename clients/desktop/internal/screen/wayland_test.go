@@ -138,6 +138,7 @@ func TestTheDesktopsNoIsARefusalWithItsWords(t *testing.T) {
 		{portal.ErrEnded, true, "refused by your desktop: its dialog was closed without an answer"},
 		{portal.ErrSlow, false, "your desktop did not answer"},
 		{portal.ErrMissing, false, "your desktop has no Screenshot portal"},
+		{portal.ErrGone, false, "your desktop's portal was restarted while Sleutel waited for it"},
 	} {
 		w := &Wayland{Shot: func(context.Context) (string, error) { return "", c.err }}
 		_, err := (&Shooter{Src: w}).Take(image.Rectangle{}, Private{})

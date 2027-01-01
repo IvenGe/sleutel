@@ -90,7 +90,9 @@ func realDesk(interactive bool) *desk {
 				}
 				return grab(stop)
 			}
-			d.keyBound = w.bound.Load
+			// The key the desktop bound, as it names it now: its dialog, its settings or a restart of its portal can
+			// change it or take it away.
+			d.stopKeyNow = func() (string, bool) { t := w.stopKey(); return t, t != "" }
 		}
 	}
 	d.notify = stderrNotes{}

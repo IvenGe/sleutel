@@ -101,6 +101,10 @@ type Agent struct {
 	// NoStopKey: the stop key does not reach the client wherever the person is (a Wayland desktop, whose XWayland gets
 	// the key only while an X window has the keyboard): the tray line says where to stop Sleutel instead (§1.8).
 	NoStopKey bool
+	// StopKeyOf, where set, says what the stop key is now and whether it reaches the client wherever the person is: a
+	// Wayland desktop binds it in its own dialog, may bind another key than asked or none, and may take it away again
+	// in its settings. It stands in for NoStopKey and the key's usual name.
+	StopKeyOf func() (name string, everywhere bool)
 	// NoInput says why this desktop gives no app the mouse and keyboard with the person's consent (Sway, Hyprland:
 	// §2.7), for a batch that would use them; empty where the client says only that it cannot.
 	NoInput string
@@ -1224,6 +1228,11 @@ func (a *Agent) statusFor(j *proto.Job, asking bool) string {
 	switch {
 	case asking:
 		return "Sleutel client: asking you about the chat " + chat + "."
+	case (j.Act.Do == "screenshot" || j.Act.Do == "batch") && a.StopKeyOf != nil:
+		if name, ok := a.StopKeyOf(); ok {
+			return "Sleutel client: using the screen for the chat " + chat + ". Press the stop key your desktop set (" + name + ") to stop."
+		}
+		return "Sleutel client: using the screen for the chat " + chat + ". Stop it in " + a.menuName() + "."
 	case (j.Act.Do == "screenshot" || j.Act.Do == "batch") && a.NoStopKey:
 		return "Sleutel client: using the screen for the chat " + chat + ". Stop it in " + a.menuName() + "."
 	case j.Act.Do == "screenshot" || j.Act.Do == "batch":

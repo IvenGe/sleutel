@@ -163,18 +163,20 @@ func TestTheTermsPageSaysHowTheMouseAndKeyboardWorkOnEachDesktop(t *testing.T) {
 			t.Fatalf("%s: %+v", desk, d)
 		}
 		unbound := d.Lines()
-		for _, want := range []string{AsksText, CommandsText, NoBlankText, BlindText, TakeoverText(false), StopKeyText} {
+		for _, want := range []string{AsksText, CommandsText, NoBlankText, BlindText, TakeoverText(""), StopKeyText} {
 			if !slices.Contains(unbound, want) {
 				t.Errorf("%s, no stop key bound: no line %q in %q", desk, want, unbound)
 			}
 		}
-		d.Bound = true
+		// The key the desktop bound, as it names it: its dialog may have bound another than the one asked for.
+		d.Trigger = "Meta+F12"
 		bound := d.Lines()
-		if slices.Contains(bound, StopKeyText) || !slices.Contains(bound, TakeoverText(true)) || slices.Contains(bound, TakeoverText(false)) {
+		if slices.Contains(bound, StopKeyText) || !slices.Contains(bound, TakeoverText("Meta+F12")) || slices.Contains(bound, TakeoverText("")) {
 			t.Errorf("%s, stop key bound: %q", desk, bound)
 		}
-		if !strings.Contains(TakeoverText(true), "Ctrl+Alt+Shift+Esc") || strings.Contains(TakeoverText(false), "Ctrl+Alt+Shift+Esc") {
-			t.Errorf("%q / %q", TakeoverText(true), TakeoverText(false))
+		if !strings.Contains(TakeoverText("Meta+F12"), "press the stop key your desktop set (Meta+F12)") || strings.Contains(TakeoverText("Meta+F12"), "Ctrl+Alt+Shift+Esc") ||
+			!strings.Contains(TakeoverText(""), "stop it in the tray menu") {
+			t.Errorf("%q / %q", TakeoverText("Meta+F12"), TakeoverText(""))
 		}
 		for _, l := range append(unbound, bound...) {
 			if strings.Contains(l, "!") {
@@ -183,12 +185,12 @@ func TestTheTermsPageSaysHowTheMouseAndKeyboardWorkOnEachDesktop(t *testing.T) {
 		}
 	}
 	old := Decide(Env{Wayland: "wayland-0", CurrentDesktop: "GNOME"}, portalNames, map[string]uint32{Screenshot: 2, RemoteDesktop: 1, ScreenCast: 4})
-	if l := old.Lines(); old.Input || !slices.Contains(l, NoRemoteText) || slices.Contains(l, BlindText) || slices.Contains(l, TakeoverText(false)) {
+	if l := old.Lines(); old.Input || !slices.Contains(l, NoRemoteText) || slices.Contains(l, BlindText) || slices.Contains(l, TakeoverText("")) {
 		t.Errorf("an older portal: %+v %q", old, l)
 	}
 	for _, env := range []Env{{Wayland: "wayland-1", CurrentDesktop: "sway"}, {Wayland: "wayland-1", CurrentDesktop: "Hyprland"}} {
 		l := Decide(env, portalNames, all).Lines()
-		if !slices.Contains(l, WLRootsText) || slices.Contains(l, BlindText) || slices.Contains(l, TakeoverText(false)) || slices.Contains(l, NoRemoteText) {
+		if !slices.Contains(l, WLRootsText) || slices.Contains(l, BlindText) || slices.Contains(l, TakeoverText("")) || slices.Contains(l, NoRemoteText) {
 			t.Errorf("%s: %q", env.CurrentDesktop, l)
 		}
 	}

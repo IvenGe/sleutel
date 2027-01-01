@@ -14,7 +14,7 @@ import (
 	"context"
 	"errors"
 	"os"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -40,15 +40,128 @@ type waylandDesk struct {
 	noInput string
 	// bindStop binds the stop key through the desktop's GlobalShortcuts portal; nil where it has none.
 	bindStop func(stop func()) bool
-	bound    atomic.Bool
 	close    func()
+
+	mu      sync.Mutex
+	trigger string // the stop key as the desktop bound it now, in its words; "" while it has bound none
+	gen     int    // counts the bindings: what an older one hears no longer counts
+	stop    func() // what the stop key does, once the client asked for it to be bound
+	watched sync.Once
 }
 
-// lines are the Terms page's lines now: the desktop's, with the stop key bound or not, and the others.
+// stopKey is the stop key as the desktop bound it now ("" while none).
+func (w *waylandDesk) stopKey() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.trigger
+}
+
+// setStopKey keeps the stop key the binding gen has now; one of an older binding no longer counts.
+func (w *waylandDesk) setStopKey(gen int, trigger string) {
+	w.mu.Lock()
+	if gen != w.gen || w.trigger == trigger {
+		w.mu.Unlock()
+		return
+	}
+	w.trigger = trigger
+	w.mu.Unlock()
+}
+
+// lines are the Terms page's lines now: the desktop's, with the stop key it bound or none, and the others.
 func (w *waylandDesk) lines() []string {
+	w.mu.Lock()
 	d := w.desktop
-	d.Bound = w.bound.Load()
+	d.Trigger = w.trigger
+	w.mu.Unlock()
 	return append(d.Lines(), w.extra...)
+}
+
+// A portalHolder is the portal the client asks now. xdg-desktop-portal is a user service that can restart (an update,
+// a crash): the new process has never seen the client's connection register, so the client opens a fresh connection,
+// which registers first, before it asks anything more (the host Registry's documentation asks for this). get does
+// that when the portal it has is gone; after it, reopened runs (the stop key is bound again).
+type portalHolder struct {
+	mu       sync.Mutex
+	p        *portal.Portal
+	dial     func() (*dbus.Conn, error)
+	closed   bool
+	done     chan struct{}
+	reopened func(p *portal.Portal)
+}
+
+func newHolder(p *portal.Portal, dial func() (*dbus.Conn, error)) *portalHolder {
+	return &portalHolder{p: p, dial: dial, done: make(chan struct{})}
+}
+
+// get is the portal to ask now: the one the client has, or, where that one is gone, a new one, registered first.
+func (h *portalHolder) get() (*portal.Portal, error) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil, portal.ErrGone
+	}
+	select {
+	case <-h.p.Gone():
+	default:
+		p := h.p
+		h.mu.Unlock()
+		return p, nil
+	}
+	h.p.Close()
+	p, err := openPortal(h.dial)
+	if err != nil {
+		h.mu.Unlock()
+		return nil, err // the next call tries again
+	}
+	h.p = p
+	fn := h.reopened
+	h.mu.Unlock()
+	if fn != nil {
+		go fn(p)
+	}
+	return p, nil
+}
+
+// current is the portal the client has now, gone or not.
+func (h *portalHolder) current() *portal.Portal {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.p
+}
+
+// watch opens the portal again soon after it went away, so that what it held for the client (the stop key) comes back
+// without waiting for the next screenshot; every 1, 2, 4 … 30 seconds until it is back or the holder is closed.
+func (h *portalHolder) watch() {
+	for {
+		select {
+		case <-h.current().Gone():
+		case <-h.done:
+			return
+		}
+		for wait := time.Second; ; wait = min(2*wait, 30*time.Second) {
+			select {
+			case <-h.done:
+				return
+			case <-time.After(wait):
+			}
+			if _, err := h.get(); err == nil {
+				break
+			}
+		}
+	}
+}
+
+func (h *portalHolder) Close() {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	h.closed = true
+	close(h.done)
+	p := h.p
+	h.mu.Unlock()
+	p.Close()
 }
 
 // remoteOf is a RemoteDesktop session of the portal as the mouse and keyboard use it.
@@ -115,15 +228,26 @@ func openWayland(env portal.Env, dial func() (*dbus.Conn, error), desktopFile fu
 		return w
 	}
 	lock := screen.OpenLock()
-	still := &screen.Wayland{Shot: p.Shot}
+	h := newHolder(p, dial)
+	still := &screen.Wayland{Shot: func(ctx context.Context) (string, error) {
+		p, err := h.get()
+		if err != nil {
+			return "", err
+		}
+		return p.Shot(ctx)
+	}}
 	w.shooter = &screen.Shooter{Src: still, Hide: hide}
 	w.lock = lock
 	// Closing the portal closes every session still open with it: a quit in the middle of a batch leaves the desktop
 	// no sharing that the client did not end.
-	w.close = func() { lock.Close(); p.Close() }
+	w.close = func() { lock.Close(); h.Close() }
 	switch {
 	case w.desktop.Input:
 		w.hands = &input.Wayland{Picture: still.Bounds, Start: func(ctx context.Context, token string) (input.Remote, string, error) {
+			p, err := h.get()
+			if err != nil {
+				return nil, token, err
+			}
 			r, next, err := p.StartRemote(ctx, token)
 			if err != nil {
 				return nil, next, err
@@ -136,10 +260,40 @@ func openWayland(env portal.Env, dial func() (*dbus.Conn, error), desktopFile fu
 		w.noInput = portal.NoRemoteText
 	}
 	if w.desktop.StopKey {
+		bind := func(p *portal.Portal) bool {
+			w.mu.Lock()
+			w.gen++
+			gen, stop := w.gen, w.stop
+			w.mu.Unlock()
+			s, trigger, err := p.BindStop(context.Background(), portal.StopShortcut, stop, func(t string) { w.setStopKey(gen, t) })
+			if err != nil {
+				w.setStopKey(gen, "")
+				return false
+			}
+			w.setStopKey(gen, trigger)
+			// The desktop ended the shortcut's session (or its portal went away): the key no longer reaches Sleutel.
+			go func() { <-s.Done(); w.setStopKey(gen, "") }()
+			return true
+		}
+		// A portal opened again after a restart holds no shortcut of the client's: it is bound again there.
+		h.reopened = func(p *portal.Portal) {
+			w.mu.Lock()
+			wanted := w.stop != nil
+			w.mu.Unlock()
+			if wanted {
+				bind(p)
+			}
+		}
 		w.bindStop = func(stop func()) bool {
-			_, _, err := p.BindStop(context.Background(), portal.StopShortcut, stop)
-			w.bound.Store(err == nil)
-			return err == nil
+			w.mu.Lock()
+			w.stop = stop
+			w.mu.Unlock()
+			w.watched.Do(func() { go h.watch() })
+			p, err := h.get()
+			if err != nil {
+				return false
+			}
+			return bind(p)
 		}
 	}
 	return w

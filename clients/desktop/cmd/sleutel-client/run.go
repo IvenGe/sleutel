@@ -96,7 +96,10 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	}
 	c.desktopFiles(c.a.State().Terms.Settings.StartAtSignIn)
 	c.page = localui.New(c.a, c.asker, localui.Actions{Pair: c.pairFromPage, PairingLine: c.pairingLine, Unpair: c.unpair, Remove: c.removeNow,
-		Rotate: c.rotate, Notes: c.notes(), StopKey: stopKeyName})
+		Rotate: c.rotate, Notes: c.notes(), NotesOf: c.notes, StopKey: stopKeyName})
+	if d.stopKeyNow != nil {
+		c.page.Do.StopKeyOf = func() string { name, _ := d.stopKeyNow(); return name }
+	}
 	c.page.Do.Grants, c.page.Do.Grant = c.grants()
 	if err := c.page.Listen(); err != nil {
 		return err
@@ -169,8 +172,8 @@ func (c *core) bindStopKey() {
 		c.stopKeyOK = err
 		c.notify.Notify("The stop key " + stopKeyName + " is taken by another program, so it does not stop Sleutel here. Stop Sleutel in " + menuName + " instead.")
 	}
-	if d.keyBound != nil && d.keyBound() {
-		c.a.NoStopKey = false
+	if d.stopKeyNow != nil {
+		c.a.StopKeyOf = d.stopKeyNow
 	}
 }
 

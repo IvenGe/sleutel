@@ -214,7 +214,7 @@ func TestADesktopWithoutRemoteDesktopSaysSo(t *testing.T) {
 func TestTheStopKeyIsBoundThroughGlobalShortcutsAndHeardOnlyFromThePortalForItsSession(t *testing.T) {
 	fake, p, _, addr := openRemote(t, nil)
 	pressed := make(chan struct{}, 4)
-	s, trigger, err := p.BindStop(context.Background(), StopShortcut, func() { pressed <- struct{}{} })
+	s, trigger, err := p.BindStop(context.Background(), StopShortcut, func() { pressed <- struct{}{} }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,18 +256,65 @@ func TestTheStopKeyIsBoundThroughGlobalShortcutsAndHeardOnlyFromThePortalForItsS
 func TestADesktopThatDoesNotBindTheStopKeySaysSo(t *testing.T) {
 	fake, p, _, _ := openRemote(t, nil)
 	fake.Answer(testbus.ShortcutsIface+".BindShortcuts", testbus.PortalAnswer{Response: 1})
-	if _, _, err := p.BindStop(context.Background(), StopShortcut, func() {}); !errors.Is(err, ErrDenied) {
+	if _, _, err := p.BindStop(context.Background(), StopShortcut, func() {}, nil); !errors.Is(err, ErrDenied) {
 		t.Errorf("%v", err)
 	}
 	// A desktop that answers yes without the shortcut bound it to nothing.
 	fake.Answer(testbus.ShortcutsIface+".BindShortcuts", testbus.PortalAnswer{Results: map[string]dbus.Variant{}})
-	if _, _, err := p.BindStop(context.Background(), StopShortcut, func() {}); !errors.Is(err, ErrNotBound) {
+	if _, _, err := p.BindStop(context.Background(), StopShortcut, func() {}, nil); !errors.Is(err, ErrNotBound) {
 		t.Errorf("%v", err)
 	}
 	v := testbus.DefaultVersions()
 	delete(v, testbus.ShortcutsIface)
 	_, p2, _, _ := openRemote(t, v)
-	if _, _, err := p2.BindStop(context.Background(), StopShortcut, func() {}); !errors.Is(err, ErrMissing) {
+	if _, _, err := p2.BindStop(context.Background(), StopShortcut, func() {}, nil); !errors.Is(err, ErrMissing) {
 		t.Errorf("%v", err)
+	}
+}
+
+// The key the desktop bound is the one the client names: the desktop's dialog lets the person choose another, and
+// says it in trigger_description. A shortcut listed with no trigger (GNOME lists one the person gave no key) is no
+// stop key; a change in the desktop's settings is heard (ShortcutsChanged), and so is the session's end.
+func TestTheStopKeyIsTheKeyTheDesktopBoundAndItsChangesAreHeard(t *testing.T) {
+	fake, p, _, _ := openRemote(t, nil)
+	bound := func(trigger string) testbus.PortalAnswer {
+		return testbus.PortalAnswer{Results: map[string]dbus.Variant{"shortcuts": dbus.MakeVariant([]struct {
+			ID    string
+			Props map[string]dbus.Variant
+		}{{"stop", map[string]dbus.Variant{"description": dbus.MakeVariant(StopShortcut.Description), "trigger_description": dbus.MakeVariant(trigger)}}})}}
+	}
+	fake.Answer(testbus.ShortcutsIface+".BindShortcuts", bound(""))
+	if _, _, err := p.BindStop(context.Background(), StopShortcut, func() {}, nil); !errors.Is(err, ErrNotBound) {
+		t.Errorf("a shortcut with no key: %v", err)
+	}
+	fake.Answer(testbus.ShortcutsIface+".BindShortcuts", bound("Meta+F12"))
+	changed := make(chan string, 4)
+	s, trigger, err := p.BindStop(context.Background(), StopShortcut, func() {}, func(t string) { changed <- t })
+	if err != nil || trigger != "Meta+F12" {
+		t.Fatalf("%q %v", trigger, err)
+	}
+	fake.ChangeShortcuts(s.Path, "stop", "Press <Control>F11")
+	select {
+	case got := <-changed:
+		if got != "Press <Control>F11" {
+			t.Errorf("changed to %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the change in the desktop's settings was not heard")
+	}
+	fake.ChangeShortcuts(s.Path, "stop", "")
+	select {
+	case got := <-changed:
+		if got != "" {
+			t.Errorf("a key taken away: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the key taken away was not heard")
+	}
+	fake.CloseSession(s.Path)
+	select {
+	case <-s.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the desktop's end of the shortcut session was not heard")
 	}
 }

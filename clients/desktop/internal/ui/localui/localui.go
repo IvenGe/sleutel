@@ -56,6 +56,11 @@ type Actions struct {
 	Grant  func(ctx context.Context, id string) (string, error)
 	// StopKey is the stop key as this computer's keyboard names it; empty: Ctrl+Alt+Shift+Esc.
 	StopKey string
+	// NotesOf and StopKeyOf, where set, give the lines and the stop key as they are now, in place of Notes and StopKey:
+	// a Wayland desktop binds the stop key in its own dialog, may change it in its settings or take it away, and its
+	// portal can restart (StopKeyOf "" while none is bound: StopKey then).
+	NotesOf   func() []string
+	StopKeyOf func() string
 }
 
 // A GrantView is one of the system's grants the page offers to have asked: what is missing, and its button.
@@ -292,6 +297,9 @@ func (s *Server) View() View {
 	st := s.A.State()
 	now := time.Now()
 	v := View{Terms: st.Terms, Now: now.UnixMilli(), Status: s.A.Status(), Notes: append([]string{}, s.Do.Notes...), Version: app.Version, Left: s.A.LeftRunning()}
+	if s.Do.NotesOf != nil {
+		v.Notes = append([]string{}, s.Do.NotesOf()...)
+	}
 	if st.Pairing != nil {
 		v.Paired = &Paired{Host: proto.HostOf(st.Pairing.Origin), Name: st.Pairing.Name}
 	}
@@ -302,6 +310,11 @@ func (s *Server) View() View {
 		v.Grants = s.Do.Grants()
 	}
 	v.StopKey = s.Do.StopKey
+	if s.Do.StopKeyOf != nil {
+		if k := s.Do.StopKeyOf(); k != "" {
+			v.StopKey = k
+		}
+	}
 	if v.StopKey == "" {
 		v.StopKey = "Ctrl+Alt+Shift+Esc"
 	}

@@ -565,6 +565,19 @@ func (g shortcuts) BindShortcuts(sender dbus.Sender, s dbus.ObjectPath, list []s
 	return h, nil
 }
 
+// ChangeShortcuts changes a bound shortcut's key as the desktop's settings do: the ShortcutsChanged signal of the
+// session, with the trigger the desktop names ("" for no key).
+func (p *Portal) ChangeShortcuts(s dbus.ObjectPath, id, trigger string) {
+	props := map[string]dbus.Variant{}
+	if trigger != "" {
+		props["trigger_description"] = dbus.MakeVariant(trigger)
+	}
+	p.conn.Emit(PortalPath, ShortcutsIface+".ShortcutsChanged", s, []struct {
+		ID    string
+		Props map[string]dbus.Variant
+	}{{id, props}})
+}
+
 // Activate presses a bound shortcut as the desktop tells it: the Activated signal of the session.
 func (p *Portal) Activate(s dbus.ObjectPath, id string) {
 	p.conn.Emit(PortalPath, ShortcutsIface+".Activated", s, id, uint64(time.Now().UnixMilli()), map[string]dbus.Variant{})

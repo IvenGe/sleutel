@@ -162,6 +162,7 @@ func TestTheDesktopsAnswersAreSaidInTheirWords(t *testing.T) {
 		{portal.ErrNoDevices, true, NoDevicesWords},
 		{portal.ErrSlow, false, "your desktop did not answer within 60 seconds, so Sleutel did not use the mouse and keyboard"},
 		{portal.ErrMissing, false, "your desktop has no RemoteDesktop portal, so Sleutel cannot use the mouse and keyboard here"},
+		{portal.ErrGone, false, "your desktop's portal was restarted while Sleutel waited for it, so Sleutel did not use the mouse and keyboard"},
 	} {
 		w := &Wayland{Start: func(context.Context, string) (Remote, string, error) { return nil, "", c.err }}
 		err := w.Begin(context.Background())

@@ -49,6 +49,9 @@ var (
 	// ErrNoDevices: the desktop started a RemoteDesktop session without the keyboard and the pointer (the person left
 	// its remote interaction off), so it is closed again.
 	ErrNoDevices = errors.New("the desktop did not share the mouse and keyboard")
+	// ErrGone: the portal process this connection registered with left the bus (a restart, a crash). Nothing more is
+	// asked on this connection: a new one registers first (the host Registry's documentation asks for it).
+	ErrGone = errors.New("your desktop's portal was restarted")
 )
 
 // Escaped is a unique bus name as the portal puts it in an object path: without its ':' and with '_' for each '.'.

@@ -197,6 +197,8 @@ func beginError(err error, timeout time.Duration) error {
 		return fmt.Errorf("your desktop did not answer within %d seconds, so Sleutel did not use the mouse and keyboard", int(timeout.Seconds()))
 	case errors.Is(err, portal.ErrMissing):
 		return errors.New("your desktop has no RemoteDesktop portal, so Sleutel cannot use the mouse and keyboard here")
+	case errors.Is(err, portal.ErrGone):
+		return errors.New("your desktop's portal was restarted while Sleutel waited for it, so Sleutel did not use the mouse and keyboard")
 	case errors.Is(err, context.Canceled):
 		return err
 	}

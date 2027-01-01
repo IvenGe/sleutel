@@ -158,7 +158,8 @@ type Shortcut struct {
 // StopShortcut is the stop key (§1.8), named in the XDG shortcuts' words.
 var StopShortcut = Shortcut{ID: "stop", Description: "Stop Sleutel and pause it on this computer", Trigger: "CTRL+ALT+SHIFT+Escape"}
 
-// ErrNotBound: the desktop answered without binding the shortcut.
+// ErrNotBound: the desktop answered without binding the shortcut to a key (GNOME lists a shortcut the person gave no
+// key, with no trigger_description).
 var ErrNotBound = errors.New("the desktop did not bind the key")
 
 type shortcutKey struct {
@@ -166,33 +167,61 @@ type shortcutKey struct {
 	id      string
 }
 
-const activatedMember = "Activated"
+const (
+	activatedMember = "Activated"
+	changedMember   = "ShortcutsChanged"
+)
+
+// triggerOf is the key a shortcut is bound to as the desktop names it (trigger_description), "" for none.
+func triggerOf(props map[string]dbus.Variant) string {
+	t, _ := props["trigger_description"].Value().(string)
+	return t
+}
 
 // BindStop binds a shortcut through the GlobalShortcuts portal, after the desktop's own dialog where it shows one, and
 // calls press each time the desktop says it was pressed. It gives the session (open while the client runs; Portal.Close
-// closes it) and the trigger as the desktop names it.
-func (p *Portal) BindStop(ctx context.Context, sc Shortcut, press func()) (*Session, string, error) {
+// closes it) and the key as the desktop names it: the desktop's dialog lets the person choose another than asked, so
+// that is the key to name. A shortcut the desktop lists with no key is no stop key (ErrNotBound). changed, where set, is
+// told of the key each time the desktop's settings change it ("" when it is taken away), in order; it must not ask the
+// portal anything.
+func (p *Portal) BindStop(ctx context.Context, sc Shortcut, press func(), changed func(trigger string)) (*Session, string, error) {
 	s, err := p.CreateSession(ctx, GlobalShortcuts)
 	if err != nil {
 		return nil, "", err
 	}
-	m := []dbus.MatchOption{dbus.WithMatchSender(Name), dbus.WithMatchObjectPath(Path), dbus.WithMatchInterface(GlobalShortcuts), dbus.WithMatchMember(activatedMember)}
-	if err := p.bus.AddMatchSignal(m...); err != nil {
-		s.Close()
-		return nil, "", err
+	var ms [][]dbus.MatchOption
+	for _, member := range []string{activatedMember, changedMember} {
+		m := []dbus.MatchOption{dbus.WithMatchSender(Name), dbus.WithMatchObjectPath(Path), dbus.WithMatchInterface(GlobalShortcuts), dbus.WithMatchMember(member)}
+		if err := p.bus.AddMatchSignal(m...); err != nil {
+			for _, m := range ms {
+				p.bus.RemoveMatchSignal(m...)
+			}
+			s.Close()
+			return nil, "", err
+		}
+		ms = append(ms, m)
 	}
 	key := shortcutKey{s.Path, sc.ID}
 	p.mu.Lock()
 	if p.pressed == nil {
-		p.pressed = map[shortcutKey]func(){}
+		p.pressed, p.changed = map[shortcutKey]func(){}, map[shortcutKey]func(string){}
 	}
 	p.pressed[key] = press
+	if changed != nil {
+		p.changed[key] = changed
+	}
 	p.mu.Unlock()
-	drop := func() {
+	forget := func() {
 		p.mu.Lock()
 		delete(p.pressed, key)
+		delete(p.changed, key)
 		p.mu.Unlock()
-		p.bus.RemoveMatchSignal(m...)
+		for _, m := range ms {
+			p.bus.RemoveMatchSignal(m...)
+		}
+	}
+	drop := func() {
+		forget()
 		s.Close()
 	}
 	list := []struct {
@@ -213,14 +242,38 @@ func (p *Portal) BindStop(ctx context.Context, sc Shortcut, press func()) (*Sess
 		return nil, "", ErrNotBound
 	}
 	for _, b := range bound {
-		if b.ID == sc.ID {
-			trigger, _ := b.Props["trigger_description"].Value().(string)
-			go func() { <-s.Done(); p.mu.Lock(); delete(p.pressed, key); p.mu.Unlock() }()
-			return s, trigger, nil
+		if b.ID == sc.ID && triggerOf(b.Props) != "" {
+			go func() { <-s.Done(); forget() }()
+			return s, triggerOf(b.Props), nil
 		}
 	}
 	drop()
 	return nil, "", ErrNotBound
+}
+
+// shortcutsChanged hands the key a bound shortcut has now to its function: only for a session and shortcut the client
+// bound, from the portal itself (route checks the sender). It is called in the order the desktop sent the changes, on
+// the portal's own goroutine, so it must not ask the portal anything.
+func (p *Portal) shortcutsChanged(sig *dbus.Signal) {
+	if len(sig.Body) < 2 || sig.Path != Path {
+		return
+	}
+	session, _ := sig.Body[0].(dbus.ObjectPath)
+	var list []struct {
+		ID    string
+		Props map[string]dbus.Variant
+	}
+	if dbus.Store([]any{sig.Body[1]}, &list) != nil {
+		return
+	}
+	for _, sc := range list {
+		p.mu.Lock()
+		fn := p.changed[shortcutKey{session, sc.ID}]
+		p.mu.Unlock()
+		if fn != nil {
+			fn(triggerOf(sc.Props))
+		}
+	}
 }
 
 // activated hands a press of a bound shortcut to its function: only for a session and shortcut the client bound.

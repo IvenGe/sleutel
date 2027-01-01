@@ -104,6 +104,8 @@ func stillError(err error, timeout time.Duration) error {
 		return fmt.Errorf("your desktop did not answer within %d seconds, so no screenshot was taken", int(timeout.Seconds()))
 	case errors.Is(err, portal.ErrMissing):
 		return errors.New("your desktop has no Screenshot portal, so the client cannot see the screen")
+	case errors.Is(err, portal.ErrGone):
+		return errors.New("your desktop's portal was restarted while Sleutel waited for it, so no screenshot was taken")
 	case errors.Is(err, context.Canceled):
 		return fmt.Errorf("the screenshot was stopped before your desktop gave it: %w", err)
 	}

@@ -31,15 +31,18 @@ type Portal struct {
 	Timeout time.Duration
 
 	bus   *dbus.Conn
-	obj   dbus.BusObject
-	me    string // the connection's unique name
-	owner string // the portal's unique name: only its signals count
+	obj   dbus.BusObject // the portal at its owner's unique name, once Register went through: a new process never gets a call
+	me    string         // the connection's unique name
+	owner string         // the portal's unique name: only its signals count
 	sigs  chan *dbus.Signal
+	gone  chan struct{} // closed when the owner left the bus
+	lose  sync.Once
 
 	mu       sync.Mutex
 	waits    map[dbus.ObjectPath]chan *dbus.Signal
 	sessions map[dbus.ObjectPath]*Session
-	pressed  map[shortcutKey]func() // the shortcuts bound, by their session and id (remote.go)
+	pressed  map[shortcutKey]func()       // the shortcuts bound, by their session and id (remote.go)
+	changed  map[shortcutKey]func(string) // told of the key the desktop binds a shortcut to now (remote.go)
 	closed   bool
 }
 
@@ -53,7 +56,7 @@ func Open(bus *dbus.Conn, appID string) (*Portal, error) {
 	if len(names) == 0 {
 		return nil, errors.New("the connection to the session bus has no name")
 	}
-	p := &Portal{bus: bus, obj: bus.Object(Name, Path), me: names[0], sigs: make(chan *dbus.Signal, 64),
+	p := &Portal{bus: bus, obj: bus.Object(Name, Path), me: names[0], sigs: make(chan *dbus.Signal, 64), gone: make(chan struct{}),
 		waits: map[dbus.ObjectPath]chan *dbus.Signal{}, sessions: map[dbus.ObjectPath]*Session{}}
 	bus.Signal(p.sigs)
 	go p.route()
@@ -71,7 +74,14 @@ func Open(bus *dbus.Conn, appID string) (*Portal, error) {
 		p.Close()
 		return nil, fmt.Errorf("the desktop's portal did not take the app id %s: %w", appID, err)
 	}
-	// Register started the portal where the bus starts it on demand: now it has an owner to listen to.
+	// Register started the portal where the bus starts it on demand: now it has an owner to listen to. Its leaving is
+	// heard (NameOwnerChanged), and every later call goes to that owner only: a portal started again in its place has
+	// never seen this connection register, and would take its calls for those of an app with no id.
+	if err := bus.AddMatchSignal(dbus.WithMatchSender("org.freedesktop.DBus"), dbus.WithMatchInterface("org.freedesktop.DBus"),
+		dbus.WithMatchMember("NameOwnerChanged"), dbus.WithMatchArg(0, Name)); err != nil {
+		p.Close()
+		return nil, err
+	}
 	var owner string
 	if err := bus.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, Name).Store(&owner); err != nil {
 		p.Close()
@@ -79,8 +89,47 @@ func Open(bus *dbus.Conn, appID string) (*Portal, error) {
 	}
 	p.mu.Lock()
 	p.owner = owner
+	p.obj = bus.Object(owner, Path)
 	p.mu.Unlock()
 	return p, nil
+}
+
+// Gone is closed when the portal process this connection registered with has left the bus (a restart, a crash): the
+// caller opens a new connection, which registers first, for anything more.
+func (p *Portal) Gone() <-chan struct{} { return p.gone }
+
+// lost notes that the portal's owner left: every request still waiting ends (ErrGone), every session ends (the desktop
+// ends its sessions with the process that held them), and nothing more is asked on this connection.
+func (p *Portal) lost() {
+	p.lose.Do(func() {
+		close(p.gone)
+		p.mu.Lock()
+		sessions := make([]*Session, 0, len(p.sessions))
+		for _, s := range p.sessions {
+			sessions = append(sessions, s)
+		}
+		p.mu.Unlock()
+		for _, s := range sessions {
+			s.ended()
+		}
+	})
+}
+
+// isGone says whether the portal's owner has left.
+func (p *Portal) isGone() bool {
+	select {
+	case <-p.gone:
+		return true
+	default:
+		return false
+	}
+}
+
+// object is the portal at its owner (the process this connection registered with).
+func (p *Portal) object() dbus.BusObject {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.obj
 }
 
 // missing says whether a call failed because the object, interface or method is not there.
@@ -127,9 +176,10 @@ func (p *Portal) Versions() map[string]uint32 {
 	out := map[string]uint32{}
 	ctx, cancel := context.WithTimeout(context.Background(), OpenTimeout)
 	defer cancel()
+	obj := p.object()
 	for _, iface := range Interfaces {
 		var v dbus.Variant
-		if err := p.obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, iface, "version").Store(&v); err != nil {
+		if err := obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, iface, "version").Store(&v); err != nil {
 			continue
 		}
 		if n, ok := v.Value().(uint32); ok {
@@ -142,6 +192,16 @@ func (p *Portal) Versions() map[string]uint32 {
 // route hands each signal of the portal to the request or session it is for.
 func (p *Portal) route() {
 	for s := range p.sigs {
+		if s.Name == "org.freedesktop.DBus.NameOwnerChanged" && s.Sender == "org.freedesktop.DBus" {
+			if len(s.Body) == 3 {
+				name, _ := s.Body[0].(string)
+				old, _ := s.Body[1].(string)
+				if name == Name && old != "" && old == p.ownerName() {
+					p.lost()
+				}
+			}
+			continue
+		}
 		if s.Sender != p.ownerName() {
 			continue
 		}
@@ -158,6 +218,8 @@ func (p *Portal) route() {
 			}
 		case GlobalShortcuts + "." + activatedMember:
 			p.activated(s)
+		case GlobalShortcuts + "." + changedMember:
+			p.shortcutsChanged(s)
 		case sessionIface + ".Closed":
 			p.mu.Lock()
 			sess := p.sessions[s.Path]
@@ -213,6 +275,9 @@ func (p *Portal) listen(handle dbus.ObjectPath) (chan *dbus.Signal, func(), erro
 // for a yes, ErrDenied, ErrEnded, ErrSlow (the request is then closed, and the desktop's dialog with it), ErrMissing,
 // or the context's error.
 func (p *Portal) Request(ctx context.Context, iface, method string, opts map[string]dbus.Variant, args ...any) (map[string]dbus.Variant, error) {
+	if p.isGone() {
+		return nil, ErrGone
+	}
 	if opts == nil {
 		opts = map[string]dbus.Variant{}
 	}
@@ -225,8 +290,12 @@ func (p *Portal) Request(ctx context.Context, iface, method string, opts map[str
 	}
 	defer stop()
 	var got dbus.ObjectPath
-	call := p.obj.CallWithContext(ctx, iface+"."+method, 0, append(args, opts)...)
+	call := p.object().CallWithContext(ctx, iface+"."+method, 0, append(args, opts)...)
 	if call.Err != nil {
+		if gone(call.Err) { // the owner left before its leaving was heard
+			p.lost()
+			return nil, ErrGone
+		}
 		if missing(call.Err) {
 			return nil, fmt.Errorf("%w: %s", ErrMissing, iface)
 		}
@@ -256,13 +325,15 @@ func (p *Portal) Request(ctx context.Context, iface, method string, opts map[str
 	case <-ctx.Done():
 		p.closeRequest(got)
 		return nil, ctx.Err()
+	case <-p.gone: // the process that had the request is gone: no answer comes
+		return nil, ErrGone
 	}
 	return answerOf(s)
 }
 
 // closeRequest ends a request the client no longer waits for: the desktop closes its dialog, and sends no Response.
 func (p *Portal) closeRequest(h dbus.ObjectPath) {
-	p.bus.Object(Name, h).Call(requestIface+".Close", 0)
+	p.bus.Object(p.ownerName(), h).Call(requestIface+".Close", 0)
 }
 
 // answerOf reads a Response: 0 is a yes with its results, 1 the person's no, 2 a dialog closed some other way.
@@ -302,8 +373,15 @@ func (p *Portal) Shot(ctx context.Context) (string, error) {
 
 // Call calls a method of the portal that is no request (RemoteDesktop's Notify methods).
 func (p *Portal) Call(iface, method string, args ...any) error {
-	err := p.obj.Call(iface+"."+method, 0, args...).Err
-	if err != nil && missing(err) {
+	if p.isGone() {
+		return ErrGone
+	}
+	err := p.object().Call(iface+"."+method, 0, args...).Err
+	switch {
+	case err != nil && gone(err):
+		p.lost()
+		return ErrGone
+	case err != nil && missing(err):
 		return fmt.Errorf("%w: %s", ErrMissing, iface)
 	}
 	return err
@@ -343,10 +421,10 @@ func (s *Session) Close() error {
 			return
 		default:
 		}
-		err = s.p.bus.Object(Name, s.Path).Call(sessionIface+".Close", 0).Err
+		err = s.p.bus.Object(s.p.ownerName(), s.Path).Call(sessionIface+".Close", 0).Err
 		s.ended()
 		if err != nil && missing(err) {
-			err = nil // the desktop had closed it already
+			err = nil // the desktop had closed it already, or its process is gone and the session with it
 		}
 	})
 	return err
@@ -355,6 +433,9 @@ func (s *Session) Close() error {
 // CreateSession makes a session of an interface (RemoteDesktop, ScreenCast, GlobalShortcuts) named by a token of the
 // client's own; its Closed signal is listened to before it exists.
 func (p *Portal) CreateSession(ctx context.Context, iface string) (*Session, error) {
+	if p.isGone() {
+		return nil, ErrGone
+	}
 	token := newToken()
 	path := dbus.ObjectPath(SessionPath(p.me, token))
 	m := matchOf(path, sessionIface, "Closed")
