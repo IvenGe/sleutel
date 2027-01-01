@@ -889,3 +889,38 @@ test('Account: no repeated label, and the help says encrypted while encryption i
   await seen('the state of sync with encryption', () => /^Everything is on the server, encrypted\. Checked at \S+\.$/.test(document.getElementById('syncState').textContent));
   await page.keyboard.press('Escape'); await closed();
 });
+
+// IMPROVE4 note 18 (errors-4): Usage & costs › Reset that the Sleutel server did not take says why in the words of
+// core/server.js serverWords, and keeps the counts. Seen failing before the cure: 'The cost overview could not be reset,
+// because the server could not be reached. Try again.' for nginx's 502 page, the API's own 500 and a sign-in to this
+// site that ran out alike (the probe errors/p1 of the review of 0cd4726).
+test('Usage & costs › Reset that the server refused says why in the words of the rest of the page, and keeps the counts', async () => {
+  const had = await ui.sl(() => JSON.parse(JSON.stringify(window.__sl.S.spend)));
+  const ANSWERS = [
+    [{ status: 502, contentType: 'text/html', body: '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>' },
+      'The Sleutel server did not answer properly (error 502). Try again in a moment.'],
+    [{ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }, 'The Sleutel server did not answer properly (error 500). Try again in a moment.'],
+    [{ status: 302, headers: { location: 'https://signin.example.test/cdn-cgi/access/login' }, body: '' }, 'You are signed out of this site. Reload the page to sign in again.']];
+  try {
+    await ui.sl(async () => (await import('/app/features/costs.js')).addSpend('anthropic', 'claude-sonnet-5', { in: 1000, out: 500 }));
+    for (const [refusal, want] of ANSWERS) {
+      const refuse = r => r.request().method() === 'DELETE' ? r.fulfill(refusal) : r.fallback();
+      await page.route('**/api/spend', refuse);
+      try {
+        await settings('usage');
+        await page.waitForSelector('#setUsage .pn-big');
+        await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+        await page.locator('#setUsage button', { hasText: /^Reset$/ }).click();
+        assert.deepEqual(await question(), { title: 'Reset the cost overview?', text: 'All counted usage is cleared on every device.', yes: 'Reset' });
+        await answer(true);
+        await toast(/^The cost overview/);
+        assert.equal(await toastText(), 'The cost overview was not reset. ' + want, `answered ${refusal.status}`);
+        assert.ok(await ui.sl(() => Object.keys(window.__sl.S.spend.days || {}).length > 0), 'the counts stay');
+        await page.keyboard.press('Escape'); await closed();
+      } finally { await page.unroute('**/api/spend', refuse); }
+    }
+  } finally {
+    await ui.sl(had => { window.__sl.S.spend = had; window.__sl.saveSettings(); }, had);
+    await ui.sl(() => window.__sl.sync.push());
+  }
+});

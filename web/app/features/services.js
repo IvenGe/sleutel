@@ -28,7 +28,7 @@ import { afterPaint, checkKey, forgetKey, keyProblem, keyRow, keysHelpFold, keyT
   useLocal } from '../ui/settings.js';
 import { allModels, ensureModel, fetchModels, tryKey } from '../chat/models.js';
 import { explain, headers } from '../chat/api.js';
-import { sbxCall } from '../sandbox/api.js';
+import { sbxCall, sbxWords } from '../sandbox/api.js';
 import { envById, envSpec, sbxEnvs } from '../sandbox/envs.js';
 import { CARDS, HARNESS_PROBE, harnessesFrom, harnessesIn, LOCAL_SERVERS, modelIdsOf, onThisComputer } from './findable.js';
 
@@ -65,7 +65,7 @@ export async function detectHarnesses() {
     if (r.setup === 'running') return { list: [], note: 'The sandbox computer is still being set up. Look for agent programs again in a minute.' };
     if (r.setup === 'failed') return { list: [], note: 'The sandbox computer could not be set up, so it was not looked at.' };
     return { list: harnessesFrom(r.stdout).map(x => ({ ...x, env: e })), note: '' };
-  } catch (err) { return { list: [], note: `The sandbox computer could not be asked: ${err.message || 'no answer'}.` }; }
+  } catch (err) { return { list: [], note: 'The sandbox computer could not be asked. ' + sbxWords(err) }; }     // the words of the sandbox's places, a sentence of its own
 }
 // Detect on Models & keys: the model servers on this computer.
 export async function detect() {

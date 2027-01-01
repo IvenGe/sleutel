@@ -338,6 +338,74 @@ test('an entry sealed under an old passphrase says it cannot be opened', async (
   await closeAll(A);
 });
 
+// IMPROVE4 note 18 (errors-4): what went wrong with the Sleutel server is said in the words of core/server.js
+// serverWords, as everywhere else: nginx's page in the server's place, a sign-in to this site that ran out (Cloudflare
+// Access answers with a redirect to its sign-in page) and a device that is offline. Try again only where it can help:
+// signed out, the page has to load again. Seen failing before the cure: 'The list could not be shown: the Sleutel server
+// refused it (error 502).', '… you are signed out of the Sleutel server.' with Try again, and the same for Restore and
+// Delete for good (the probe errors/p1 of the review of 0cd4726).
+test('Deleted chats says what went wrong with the Sleutel server in the words of the rest of the page', async () => {
+  const NGINX = { status: 502, contentType: 'text/html', body: '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>' };
+  const SIGN_IN = { status: 302, headers: { location: 'https://signin.example.test/cdn-cgi/access/login' }, body: '' };
+  const BAD = 'The Sleutel server did not answer properly (error 502). Try again in a moment.';
+  const OUT = 'You are signed out of this site. Reload the page to sign in again.';
+  await made(A, chat('trash-words', 'Words of the server'));
+  await deleted(A, 'trash-words', 'Words of the server');
+  // The list, as it says it could not be shown: its line, and whether it offers Try again.
+  const failedList = async () => {
+    await closeAll(A); await dataControls(A);
+    await A.page.click('#trashShow');
+    await A.page.waitForSelector('#panel[open] #trashBox[data-state="failed"]', { timeout: 30000 });
+    return A.page.evaluate(() => [document.querySelector('#trashBox .pn-note').textContent, !!document.getElementById('trashAgain')]);
+  };
+  for (const [answer, want, again] of [[NGINX, BAD, true], [SIGN_IN, OUT, false]]) {
+    const route = r => r.request().method() === 'GET' ? r.fulfill(answer) : r.fallback();
+    await A.page.route('**/api/v2/trash', route);
+    try { assert.deepEqual(await failedList(), ['The list could not be shown. ' + want, again], `the list, ${answer.status}`); }
+    finally { await A.page.unroute('**/api/v2/trash', route); }
+  }
+  await A.ctx.setOffline(true);
+  try { assert.deepEqual(await failedList(), ['The list could not be shown. This device is offline. Try again once it is back online.', true], 'the list, offline'); }
+  finally { await A.ctx.setOffline(false); }
+  // Try again once the server answers brings the list.
+  await A.page.click('#trashAgain');
+  await A.page.waitForSelector('#panel[open] #trashBox[data-state="ready"]', { timeout: 30000 });
+  assert.ok((await rows(A)).some(r => r[0] === 'Words of the server'));
+
+  // Restore: the fetch of the chat from the trash, and the read of its place among the chats (core/sync.js restore).
+  const restoreSays = async (url, answer) => {
+    await clearToast(A);
+    const route = r => answer ? r.fulfill(answer) : r.abort('connectionrefused');
+    await A.page.route(url, route);
+    try {
+      await rowOf(A, 'Words of the server').getByRole('button', { name: 'Restore Words of the server' }).click();
+      await A.page.waitForFunction(() => /^The chat could not be restored/.test(document.getElementById('toast').textContent), null, { timeout: 20000 });
+      return A.page.evaluate(() => document.getElementById('toast').textContent);
+    } finally { await A.page.unroute(url, route); await until('the list to be free', () => A.page.evaluate(() => document.getElementById('trashBox').getAttribute('aria-busy') !== 'true')); }
+  };
+  assert.equal(await restoreSays('**/api/v2/trash/fetch', NGINX), 'The chat could not be restored. ' + BAD);
+  assert.equal(await restoreSays('**/api/v2/trash/fetch', SIGN_IN), 'The chat could not be restored. ' + OUT);
+  const itsPlace = u => u.pathname === '/api/sync' && u.searchParams.get('ids') === 'trash-words';
+  assert.equal(await restoreSays(itsPlace, SIGN_IN), 'The chat could not be restored. ' + OUT, 'signed out while its place is read');
+  assert.equal(await restoreSays(itsPlace, null), 'The chat could not be restored. The Sleutel server could not be reached. Try again in a moment.', 'no answer while its place is read');
+  assert.equal(await holds(A, 'trash-words'), false, 'nothing came back');
+
+  // Delete for good, after its question.
+  for (const [answer, want] of [[NGINX, BAD], [SIGN_IN, OUT]]) {
+    await clearToast(A);
+    const route = r => r.fulfill(answer);
+    await A.page.route('**/api/v2/trash/drop', route);
+    try {
+      await rowOf(A, 'Words of the server').getByRole('button', { name: 'Delete Words of the server for good' }).click();
+      await question(A); await A.page.click('#cfYes');
+      await toastIs(A, /^The chat could not be deleted for good/);
+      assert.equal(await A.page.evaluate(() => document.getElementById('toast').textContent), 'The chat could not be deleted for good. ' + want, `Delete for good, ${answer.status}`);
+    } finally { await A.page.unroute('**/api/v2/trash/drop', route); await until('the list to be free', () => A.page.evaluate(() => document.getElementById('trashBox').getAttribute('aria-busy') !== 'true')); }
+  }
+  assert.ok((await trashOnServer()).some(e => e.id === 'trash-words'), 'it stays in the trash');
+  await closeAll(A);
+});
+
 test('the pages logged no errors', () => {
   for (const u of [A, B, C, D]) if (u) assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

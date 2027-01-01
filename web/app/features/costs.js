@@ -7,6 +7,7 @@ import { chatTotal, costOf as priced, money, ownLines, priceOf as pricedAs, PRIC
 import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
+import { serverWords } from '../core/server.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { modelName } from '../chat/models.js';
@@ -165,7 +166,8 @@ function paintCosts(body) {
       pbtn('Reset', async () => {
         if (!(await confirmDialog('Reset the cost overview?', 'All counted usage is cleared on every device.', 'Reset'))) return;
         // The server's count of the scheduled tasks goes first: if it stayed, the costs would come back at the next look.
-        if (SYNC.on()) { try { await SYNC.api('DELETE', '/spend', {}); } catch { toast('The cost overview could not be reset, because the server could not be reached. Try again.'); return; } }
+        // What went wrong is said in the words of the rest of the page (core/server.js serverWords).
+        if (SYNC.on()) { try { await SYNC.api('DELETE', '/spend', {}); } catch (e) { toast('The cost overview was not reset. ' + serverWords(e)); return; } }
         server = { days: {}, siteDays: {} }; S.spend = { days: {}, budget: S.spend.budget }; saveSettings(); openCosts();
       }, 'btn btn-danger'));
     body.appendChild(foot);
