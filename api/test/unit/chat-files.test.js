@@ -697,3 +697,104 @@ test('the sweep goes on after an account that fails, and yields between accounts
   assert.deepEqual(seen, ['/users/ann', '/users/bob']);
   assert.ok(s.logged.some(l => l.includes('unreadable')));
 });
+
+// A listing of trash/ or legacy/ that the disk refuses for a moment (EIO, EACCES, EMFILE) never reads as empty: the
+// chat would be taken for deleted, and once its grace was over its files would go although it can still be restored
+// from Deleted chats. refuseOnce makes the listing of one folder fail once, as the disk would: files.names gives []
+// for it, as files.js names does for any failure, and files.namesStrict throws it, unless it says the folder is not
+// there (ENOENT), which is an empty folder for both.
+function refuseOnce(files, folder, code) {
+  let left = 1;
+  const listing = (real, strict) => dir => {
+    if (left && dir === folder) { left--; const e = Object.assign(new Error(`${code}: refused, scandir '${dir}'`), { code }); if (strict && code !== 'ENOENT') throw e; return []; }
+    return real(dir);
+  };
+  files.names = listing(files.names, false); files.namesStrict = listing(files.namesStrict, true);
+  return () => left;
+}
+for (const code of ['EIO', 'EACCES', 'EMFILE']) {
+  test(`a chat in Deleted chats keeps its files when the listing of trash/ fails once (${code}): the sweep removes nothing and says why, the next keeps them`, async () => {
+    const s = setup(), { files, clock, cf, store, whole, logged } = s, d = clock.now();
+    await whole('chat-trashed', FID, bytes(3));
+    files.writeJson('/users/ann/index.json', { chats: {}, deleted: { 'chat-trashed': d } });
+    files.writeJson('/users/ann/trash/chat-trashed@' + d + '.json', { at: d, by: 'tab', rec: { rev: d - 5, data: { id: 'chat-trashed', messages: [] } } });
+    clock.tick(30 * DAY);      // the grace of a deleted chat is long over; a chat in the trash can still be restored
+    const left = refuseOnce(files, '/users/ann/trash', code);
+    assert.equal(await cf.sweep(), 0);
+    assert.equal(left(), 0, 'the refused listing was asked');
+    assert.equal(store.exists(`/users/ann/files/chat-trashed/${FID}`), true, 'the file of a chat that can still be restored stays');
+    assert.ok(logged.some(l => l.includes('the sweep of chat chat-trashed failed:') && l.includes(code)), logged.join('\n'));
+    assert.equal(await cf.sweep(), 0, 'the next sweep, which can list, keeps it too');
+    assert.equal(store.exists(`/users/ann/files/chat-trashed/${FID}`), true);
+  });
+}
+
+test('a trash/ that is not there (ENOENT) is still empty: the files of a deleted chat go once its grace is over', async () => {
+  const s = setup(), { files, clock, cf, store, whole } = s, d = clock.now();
+  await whole('chat-dead', FID, bytes(3));
+  files.writeJson('/users/ann/index.json', { chats: {}, deleted: { 'chat-dead': d } });
+  clock.tick(30 * DAY);
+  refuseOnce(files, '/users/ann/trash', 'ENOENT');
+  assert.equal(await cf.sweep(), 1);
+  assert.equal(store.exists(`/users/ann/files/chat-dead/${FID}`), false);
+});
+
+test('a listing of legacy/ that the disk refuses keeps the files of a chat an old page proposed; GET /files and settle after a delete say so', async () => {
+  const s = setup(), { files, clock, cf, store, whole, logged, ask } = s, d = clock.now();
+  // chat-a-dead is swept first: its state asks for the listing of legacy/, which fails; chat-proposed comes next in the
+  // same sweep and must not read the half-made list as empty.
+  await whole('chat-a-dead', FID, bytes(3)); await whole('chat-proposed', FID, bytes(3));
+  files.writeJson('/users/ann/index.json', { chats: {}, deleted: { 'chat-a-dead': d, 'chat-proposed': d } });
+  files.writeJson('/users/ann/legacy/0001-old.json', { pid: '0001-old', kind: 'chat', id: 'chat-proposed', by: 'p0:x', at: 1, k: '', sha: 's', size: 2, data: {} });
+  clock.tick(30 * DAY);
+  refuseOnce(files, '/users/ann/legacy', 'EIO');
+  assert.equal(await cf.sweep(), 0, 'the chat whose state could not be read keeps its file until a sweep that can list');
+  assert.equal(store.exists(`/users/ann/files/chat-a-dead/${FID}`), true);
+  assert.equal(store.exists(`/users/ann/files/chat-proposed/${FID}`), true, 'the next chat reads legacy/ again, which lists now');
+  assert.ok(logged.some(l => l.includes('the sweep of chat chat-a-dead failed:') && l.includes('EIO')), logged.join('\n'));
+  assert.equal(await cf.sweep(), 1, 'the next sweep takes the file of the deleted chat only');
+  assert.equal(store.exists(`/users/ann/files/chat-a-dead/${FID}`), false);
+  assert.equal(store.exists(`/users/ann/files/chat-proposed/${FID}`), true);
+  refuseOnce(files, '/users/ann/trash', 'EIO');
+  await assert.rejects(ask('GET', '/files'), /EIO/, 'GET /files fails (500) rather than say what is in the trash is deleted');
+  refuseOnce(files, '/users/ann/trash', 'EMFILE');
+  cf.chatDeleted(s.ann, 'chat-proposed'); s.runDeferred();
+  assert.equal(store.exists(`/users/ann/files/chat-proposed/${FID}`), true);
+  assert.ok(logged.some(l => l.includes('could not be settled after its delete') && l.includes('EMFILE')), logged.join('\n'));
+  assert.equal((await ask('GET', '/files')).body.files[0].state, 'proposal', 'once the disk lists again');
+});
+
+// The same on the real disk: the real files.js, file-store.js, accounts.js and chat-files.js on a temporary folder; only
+// fs.readdirSync of the account's trash/ fails, once.
+for (const code of ['EIO', 'EMFILE']) {
+  test(`on the real disk, a chat in Deleted chats keeps its file when one listing of trash/ fails (${code})`, async () => {
+    const fs = require('fs'), os = require('os'), path = require('path');
+    const createFiles = require('../../lib/files'), createFileStore = require('../../lib/file-store'), createAccounts = require('../../lib/accounts');
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-trash-')), users = path.join(data, 'users'), dir = path.join(users, 'a'.repeat(32));
+    const deletedAt = Date.UTC(2026, 11, 1), at = deletedAt + 10 * DAY, chat = 'chatgone1', fid = 'f'.repeat(22);
+    try {
+      fs.mkdirSync(path.join(dir, 'trash'), { recursive: true }); fs.mkdirSync(path.join(dir, 'chats'));
+      fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify({ chats: {}, deleted: { [chat]: deletedAt }, rev: deletedAt }));
+      fs.writeFileSync(path.join(dir, 'trash', chat + '@' + deletedAt + '.json'), JSON.stringify({ at: deletedAt, by: 'tab', rec: { rev: deletedAt - 5, data: { id: chat, messages: [] } } }));
+      const folder = path.join(dir, 'files', chat, fid); fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'p0'), Buffer.alloc(1000, 7));
+      fs.writeFileSync(path.join(folder, 'meta.json'), JSON.stringify({ v: 1, chat, fid, size: 1000, part: 65536, parts: 1, made: deletedAt - DAY, at: deletedAt - DAY, done: deletedAt - DAY }));
+      const files = createFiles({ now: () => at, pid: process.pid }), store = createFileStore({ files, now: () => at, pid: process.pid });
+      const accounts = createAccounts({ dir: users, files, now: () => at, started: at }), logged = [];
+      const cf = createChatFiles({ store, files, accountAt: accounts.at, dirs: accounts.dirs, limits: { maxFile: 100 * MB, part: 8 * MB, quota: 1024 * MB, minFree: 0, graceMs: 7 * DAY }, now: () => at, log: (...a) => logged.push(a.join(' ')) });
+      assert.equal(await cf.sweep(), 0, 'a sweep that can list the trash keeps the file');
+      const real = fs.readdirSync; let refuse = 1;
+      fs.readdirSync = function (p, ...rest) {
+        if (refuse && String(p) === path.join(dir, 'trash')) { refuse--; throw Object.assign(new Error(`${code}: refused, scandir '${p}'`), { code }); }
+        return real.call(this, p, ...rest);
+      };
+      let removed; try { removed = await cf.sweep(); } finally { fs.readdirSync = real; }
+      assert.equal(refuse, 0, 'the listing was refused');
+      assert.equal(removed, 0, 'the file of a chat that can still be restored stays');
+      assert.ok(fs.existsSync(path.join(folder, 'p0')));
+      assert.ok(logged.some(l => l.includes('failed') && l.includes(code)), logged.join('\n'));
+      assert.equal(await cf.sweep(), 0, 'the next sweep, which can list, keeps it too');
+      assert.ok(fs.existsSync(path.join(folder, 'p0')));
+    } finally { fs.rmSync(data, { recursive: true, force: true }); }
+  });
+}

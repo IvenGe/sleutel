@@ -103,21 +103,25 @@ module.exports = function createChatFiles({ store, files, accountAt, dirs, limit
   // settle, one account of the sweep, all synchronous): live (its record, or the index lists it), trash (trash/ holds
   // <chat>@<rev>.json: it can still come back), proposal (an old page's upload of the chat waits in legacy/, read only
   // when the chat is neither live nor in the trash), deleted at d (the index's tombstone), else waiting (a chat still
-  // being made, or one the server lost).
+  // being made, or one the server lost). trash/ and legacy/ are listed strictly (files.namesStrict): a folder that is not
+  // there holds nothing, and a listing the disk refuses (EIO, EACCES, EMFILE) throws, so that a chat in the trash is never
+  // taken for deleted for one moment and its files removed. The sweep, settle after a delete and GET /files fail then,
+  // say so, and leave the files for a sweep that can list.
   function stateReader(dir) {
     const a = accountAt(dir), idx = (a && a.idx && typeof a.idx === 'object') ? a.idx : {};
     let trash = null, proposals = null;
     return chat => {
       if (files.exists(path.join(dir, 'chats', chat + '.json')) || own(idx.chats, chat)) return { state: 'live' };
-      if (!trash) trash = new Set(files.names(path.join(dir, 'trash')).filter(n => n.endsWith('.json') && n.indexOf('@') > 0).map(n => n.slice(0, n.indexOf('@'))));
+      if (!trash) trash = new Set(files.namesStrict(path.join(dir, 'trash')).filter(n => n.endsWith('.json') && n.indexOf('@') > 0).map(n => n.slice(0, n.indexOf('@'))));
       if (trash.has(chat)) return { state: 'trash' };
       if (!proposals) {
-        proposals = new Set();
-        for (const n of files.names(path.join(dir, 'legacy'))) {
+        const ids = new Set();      // kept only once the whole folder was listed
+        for (const n of files.namesStrict(path.join(dir, 'legacy'))) {
           if (!n.endsWith('.json')) continue;
           const head = files.readHead(path.join(dir, 'legacy', n));
-          if (head && head.kind === 'chat' && typeof head.id === 'string') proposals.add(head.id);
+          if (head && head.kind === 'chat' && typeof head.id === 'string') ids.add(head.id);
         }
+        proposals = ids;
       }
       if (proposals.has(chat)) return { state: 'proposal' };
       if (own(idx.deleted, chat) && Number.isFinite(idx.deleted[chat])) return { state: 'deleted', deletedAt: idx.deleted[chat] };

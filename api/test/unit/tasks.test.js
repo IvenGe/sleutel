@@ -185,12 +185,94 @@ test('a run writes its answer in one change of the account, after the model answ
   assert.deepEqual(files.log, [['write', ANN + '/chats/tasktask-1.json'], ['write', ANN + '/index.json']], 'the record first, the index last, both durably');
 });
 
-test('a chat keeps at most its last 400 messages', async () => {
+// Changed on purpose (IMPROVE4 note 1): these 400 messages carry no task, so they are the person's own and now stay;
+// before, the run cut the chat to its last 400 whoever wrote them, and the first two went.
+test('a chat of 400 messages without a task keeps them all, and gets the question and answer of the run', async () => {
   const { tasks, files } = setup();
   files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', messages: Array.from({ length: 400 }, (x, n) => ({ n })) } });
   await tasks.runTask(ANN, task());
   const m = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages;
-  assert.equal(m.length, 400); assert.equal(m[0].n, 2); assert.equal(m[399].role, 'assistant');
+  assert.equal(m.length, 402); assert.equal(m[0].n, 0); assert.equal(m[399].n, 399);
+  assert.deepEqual(m.slice(400).map(x => [x.role, x.task]), [['user', 'task-1'], ['assistant', 'task-1']]);
+});
+
+// The chat of a task keeps at most 400 messages by taking out the oldest runs of the task; what the person wrote there
+// (messages without a task, and the model's replies to them) and the messages of another task are never taken out.
+const own = n => [{ role: 'user', content: [{ type: 'text', text: 'mine ' + n }], at: n }, { role: 'assistant', content: [{ type: 'text', text: 'reply ' + n }], at: n }];
+const runOf = (n, id = 'task-1') => [{ role: 'user', content: [{ type: 'text', text: 'run ' + n }], task: id, at: 10 + n }, { role: 'assistant', content: [{ type: 'text', text: 'answer ' + n }], task: id, at: 10 + n }];
+const cutTexts = m => m.map(x => x.content[0].text);
+
+test("a chat of 4 of the person's own messages and 396 of earlier runs: a run takes out the oldest run, never the person's own", async () => {
+  const { tasks, files } = setup();
+  const before = [...own(1), ...own(2), ...Array.from({ length: 198 }, (x, n) => runOf(n)).flat()];
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', messages: before } });
+  await tasks.runTask(ANN, task());
+  const m = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages;
+  assert.equal(m.length, 400);
+  assert.deepEqual(cutTexts(m.slice(0, 4)), ['mine 1', 'reply 1', 'mine 2', 'reply 2'], 'the own messages first, all four');
+  assert.deepEqual(cutTexts(m.slice(4, 6)), ['run 1', 'answer 1'], 'the oldest run went, question and answer');
+  assert.deepEqual(cutTexts(m.slice(396, 398)), ['run 197', 'answer 197']);
+  assert.deepEqual(m.slice(398).map(x => [x.role, x.task, x.content[0].text]), [['user', 'task-1', 'What happened?'], ['assistant', 'task-1', 'The answer.']]);
+});
+
+test("four runs in a row never take out one of the person's own messages, also where they sit between the runs", async () => {
+  const { tasks, files, clock } = setup();
+  const before = [...runOf(0), ...runOf(1), ...runOf(2), ...own(1), ...Array.from({ length: 196 }, (x, n) => runOf(n + 3)).flat()];
+  assert.equal(before.length, 400);
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', messages: before } });
+  for (let i = 0; i < 4; i++) {
+    await tasks.runTask(ANN, task()); clock.tick(86400e3);
+    const m = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages;
+    assert.equal(m.length, 400);
+    assert.deepEqual(cutTexts(m.filter(x => !x.task)), ['mine 1', 'reply 1'], 'run ' + (i + 1));
+  }
+  const m = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages;
+  assert.deepEqual(cutTexts(m.slice(0, 4)), ['mine 1', 'reply 1', 'run 4', 'answer 4'], 'runs 0 to 3 went, the oldest first');
+});
+
+test("a chat the person filled past 400 keeps all of theirs and only the newest run of the task", async () => {
+  const { tasks, files, clock } = setup();
+  const before = Array.from({ length: 401 }, (x, n) => ({ role: n % 2 ? 'assistant' : 'user', content: [{ type: 'text', text: 'own ' + n }], at: n }));
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', messages: before } });
+  await tasks.runTask(ANN, task());
+  let m = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages;
+  assert.equal(m.length, 403);
+  const first = m.slice(401).map(x => x.at);
+  clock.tick(86400e3); await tasks.runTask(ANN, task());
+  m = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages;
+  assert.equal(m.length, 403, 'the first run went, the newest stays');
+  assert.deepEqual(cutTexts(m.slice(0, 401)), cutTexts(before));
+  assert.deepEqual(m.slice(401).map(x => [x.role, x.task, x.at]), [['user', 'task-1', NOON + 86400e3], ['assistant', 'task-1', NOON + 86400e3]]);
+  assert.notDeepEqual(m.slice(401).map(x => x.at), first);
+});
+
+test('the messages of another task stay in the chat; only the runs of this task go', async () => {
+  const { tasks, files } = setup();
+  const before = [...runOf(0, 'task-2'), ...Array.from({ length: 199 }, (x, n) => runOf(n)).flat()];
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', messages: before } });
+  await tasks.runTask(ANN, task());
+  const m = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages;
+  assert.equal(m.length, 400);
+  assert.deepEqual(m.slice(0, 4).map(x => [x.task, x.content[0].text]), [['task-2', 'run 0'], ['task-2', 'answer 0'], ['task-1', 'run 1'], ['task-1', 'answer 1']]);
+});
+
+// The answer of a run asked again with Retry (chat/send.js retry) is a reply without a task, the task's own answer kept in
+// its versions. The question of that run stays with it: the chat never opens with a reply whose question went, nor holds
+// two replies in a row; the cut goes on to the next run.
+test('a run whose answer was asked again with Retry keeps its question with that reply; the next run goes instead', async () => {
+  const { tasks, files } = setup();
+  const [question, answer] = runOf(0);
+  const retried = { role: 'assistant', content: [{ type: 'text', text: 'answer 0, asked again' }], versions: [[answer], [{ role: 'assistant', content: [{ type: 'text', text: 'answer 0, asked again' }] }]], vi: 1, at: 11 };
+  const before = [question, retried, ...Array.from({ length: 199 }, (x, n) => runOf(n + 1)).flat()];
+  assert.equal(before.length, 400);
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', messages: before } });
+  await tasks.runTask(ANN, task());
+  const m = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages;
+  assert.equal(m.length, 400);
+  assert.deepEqual(m.slice(0, 4).map(x => [x.role, x.task || null, x.content[0].text]), [['user', 'task-1', 'run 0'], ['assistant', null, 'answer 0, asked again'], ['user', 'task-1', 'run 2'], ['assistant', 'task-1', 'answer 2']],
+    'the question stays with the reply asked again, and the oldest run after it went');
+  assert.deepEqual(m[1].versions, retried.versions, 'its versions as they were');
+  for (let i = 1; i < m.length; i++) assert.notEqual(m[i].role === 'assistant' && m[i - 1].role === 'assistant', true, 'no two replies in a row at ' + i);
 });
 
 test('with encryption on nothing runs and nothing is written: the model is not asked and no chat is made', async () => {

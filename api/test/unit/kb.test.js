@@ -33,14 +33,15 @@ test('a file that is not there is "Not found"', async () => {
 
 test('the list gives id, revision number and size of every file, not the files themselves', async () => {
   const { files, kb, account } = setup();
-  assert.deepEqual((await call(kb, 'GET', '/kb', { account })).body, { docs: [] });
+  assert.deepEqual((await call(kb, 'GET', '/kb', { account })).body, { docs: [], quota: null, most: 1000 });
   await call(kb, 'PUT', '/kb/doc-1', { account, body: { data: 'aaaa' } });
   await call(kb, 'PUT', '/kb/doc-2', { account, body: { data: 'bb' } });
   files.disk.set('/users/ann/kb/doc-1.json.4242.1.tmp', {});       // left behind by a write that was cut off
   files.disk.set('/users/ann/kb/old.json', { rev: 5, data: 'no size yet' });
   files.disk.set('/users/ann/kb/empty.json', null);
   const r = await call(kb, 'GET', '/kb', { account });
-  assert.deepEqual(r.body.docs.sort((a, b) => a.id.localeCompare(b.id)), [{ id: 'doc-1', rev: 101, size: 6 }, { id: 'doc-2', rev: 102, size: 4 }, { id: 'old', rev: 5, size: 0 }]);
+  // Changed on purpose (IMPROVE4 note 3): each entry also says its size on the disk (bytes) and when it was written (at).
+  assert.deepEqual(r.body.docs.sort((a, b) => a.id.localeCompare(b.id)).map(({ id, rev, size }) => ({ id, rev, size })), [{ id: 'doc-1', rev: 101, size: 6 }, { id: 'doc-2', rev: 102, size: 4 }, { id: 'old', rev: 5, size: 0 }]);
 });
 
 test('removing a file always answers ok, and does not read a body', async () => {
@@ -339,4 +340,138 @@ test('on the disk a project file saved again, sealed and readable again reads on
   assert.equal((await put({ text })).status, 200, 'readable again as it is turned off');
   assert.equal(read.whole, 0, 'the old record is never read whole');
   assert.ok(read.bytes <= 3 * 16384, `${read.bytes} bytes of the old records were read: their heads only`);
+});
+
+// A listing of the kb folder that the disk refuses for a moment (EIO) is never taken for an empty folder: a save would
+// pass the quota on an empty list, so PUT /kb answers 500 (the router's answer to a route that throws) and writes
+// nothing, and GET /kb answers 500, which the page takes as 'the server cannot say' (features/kb.js maybeSealed). A
+// folder that is not there is still empty. refusing(files, code) makes every listing of /users/ann/kb fail with code:
+// files.names gives [] for it, as files.js names does for any failure, and files.namesStrict throws it.
+const KB_DIR = '/users/ann/kb';
+function refusing(files, code) {
+  const names = files.names, strict = files.namesStrict;
+  files.names = dir => (dir === KB_DIR ? [] : names(dir));
+  files.namesStrict = dir => { if (dir === KB_DIR) { if (code === 'ENOENT') return []; throw Object.assign(new Error(`${code}: refused, scandir '${dir}'`), { code }); } return strict(dir); };
+  return () => Object.assign(files, { names, namesStrict: strict });
+}
+test('a listing of the project files that the disk refuses makes PUT /kb and GET /kb fail (500) and write nothing, never pass the quota', async () => {
+  const { files, kb, account } = roomy({ quota: 3 * MB });
+  const put = (id, data) => call(kb, 'PUT', '/kb/' + id, { account, body: { data } });
+  const mb = n => ({ text: 'y'.repeat(n * MB - 100) });
+  assert.equal((await put('doc-1', mb(1))).status, 200);
+  assert.equal((await put('doc-2', mb(1))).status, 200);
+  const back = refusing(files, 'EIO');
+  await assert.rejects(put('doc-3', mb(2)), /EIO/, 'not 200: the two other files would be counted as none');
+  assert.equal(files.disk.has(KB_DIR + '/doc-3.json'), false, 'nothing is written');
+  await assert.rejects(call(kb, 'GET', '/kb', { account }), /EIO/, 'not an empty list');
+  back();
+  assert.deepEqual([(await put('doc-3', mb(2))).status], [507], 'once the disk lists again, the quota counts');
+  assert.deepEqual((await call(kb, 'GET', '/kb', { account })).body.docs.map(d => d.id).sort(), ['doc-1', 'doc-2']);
+});
+
+test('a kb folder that is not there (ENOENT) is still empty: the first file is saved, and the list is empty', async () => {
+  const { files, kb, account } = roomy();
+  const back = refusing(files, 'ENOENT');
+  assert.deepEqual((await call(kb, 'GET', '/kb', { account })).body.docs, []);
+  assert.equal((await call(kb, 'PUT', '/kb/doc-1', { account, body: { data: 'x' } })).status, 200);
+  back();
+});
+
+// The list of project files is read from the heads of their records (files.readProposalHead: the keys before data,
+// from the first bytes of the file), never from the whole record: a person with many large project files no longer
+// holds the server up each time the list is asked. Each entry says its size on the disk (bytes, what the quota counts)
+// and when it was last written (at, ms); the answer says the account's quota of project files (null when there is none)
+// and the most files it may keep (most).
+test('GET /kb reads the heads of the records only: id, rev, size, bytes and at of each, with the quota and the most files', async () => {
+  const { files, kb, account } = roomy({ quota: 5 * MB });
+  await call(kb, 'PUT', '/kb/doc-1', { account, body: { data: { text: 'aaaa' } } });
+  await call(kb, 'PUT', '/kb/doc-2', { account, body: { data: { enc: 'v1:' + 'b'.repeat(40) } } });
+  files.times.set(KB_DIR + '/doc-1.json', 1700000000123); files.times.set(KB_DIR + '/doc-2.json', 1700000000456);
+  const readJson = files.readJson;
+  files.readJson = (f, d) => { if (f.startsWith(KB_DIR + '/')) throw new Error('a record was read whole: ' + f); return readJson(f, d); };
+  const r = await call(kb, 'GET', '/kb', { account });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.docs.sort((a, b) => a.id.localeCompare(b.id)), [
+    { id: 'doc-1', rev: 101, size: 15, bytes: files.size(KB_DIR + '/doc-1.json'), at: 1700000000123 },
+    { id: 'doc-2', rev: 102, size: 53, bytes: files.size(KB_DIR + '/doc-2.json'), at: 1700000000456 }]);
+  assert.equal(r.body.quota, 5 * MB); assert.equal(r.body.most, 1000);
+  assert.deepEqual(Object.keys(r.body), ['docs', 'quota', 'most']);
+  const none = createKb({ files, nextRev: () => 1 });      // a part built without a quota
+  assert.equal((await call(none, 'GET', '/kb', { account })).body.quota, null);
+});
+
+// Changed on purpose (IMPROVE4, the list trusts the head of a whole record only): old.json, whose data is a text (a page
+// always sends an object), does not end as a whole record with object data does (files.revOf), so it is read whole too.
+test('GET /kb reads a record whole only when its head gives no rev or it does not end as a whole record, and leaves out one that cannot be read at all', async () => {
+  const { files, kb, account } = roomy();
+  files.disk.set(KB_DIR + '/data-first.json', { data: 'x', rev: 7, size: 3 });       // keys in another order: the head has no rev
+  files.disk.set(KB_DIR + '/old.json', { rev: 5, data: 'no size yet' });
+  files.disk.set(KB_DIR + '/empty.json', null);
+  files.disk.set(KB_DIR + '/broken.json', { rev: 9, size: 1, data: 'x' });
+  const head = files.readProposalHead, whole = [];
+  files.readProposalHead = f => { if (f.endsWith('/broken.json')) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); return head(f); };
+  const readJson = files.readJson;
+  files.readJson = (f, d) => { whole.push(f.slice(KB_DIR.length + 1)); return f.endsWith('/broken.json') ? d : readJson(f, d); };
+  const docs = (await call(kb, 'GET', '/kb', { account })).body.docs.sort((a, b) => a.id.localeCompare(b.id));
+  assert.deepEqual(docs.map(d => [d.id, d.rev, d.size]), [['data-first', 7, 3], ['old', 5, 0]]);
+  assert.deepEqual(whole.sort(), ['broken.json', 'data-first.json', 'empty.json', 'old.json']);
+});
+
+// On the disk: GET /kb trusts the head of a record only when the record is whole (files.revOf reads its first bytes and
+// its last ones): one cut off where it was being written is read whole, and left out as it cannot be read, as before
+// heads were read (GET /kb/<id> of it answers 404). A record whose data is no object is read whole and listed. When the
+// stat of a record fails, its entry says neither bytes nor at (never 0: at 0 would read as sent in 1970).
+function onDisk(t, more = {}) {
+  const fs = require('fs'), os = require('os'), path = require('path'), createFiles = require('../../lib/files');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-kb-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let rev = 1700000000000;
+  const files = createFiles({ now: Date.now, pid: process.pid }), kb = createKb({ files, nextRev: () => ++rev, ...more });
+  const account = { dir: path.join(root, 'ann') }, dir = path.join(root, 'ann', 'kb');
+  fs.mkdirSync(dir, { recursive: true });
+  const write = (id, text) => fs.writeFileSync(path.join(dir, id + '.json'), text);
+  return { fs, path, files, kb, account, dir, write };
+}
+test('on the disk GET /kb leaves out a record cut off where it was written, as GET /kb/<id> does, and lists the whole ones', async t => {
+  const { fs, path, kb, account, dir, write } = onDisk(t);
+  write('whole000', JSON.stringify({ rev: 10, size: 900008, data: { text: 'w'.repeat(900000) } }));
+  write('cut00000', JSON.stringify({ rev: 11, size: 900008, data: { text: 'q'.repeat(900000) } }).slice(0, 500000));
+  write('plain000', JSON.stringify({ rev: 12, size: 7, data: 'a text' }));
+  const docs = (await call(kb, 'GET', '/kb', { account })).body.docs.sort((a, b) => a.id.localeCompare(b.id));
+  assert.deepEqual(docs.map(d => [d.id, d.rev, d.size]), [['plain000', 12, 7], ['whole000', 10, 900008]], 'the cut record is not listed');
+  assert.equal((await call(kb, 'GET', '/kb/cut00000', { account })).status, 404, 'as it cannot be read');
+  const whole = docs.find(d => d.id === 'whole000'), st = fs.statSync(path.join(dir, 'whole000.json'));
+  assert.deepEqual([whole.bytes, whole.at], [st.size, Math.floor(st.mtimeMs)]);
+});
+
+test('on the disk a record whose stat fails is listed without bytes and without at, never at 0', async t => {
+  const { fs, kb, account, write } = onDisk(t);
+  write('fine0000', JSON.stringify({ rev: 1, size: 14, data: { text: 'ok' } }));
+  write('nostat00', JSON.stringify({ rev: 2, size: 14, data: { text: 'no' } }));
+  const statSync = fs.statSync;
+  fs.statSync = function (p, ...a) { if (String(p).endsWith('nostat00.json')) throw Object.assign(new Error('EIO: i/o error, stat'), { code: 'EIO' }); return statSync.call(this, p, ...a); };
+  t.after(() => { fs.statSync = statSync; });
+  const docs = (await call(kb, 'GET', '/kb', { account })).body.docs.sort((a, b) => a.id.localeCompare(b.id));
+  fs.statSync = statSync;
+  assert.deepEqual(docs.find(d => d.id === 'nostat00'), { id: 'nostat00', rev: 2, size: 14 });
+  const fine = docs.find(d => d.id === 'fine0000');
+  assert.ok(fine.bytes > 0 && fine.at > 1.6e12, JSON.stringify(fine));
+});
+
+// The quota counts the other project files by their sizes on the disk. files.size gives 0 for a stat the disk refuses
+// as well as for a file that is not there, so a save passed the quota while the stats of the others failed. Now such a
+// stat fails the save (500, the router's answer to a route that throws) and nothing is written, as a refused listing does.
+test('on the disk a save whose quota cannot be counted, as the stats of the other files fail, is refused and writes nothing', async t => {
+  const { fs, path, kb, account, dir, write } = onDisk(t, { quota: 10 * MB });
+  for (let i = 0; i < 9; i++) write('full000' + i, JSON.stringify({ rev: i, size: MB, data: { text: 'a'.repeat(MB) } }));
+  const put = id => call(kb, 'PUT', '/kb/' + id, { account, body: { data: { text: 'n'.repeat(3 * MB) } } });
+  const statSync = fs.statSync;
+  fs.statSync = function (p, ...a) { if (/full000\d\.json$/.test(String(p))) throw Object.assign(new Error('EIO: i/o error, stat'), { code: 'EIO' }); return statSync.call(this, p, ...a); };
+  t.after(() => { fs.statSync = statSync; });
+  await assert.rejects(put('newfile0'), /EIO/, 'not 200 past the quota: the nine others would be counted as nothing');
+  fs.statSync = statSync;
+  assert.equal(fs.existsSync(path.join(dir, 'newfile0.json')), false, 'nothing is written');
+  assert.deepEqual((await put('newfile0')).status, 507, 'once the disk answers again, the quota counts them');
+  write('empty000', '');
+  assert.equal((await call(kb, 'PUT', '/kb/small000', { account, body: { data: { text: 's' } } })).status, 200, 'an empty file and one that is not there count as 0; only a refused stat fails');
 });
