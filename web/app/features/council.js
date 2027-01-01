@@ -11,7 +11,7 @@ import { saveSettings } from '../core/save.js';
 import { blockKind } from '../core/stored-rules.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { allModels, modelList, modelName } from '../chat/models.js';
-import { ask, explain, withoutRetry } from '../chat/api.js';
+import { ask, signedOutWhy } from '../chat/api.js';
 import { ownSystem, ownTexts } from '../chat/system.js';
 import { forgetSeen, heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, noteSent, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
@@ -218,12 +218,12 @@ async function hideSaid(chat, heard, seats, reply, more, step, queue, signal) {
   catch (e) { heldStep(st, e); queue(); throw e; }
   st.label = 'Looked for names in what was said'; st.reason = note; st.done = true; queue();
 }
-// Why an agent could not answer, without the advice to choose Retry: the discussion went on without it. A model that its
-// service does not have is chosen anew where it was chosen, in + › Multi-agent: the agent's own, or the one of its
-// service in the mix. Only the chat model is picked below the message box; an agent on the model Save tokens picked
-// ('route') is told as one on the chat model, as the reply on that model is.
+// Why an agent could not answer, without the advice to choose Retry or to reload (chat/api.js signedOutWhy): the
+// discussion went on without it. A model that its service does not have is chosen anew where it was chosen, in + ›
+// Multi-agent: the agent's own, or the one of its service in the mix. Only the chat model is picked below the message
+// box; an agent on the model Save tokens picked ('route') is told as one on the chat model, as the reply on that model is.
 function whyNot(e, prov, a, how) {
-  let why = withoutRetry(explain(e, prov));
+  let why = signedOutWhy(e, prov);
   const at = how === 'own' ? a.name : how === 'mix' ? svcName(prov) : '';
   if (at && e.status === 404) {
     why = why.replace(/\s*Pick another model below the message box\./, '');

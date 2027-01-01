@@ -246,3 +246,8 @@ export function errorKindOf(text) {
 // (ui/message-parts.js errorNote), an agent that could not answer (features/council.js), a toast with a step of its own
 // (features/voice.js, features/canvas.js). What is saved stays as it was.
 export const withoutRetry = t => String(t || '').replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim();
+// Why a request failed, for a place with no Retry and no Reload of its own (a compared answer, an agent of + ›
+// Multi-agent): a sign-in to this site that ran out is renewed in another tab, which keeps this page and a private chat,
+// as the canvas says (features/canvas.js); a plain reload would end a private chat and open another one.
+export const SIGNED_OUT_ELSEWHERE = 'You are signed out of this site. Open this site in another tab to sign in again.';
+export const signedOutWhy = (e, p) => e && e.auth ? SIGNED_OUT_ELSEWHERE : withoutRetry(explain(e, p));

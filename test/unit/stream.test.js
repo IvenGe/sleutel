@@ -484,3 +484,15 @@ test('a refused key at this page\'s address is not a sign-in to the site; a 429 
     assert.equal(explain(Object.assign(new Error('Slow down.'), { status: 429 }), 'anthropic'), OVER('Anthropic') + ' Slow down.');
   } finally { setOwnServices([]); delete S.keys.anthropic; }
 });
+
+// Where no Reload is offered (a compared answer, an agent's note), a sign-in to this site that ran out is renewed in
+// another tab, which keeps the page and a private chat; every other error reads as withoutRetry(explain()).
+test('a sign-in that ran out, where no Reload is offered, says to sign in from another tab', async () => {
+  const { explain, withoutRetry, signedOutWhy } = await loadApi();
+  assert.equal(typeof signedOutWhy, 'function');
+  const out = Object.assign(new Error('Not signed in through Cloudflare Access'), { status: 401, auth: true });
+  assert.equal(signedOutWhy(out, 'anthropic'), 'You are signed out of this site. Open this site in another tab to sign in again.');
+  const busy = Object.assign(new Error('Overloaded'), { status: 529 });
+  assert.equal(signedOutWhy(busy, 'anthropic'), withoutRetry(explain(busy, 'anthropic')));
+  assert.equal(signedOutWhy(busy, 'anthropic'), "Anthropic's servers are busy right now.");
+});

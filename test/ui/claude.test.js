@@ -300,3 +300,31 @@ test('signed out of this site in a private chat: the note says how to keep it, a
   await ui.page.unroute(MESSAGES);
   assert.deepEqual(ui.errors.filter(e => !/status of 401|Failed to load resource/.test(e)), []);
 });
+
+// A compared answer has no Reload of its own, and a plain reload would end a private chat: its card says to sign in from
+// another tab, as the canvas does (chat/api.js signedOutWhy; the agents of + › Multi-agent say the same). Merge of
+// IMPROVE2 part 3, the recheck's nit.
+test('signed out of this site in a private chat: a compared answer says to sign in from another tab, not to reload', async () => {
+  const { ui } = await visit();
+  await reload(ui);
+  const MESSAGES = '**/anthropic/v1/messages';
+  await ui.page.route(MESSAGES, route => route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'Not signed in through Cloudflare Access', detail: 'no header' }) }));
+  try {
+    // The other model is one that is not the chat model (features/compare.js usable).
+    await ui.sl(() => { const sl = window.__sl, other = ['claude-haiku-5-5', 'claude-sonnet-5-6'].find(m => m !== sl.S.model); sl.S.compare = { on: true, models: ['anthropic::' + other] }; sl.saveSettings(); sl.renderModes(); });
+    await ui.page.click('#newChat'); await ui.page.click('#privBtn');
+    await ui.say('say: A private question to compare.');
+    await ui.reply(null, 30000);
+    assert.equal(await ui.sl(() => !!window.__sl.current().private), true);
+    const card = ui.page.locator('.cmp-card .cmp-body.is-err');
+    await card.waitFor({ timeout: 30000 });
+    assert.equal(await card.innerText(), 'You are signed out of this site. Open this site in another tab to sign in again.');
+    assert.equal(await ui.page.locator('.cmp-card button').count(), 0);
+    // The reply's own note keeps its private words, with Reload that asks first.
+    assert.equal(await ui.page.locator('.msg-assistant').last().locator('.msg-error').innerText(), PRIVATE_SIGNED_OUT);
+  } finally {
+    await ui.page.unroute(MESSAGES);
+    await ui.sl(() => { const sl = window.__sl; sl.S.compare = { on: false, models: [] }; sl.saveSettings(); sl.renderModes(); });
+  }
+  assert.deepEqual(ui.errors.filter(e => !/status of 401|Failed to load resource/.test(e)), []);
+});
