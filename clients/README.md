@@ -1328,7 +1328,10 @@ terms, no device id.
 - no one else can change that folder: one another user owns, or one others may write without the sticky bit, says
   `Other people can change the folder this client is in, so it is not updated here. Get the new version from the release
   page.` (someone who can change it could put a program of their own in the new version's place just before it starts).
-  Root, and on a Mac the admin group of `/Applications`, are not others. On Windows the client's own folder under
+  Root, and on a Mac the admin group of `/Applications`, are not others; nor is your own group where the system gives
+  each user one, named as they are and with no one else in it (Ubuntu, Debian and Fedora do, and `mkdir` there makes a
+  folder that group may write). A folder of yours that others may write gets Update once you take that away
+  (`chmod go-w` on the folder), if no one else is meant to change it. On Windows the client's own folder under
   `%LOCALAPPDATA%` is the person's alone; Update does not read a folder's access list there.
 
 A version that only your server names has no files on GitHub's list, so its notice has no Update: a server can at most
