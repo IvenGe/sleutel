@@ -975,3 +975,47 @@ test('the placeholders of the fields of Settings reach 4.5:1 in the dark theme a
   } finally { await setLook('dark', false); }
   assert.ok(got.dark >= 4.5 && got['dark, more contrast'] >= 4.5 && got.light >= 4.61, JSON.stringify(got));
 });
+
+// The placeholders of the search fields say what the field is for, and can be read as well as those of the other
+// fields: 4.5:1 on the colour behind them, in the dark and the light theme, with More contrast too. They are the Find
+// bar of a chat, the palette (Ctrl+K), the search of a long list of Settings (Prompts with nine prompts) and the search
+// of Passwords & keys. Before, the browser's own grey stood there, 3.4:1 on a dark field.
+test('every placeholder reaches 4.5:1 in dark, light and More contrast', async () => {
+  const setLook = (theme, more) => ui.sl(async ([t, m]) => { const S = window.__sl.S; S.theme = t; S.look = { ...(S.look || {}), contrast: m ? 'more' : 'normal' };
+    window.__sl.saveSettings(); (await import('/app/ui/theme.js')).applyTheme(); }, [theme, more]);
+  // The placeholder of the field and the colour behind it, with the fills of translucent layers laid on the page's own.
+  const seen = sel => page.evaluate(s => {
+    const f = document.querySelector(s), parse = c => { const p = /rgba?\(([^)]+)\)/.exec(c)[1].split(/[ ,/]+/).filter(Boolean).map(Number); return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]; };
+    const layers = []; for (let x = f; x; x = x.parentElement) { const c = parse(getComputedStyle(x).backgroundColor); if (c[3] > 0) { layers.push(c); if (c[3] >= 1) break; } }
+    let bg = layers.length && layers[layers.length - 1][3] >= 1 ? layers.pop() : parse(getComputedStyle(document.documentElement).backgroundColor);
+    for (let i = layers.length - 1; i >= 0; i--) { const [r, g, b, a] = layers[i]; bg = [r * a + bg[0] * (1 - a), g * a + bg[1] * (1 - a), b * a + bg[2] * (1 - a), 1]; }
+    const ph = parse(getComputedStyle(f, '::placeholder').color), a = ph[3];
+    const fg = [0, 1, 2].map(i => Math.round(ph[i] * a + bg[i] * (1 - a)));
+    return [f.placeholder, `rgb(${fg.join(', ')})`, `rgb(${bg.slice(0, 3).map(Math.round).join(', ')})`];
+  }, sel);
+  const low = [];
+  const check = async (where, sel, look) => { const [placeholder, fg, bg] = await seen(sel); const c = Math.round(contrast(fg, bg) * 100) / 100; if (c < 4.5) low.push(`${look}: ${where} “${placeholder}” ${c}:1`); };
+  const id = await ui.sl(() => { const sl = window.__sl, id = 'ph' + Date.now().toString(36), at = Date.now();
+    sl.chats.push({ id, title: 'Placeholders', titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Hello there.' }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+    for (let i = 0; i < 9; i++) sl.S.prompts.push({ id: 'ph' + i, name: 'sample' + i, text: 'A prompt of the test number ' + i });
+    sl.saveChats(); sl.saveSettings(); sl.openChat(id); return id; });
+  try {
+    for (const [look, theme, more] of [['dark', 'dark', false], ['light', 'light', false], ['dark, More contrast', 'dark', true], ['light, More contrast', 'light', true]]) {
+      await setLook(theme, more);
+      await page.focus('#input'); await page.keyboard.press('Control+f'); await page.waitForSelector('.find-field', { state: 'visible' });
+      await check('Find', '.find-field', look); await page.keyboard.press('Escape');
+      await page.focus('#input'); await page.keyboard.press('Control+k'); await page.waitForSelector('#paletteField', { state: 'visible' });
+      await check('the palette', '#paletteField', look); await page.keyboard.press('Escape');
+      await openPage('prompts'); await page.waitForSelector('#settings .list-search input', { state: 'visible' });
+      await check('Settings › Prompts', '#settings .list-search input', look);
+      await openPage('vault'); await page.waitForSelector('#vaultSearch', { state: 'visible' });
+      await check('Passwords & keys', '#vaultSearch', look);
+      await page.evaluate(() => document.getElementById('settings').close());
+    }
+  } finally {
+    await setLook('dark', false);
+    await ui.sl(i => { const sl = window.__sl; sl.S.prompts = sl.S.prompts.filter(p => !/^ph\d$/.test(p.id)); sl.saveSettings(); const at = sl.chats.findIndex(c => c.id === i); if (at >= 0) sl.chats.splice(at, 1); sl.saveChats(); sl.newChat(); }, id);
+  }
+  assert.deepEqual(low, []);
+});

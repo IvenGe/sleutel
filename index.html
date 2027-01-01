@@ -1792,6 +1792,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    text wraps at its spaces, where the text of a reply breaks a word anywhere to fit (Owne|r). A table wider than the
    reply scrolls in its box (.table-wrap), as on a phone. */
 .prose th,.prose td{overflow-wrap:break-word}
+/* The placeholders of the search fields (the Find bar, the palette, the search of a long list in Settings, Passwords &
+   keys) are drawn in the muted colour, as those of the other fields: the browser's own grey reads 3.4:1 on a dark
+   field. */
+.find-field::placeholder,.palette-field::placeholder,.list-search input::placeholder,#vaultSearch::placeholder{color:var(--muted)}
 </style>
 </head>
 <body>
