@@ -1146,10 +1146,12 @@ writes (text, or a file attached to the chat, by its name), at most 20 files in 
 one question; the device resolves each path itself and refuses one outside its folders, a dot folder and the places
 `clients/protocol/files-deny.json` names, in its own words, which the model gets as they are. A write larger than the
 server passes to a device in one job (256 KB of JSON, so about 190 KB for an attached file) is refused in words; the
-server's limit stays. Files written in `<folder>/Sleutel out` are listed under the reply as `From “Laptop”:`, with
-their names and sizes; a press asks the device again, as a read for your browser, and the file comes through the server
-once, from its memory only (nothing of it is written to the server's disk), or the toast says why not (`“report.md” did
-not come from “Laptop”: you did not allow it on the device.`). What a chat read through `device_files` makes the jobs
+server's limit stays. Files written in `<folder>/Sleutel out`, and files read whole that are not text (a picture, a
+PDF), are listed under the reply as `From “Laptop”:`, with their names and sizes; a press asks the device again, as a
+read for your browser, and the file comes through the server once, from its memory only (nothing of it is written to
+the server's disk), or the toast says why not (`“report.md” did not come from “Laptop”: you did not allow it on the
+device.`). The device itself sends your browser only a file of `Sleutel out` or one that is not text, and refuses
+any other download in its own words, before it asks. What a chat read through `device_files` makes the jobs
 of every other device say `files`, so a standing grant there asks first; the jobs of the device it came from do not.
 
 The **activity log** of Settings › Computer shows what each device did next to what ran in the sandboxes: the command

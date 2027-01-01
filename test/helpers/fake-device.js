@@ -149,7 +149,7 @@ function denied(parts, os) {
 }
 const isFolder = v => v && typeof v === 'object' && !Buffer.isBuffer(v);
 const bytesOf = v => (Buffer.isBuffer(v) ? v : Buffer.from(String(v), 'utf8'));
-const sizeText = n => (n < 1000 ? (n === 1 ? '1 byte' : `${n} bytes`) : Math.round(n / 1000) < 1000 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);      // vectors/files.json sizes
+const sizeText = n => (n < 1000 ? (n === 1 ? '1 byte' : `${n} bytes`) : Math.round(n / 1000) < 1000 ? `${Math.round(n / 1000)} KB` : `${(Math.floor(n / 1e5 + 0.5) / 10).toFixed(1)} MB`);      // vectors/files.json sizes, a half up as the clients round it
 const place = (folder, parts) => [folder, ...parts].join(' › ');
 // What the device asks for one file, in its words (PROTOCOL.md, Files: The question).
 function fileWords(it, size) {
@@ -172,11 +172,17 @@ function fileCheck(tree, it, os) {
     return null;
   }
   let at = root;
-  for (const part of p.parts) { if (!isFolder(at) || !Object.hasOwn(at, part)) return { reason: 'not-found', words: `There is no “${part}” in ${it.folder}.` }; at = at[part]; }
+  // Not there: refused without words, as the Go and Kotlin clients send it.
+  for (const part of p.parts) { if (!isFolder(at) || !Object.hasOwn(at, part)) return { status: 'failed', reason: 'not-found' }; at = at[part]; }
   if (it.op === 'list' && !isFolder(at)) return { reason: 'not-a-folder' };
   if (it.op === 'read' && isFolder(at)) return { reason: 'not-a-file' };
+  // A download brings only a file of Sleutel out, or one that is no text (PROTOCOL.md, Files: read).
+  if (it.for === 'download' && !(p.parts.length > 1 && p.parts[0] === 'Sleutel out') && textOf(bytesOf(at)) !== null) return { reason: 'not-in-folders', words: DOWNLOAD_WORDS };
   return null;
 }
+const DOWNLOAD_WORDS = 'Sleutel sends to your browser only the files in “Sleutel out” and files that are not text.';
+// The text of a file's bytes when it is UTF-8 without a null byte, else null.
+const textOf = bytes => (bytes.includes(0) ? null : (() => { try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; } })());
 // One file of a job that was allowed: done as the clients do it, the tree changed by a write.
 function fileDo(tree, it) {
   const { parts } = partsOf(it.path), base = { op: it.op, folder: it.folder, path: it.path };
@@ -196,7 +202,7 @@ function fileDo(tree, it) {
     const entries = names.slice(0, ENTRIES_MAX).map(n => ({ name: n, kind: isFolder(at[n]) ? 'folder' : 'file', size: isFolder(at[n]) ? 0 : bytesOf(at[n]).length, modified: 1766650000000 }));
     return { status: 'done', ...base, entries, more: Math.max(0, names.length - ENTRIES_MAX), skipped: 0 };
   }
-  const bytes = bytesOf(at), text = !bytes.includes(0) && (() => { try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; } })();
+  const bytes = bytesOf(at), text = textOf(bytes);
   const out = { status: 'done', ...base, size: bytes.length, modified: 1766650000000 };
   if (it.for === 'download') return bytes.length > FILE_TEXT_MAX ? { ...out, left: bytes.length } : { ...out, data: bytes.toString('base64'), left: 0 };
   if (typeof text === 'string') { const cut = Buffer.from(text).subarray(0, FILE_TEXT_MAX).toString('utf8').replace(/\uFFFD$/, ''); return { ...out, text: cut, left: bytes.length - Buffer.byteLength(cut) }; }
@@ -306,7 +312,7 @@ function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = '
   return dev;
 }
 
-module.exports = { fakeDevice, newKey, sign, png, noisyPng, jpeg, batchOf, screenResult };
+module.exports = { fakeDevice, newKey, sign, png, noisyPng, jpeg, batchOf, screenResult, sizeText };
 
 if (require.main === module) {
   const [url, code, name = 'Laptop'] = process.argv.slice(2);

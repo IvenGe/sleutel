@@ -96,8 +96,9 @@ export const tooLargeText = TOO_LARGE;
 export const filesJob = items => (items.length === 1 ? { do: 'files', ...items[0] } : { do: 'files', items });
 
 /* ---- what the device answered, per file ---- */
-// A size as the clients write it (vectors/files.json sizes): bytes, then KB rounded, then MB with one decimal.
-export const sizeText = n => (!Number.isFinite(n) || n < 0 ? '' : n < 1000 ? (n === 1 ? '1 byte' : `${n} bytes`) : Math.round(n / 1000) < 1000 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);
+// A size as the clients write it (vectors/files.json sizes): bytes, then KB rounded, then MB with one decimal, a half
+// rounded up as Go and Kotlin round it (toFixed would round 2.05 MB down, as the number is just below it).
+export const sizeText = n => (!Number.isFinite(n) || n < 0 ? '' : n < 1000 ? (n === 1 ? '1 byte' : `${n} bytes`) : Math.round(n / 1000) < 1000 ? `${Math.round(n / 1000)} KB` : `${(Math.floor(n / 1e5 + 0.5) / 10).toFixed(1)} MB`);
 const TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf', zip: 'application/zip',
   docx: 'a Word document', xlsx: 'an Excel workbook', pptx: 'a PowerPoint presentation', mp3: 'audio/mpeg', mp4: 'video/mp4' };
 const typeOf = name => { const m = /\.([A-Za-z0-9]{1,8})$/.exec(name); return (m && TYPES[m[1].toLowerCase()]) || 'bytes that are not text'; };
@@ -116,7 +117,8 @@ function fileRefusal(f, it, { name }) {
   const file = nameOf(it.path) || it.folder, where = whereOf(it.folder, it.path), words = typeof f.words === 'string' && f.words.trim() ? f.words.trim() : '';
   const said = (line, text) => ({ text, line, error: true, words: !!words });
   switch (f.reason) {
-    case 'not-in-folders': return said('Not in the folders chosen on the device', `Not done: “${it.path}” is not inside the folders the user chose on “${name}”, so Sleutel does not reach it.`);
+    // With the device's words where it gave them: a phone says that Android no longer lets the app use the folder.
+    case 'not-in-folders': return said('Not in the folders chosen on the device', `Not done: “${it.path}” is not inside the folders the user chose on “${name}”, so Sleutel does not reach it${words ? `: ${words}` : '.'}`);
     case 'bad-path': return said('No path Sleutel can use there', `Not done: “${it.path}” is no path the device “${name}” takes${words ? `: ${words}` : '.'}`);
     case 'never-written': return said('Sleutel never writes there', `Not done: Sleutel never writes “${it.path}” on “${name}”${words ? `: ${words}` : '.'} Write the file somewhere else in the folder, as in “${OUT}”.`);
     case 'not-found': return said('Not there', `Not done: there is no “${file}” in ${where} on “${name}”.`);
@@ -153,9 +155,11 @@ export function fileOutcome(f, it, { name, shown = name } = {}) {
       label: d.done, line: '', note: f.replaced ? 'It replaced the file that was there' : '', ...(out ? { out: { folder: it.folder, path: it.path, size } } : {}) };
   }
   if (typeof f.text !== 'string') {
-    const size = Number.isSafeInteger(f.size) ? f.size : 0;
-    return { text: `“${nameOf(it.path)}” in ${whereOf(it.folder, it.path)} on “${name}” is not text (${typeOf(nameOf(it.path))}, ${sizeText(size)}); its bytes are not given to you. Tell the user, or ask for a text file.`,
-      label: d.done, line: '', note: `Not text (${sizeText(size)}): nothing of it went to the AI`, binary: true };
+    // A file that came whole is listed under the reply, to download through the device (which asks again, as a read for
+    // the person's browser); one past 2 MB would not come.
+    const size = Number.isSafeInteger(f.size) ? f.size : 0, whole = f.left === 0;
+    return { text: `“${nameOf(it.path)}” in ${whereOf(it.folder, it.path)} on “${name}” is not text (${typeOf(nameOf(it.path))}, ${sizeText(size)}); its bytes are not given to you. ${whole ? 'The user can download it under your reply.' : 'Tell the user, or ask for a text file.'}`,
+      label: d.done, line: '', note: `Not text (${sizeText(size)}): nothing of it went to the AI`, binary: true, ...(whole ? { out: { folder: it.folder, path: it.path, size, read: true } } : {}) };
   }
   const left = Number.isSafeInteger(f.left) && f.left > 0 ? f.left : 0, hidden = Number.isSafeInteger(f.hidden) && f.hidden > 0 ? f.hidden : 0;
   const text = [`“${nameOf(it.path)}” in ${whereOf(it.folder, it.path)} on “${name}” (${sizeText(Number.isSafeInteger(f.size) ? f.size : f.text.length)}):`, '--- file ---', f.text, '--- end of file ---',
@@ -166,25 +170,33 @@ export function fileOutcome(f, it, { name, shown = name } = {}) {
 }
 
 /* ---- the listing under a reply, and a download ---- */
-// What a reply keeps of the files the AI wrote in Sleutel out (m.deviceFiles: device key -> { name, files }), in the order
-// written, the same file once (the newest size), at most 30 per device.
+// What a reply keeps of the files to download from a device (m.deviceFiles: device key -> { name, files }): those the AI
+// wrote in Sleutel out, and those it read that are not text (read: true), in the order done, the same file once (the
+// newest size), at most 30 per device.
 export function keepOut(m, key, shown, out) {
   const all = m.deviceFiles && typeof m.deviceFiles === 'object' && !Array.isArray(m.deviceFiles) ? m.deviceFiles : (m.deviceFiles = {});
   const was = all[key] && Array.isArray(all[key].files) ? all[key].files.filter(f => !(f.folder === out.folder && f.path === out.path)) : [];
-  all[key] = { name: shown, files: [...was, { folder: out.folder, path: out.path, size: out.size }].slice(-30) };
+  all[key] = { name: shown, files: [...was, { folder: out.folder, path: out.path, size: out.size, ...(out.read === true ? { read: true } : {}) }].slice(-30) };
 }
-// The devices of a reply that have files to download, as [key, { name, files }], files that are files of Sleutel out only
-// (a list of another shape, from an imported chat or a later page, gives only the objects it can read).
+// The devices of a reply that have files to download, as [key, { name, files }]: files of Sleutel out, and files read
+// that are not text (a list of another shape, from an imported chat or a later page, gives only the objects it can read;
+// the device decides each download again, and sends a text file only from Sleutel out).
 export function outOf(m) {
   const all = m && m.deviceFiles && typeof m.deviceFiles === 'object' && !Array.isArray(m.deviceFiles) ? m.deviceFiles : {};
   return Object.entries(all).map(([k, o]) => [k, { name: o && typeof o.name === 'string' && o.name ? o.name : 'device',
-    files: (o && Array.isArray(o.files) ? o.files : []).filter(f => f && typeof f.folder === 'string' && typeof f.path === 'string' && inOut(f.path)) }]).filter(([, o]) => o.files.length);
+    files: (o && Array.isArray(o.files) ? o.files : []).filter(f => f && typeof f.folder === 'string' && typeof f.path === 'string' && (inOut(f.path) || (f.read === true && nameOf(f.path)))) }]).filter(([, o]) => o.files.length);
 }
+// Why a file of a download did not come, by the reason a client sends without words (the Go and Kotlin clients give
+// none for these); a reason of the job as a whole is said before, the device's own words where it gave them.
+const NOT_DOWNLOADED = { 'not-found': 'it is no longer there', 'not-in-folders': 'that folder is no longer chosen for Files on that device',
+  'not-a-file': 'it is no longer a file there', 'bad-path': 'Sleutel cannot reach it by that name' };
 // Why a download did not come, in one line for the person (the device's words where it gave them).
 export function notDownloaded(r, { shown, file }) {
   const words = r && typeof r.words === 'string' && r.words.trim();
   const why = !r ? 'it did not answer' : r.status === 'denied' ? 'you did not allow it on the device' : r.status === 'timeout' ? 'nobody answered the question on the device'
-    : r.status === 'offline' ? 'the device is not connected to Sleutel' : r.reason === 'off' ? 'Files is off on that device' : r.reason === 'paused' ? 'Sleutel is paused on that device'
-      : r.reason === 'paused-all' ? 'your paired devices are paused in Sleutel' : r.reason === 'unpaired' ? 'that device was unpaired' : words ? words.replace(/\.$/, '') : `it said ${r.reason || r.status}`;
+    : r.status === 'offline' ? 'the device is not connected to Sleutel' : r.status === 'stopped' ? 'it was stopped in Sleutel or on the device'
+      : r.reason === 'off' ? 'Files is off on that device' : r.reason === 'paused' ? 'Sleutel is paused on that device'
+        : r.reason === 'paused-all' ? 'your paired devices are paused in Sleutel' : r.reason === 'unpaired' ? 'that device was unpaired' : words ? words.replace(/\.$/, '')
+          : Object.hasOwn(NOT_DOWNLOADED, r.reason) ? NOT_DOWNLOADED[r.reason] : `it said ${r.reason || r.status}`;
   return `“${file}” did not come from “${shown}”: ${why}.`;
 }

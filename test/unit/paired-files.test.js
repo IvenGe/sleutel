@@ -114,7 +114,8 @@ test('what the model gets back for each file (§4.6): a listing, a text with wha
   assert.equal(read.text, '“notes.md” in Documents on “Laptop” (3.0 MB):\n--- file ---\nmade-up notes\n--- end of file ---\n(The file goes on for 903 KB more; this is its first part.)\n(2 values that looked like keys or tokens were hidden on the device.)');
   assert.deepStrictEqual([read.label, read.output, read.read, read.note], ['Read “notes.md” on “Laptop”', 'made-up notes', true, 'Only its first part came: 903 KB more is on the device · 2 values hidden on the device']);
   const pic = fileOutcome({ status: 'done', op: 'read', folder: 'Documents', path: 'photo.png', size: 120000, data: 'AAEC', binary: true, left: 0 }, { op: 'read', folder: 'Documents', path: 'photo.png' }, ctx);
-  assert.equal(pic.text, '“photo.png” in Documents on “Laptop” is not text (image/png, 120 KB); its bytes are not given to you. Tell the user, or ask for a text file.');
+  // Changed on purpose for P11's checks: a file that came whole is listed under the reply to download (the test below).
+  assert.equal(pic.text, '“photo.png” in Documents on “Laptop” is not text (image/png, 120 KB); its bytes are not given to you. The user can download it under your reply.');
   assert.equal(pic.read, undefined, 'nothing of a file that is no text went to the AI');
   const wrote = fileOutcome({ status: 'done', op: 'write', folder: 'Documents', path: 'Sleutel out/report.md', size: 12288, replaced: true }, { op: 'write', folder: 'Documents', path: 'Sleutel out/report.md', text: 'x' }, ctx);
   assert.equal(wrote.text, 'Wrote “report.md” (12 KB) in Documents › Sleutel out on “Laptop”, in place of the file that was there. The user can download it under your reply.');
@@ -178,4 +179,53 @@ test('the device_files calls next to each other in a round are one turn on the d
     [{ screen: false, files: true, calls: [0, 1] }, { screen: false, calls: [2] }, { screen: false, files: true, calls: [3] }, { screen: true, calls: [4] }, { screen: false, files: true, calls: [5] }]);
   assert.deepEqual(batchesOf(Array.from({ length: 23 }, (_, i) => f(`n${i}`))).map(b => b.calls.length), [20, 3]);
   assert.deepEqual(batchesOf([{ name: 'device_files', toolset: 'computer', input: {} }]), [{ screen: true, calls: [0] }], 'a member of Claude\'s toolset is the screen\'s, whatever its name');
+});
+
+// What the checks of P11 found on the page's side: a download that did not come says why in words for each answer the
+// clients send (they send none with not-found, not-in-folders, not-a-file or a Stop), a folder a phone no longer lets the
+// app use is named so to the model, a file that is not text is listed under the reply to download, and a size is
+// written as the clients round it.
+test('a download that did not come says why for each answer the clients send without words', async () => {
+  const { notDownloaded } = await load('paired/files.js');
+  const why = r => notDownloaded(r, { shown: 'Laptop', file: 'summary.txt' });
+  const file = (reason, words) => ({ status: 'refused', reason, ...(words ? { words } : {}) });
+  assert.equal(why({ status: 'failed', reason: 'not-found' }), '“summary.txt” did not come from “Laptop”: it is no longer there.');
+  assert.equal(why(file('not-in-folders')), '“summary.txt” did not come from “Laptop”: that folder is no longer chosen for Files on that device.');
+  assert.equal(why(file('not-a-file')), '“summary.txt” did not come from “Laptop”: it is no longer a file there.');
+  assert.equal(why(file('bad-path')), '“summary.txt” did not come from “Laptop”: Sleutel cannot reach it by that name.');
+  assert.equal(why({ status: 'stopped' }), '“summary.txt” did not come from “Laptop”: it was stopped in Sleutel or on the device.');
+  // The device's own words where it gave them: a phone whose access to the folder Android took back.
+  const GONE = 'Android no longer lets this app use that folder. Choose it again on the Terms screen of the Sleutel client app.';
+  assert.equal(why(file('not-in-folders', GONE)), `“summary.txt” did not come from “Laptop”: ${GONE.replace(/\.$/, '')}.`);
+  assert.equal(why({ status: 'refused', reason: 'too-large', words: '“summary.txt” is 3.1 MB; Sleutel brings at most 2 MB from a device.' }),
+    '“summary.txt” did not come from “Laptop”: “summary.txt” is 3.1 MB; Sleutel brings at most 2 MB from a device.');
+});
+
+test('a folder the device no longer reaches says the device\'s own words to the model', async () => {
+  const { fileOutcome } = await load('paired/files.js');
+  const GONE = 'Android no longer lets this app use that folder. Choose it again on the Terms screen of the Sleutel client app.';
+  const o = fileOutcome({ status: 'refused', reason: 'not-in-folders', words: GONE, op: 'read', folder: 'Documents', path: 'notes.md' }, { op: 'read', folder: 'Documents', path: 'notes.md' }, { name: 'Phone', shown: 'Phone' });
+  assert.equal(o.text, `Not done: “notes.md” is not inside the folders the user chose on “Phone”, so Sleutel does not reach it: ${GONE}`);
+});
+
+test('a file that is not text is listed under the reply to download, when it came whole', async () => {
+  const { fileOutcome, keepOut, outOf } = await load('paired/files.js');
+  const ctx = { name: 'Laptop', shown: 'Laptop' }, it = { op: 'read', folder: 'Documents', path: 'Photos/photo.png' };
+  const pic = fileOutcome({ status: 'done', op: 'read', folder: 'Documents', path: 'Photos/photo.png', size: 120000, data: 'AAEC', binary: true, left: 0 }, it, ctx);
+  assert.equal(pic.text, '“photo.png” in Documents › Photos on “Laptop” is not text (image/png, 120 KB); its bytes are not given to you. The user can download it under your reply.');
+  assert.deepStrictEqual(pic.out, { folder: 'Documents', path: 'Photos/photo.png', size: 120000, read: true });
+  const big = fileOutcome({ status: 'done', op: 'read', folder: 'Documents', path: 'film.mp4', size: 3000000, binary: true, left: 3000000 }, { op: 'read', folder: 'Documents', path: 'film.mp4' }, ctx);
+  assert.equal(big.out, undefined, 'a file past 2 MB would not come: it is not listed');
+  assert.match(big.text, /its bytes are not given to you\. Tell the user, or ask for a text file\.$/);
+  const m = {};
+  keepOut(m, 'k', 'Laptop', pic.out);
+  assert.deepStrictEqual(outOf(m), [['k', { name: 'Laptop', files: [{ folder: 'Documents', path: 'Photos/photo.png', size: 120000, read: true }] }]]);
+  assert.deepStrictEqual(outOf({ deviceFiles: { k: { name: 'Laptop', files: [{ folder: 'Documents', path: 'notes.md', read: 'yes' }] } } }), [], 'only a file read as not text, or of Sleutel out');
+});
+
+test('a size is written as the clients round it (a half up, as Go and Kotlin do)', async () => {
+  const { sizeText } = await load('paired/files.js');
+  for (const [n, s] of [[2050000, '2.1 MB'], [2150000, '2.2 MB'], [3050000, '3.1 MB'], [999500, '1.0 MB'], [48000000, '48.0 MB']]) assert.equal(sizeText(n), s, String(n));
+  const { sizeText: fake } = require('../helpers/fake-device.js');
+  for (const [n, s] of VECTORS.sizes) assert.equal(fake(n), s, 'the fake device: ' + n);
 });

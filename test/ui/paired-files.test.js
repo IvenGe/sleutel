@@ -242,11 +242,12 @@ test('a download the device refuses, or of a file that is gone there, says why i
   await toast(/^“summary\.txt” did not come from “Laptop”: you did not allow it on the device\.$/);
   assert.match(lastJob(laptop).act.path, /summary\.txt$/);
   assert.equal(laptop.questions.slice(-1)[0].files[0], 'Sleutel wants to send “summary.txt” (6 bytes) in Documents › Sleutel out to your browser.');
-  // The file was removed there in the meantime: the device's own words.
+  // The file was removed there in the meantime. Changed on purpose for P11's checks: the Go and Kotlin clients send
+  // not-found without words, as the fake device now does, so the page says it in its own words.
   laptop.answer = ANSWER;
   delete laptop.tree.Documents['Sleutel out']['summary.txt'];
   await line.locator('button', { hasText: 'summary.txt' }).click();
-  await toast(/^“summary\.txt” did not come from “Laptop”: There is no “summary\.txt” in Documents\.$/);
+  await toast(/^“summary\.txt” did not come from “Laptop”: it is no longer there\.$/);
   // Files turned off there: said so.
   laptop.answer = job => (job.act.do === 'files' ? { status: 'refused', decision: null, reason: 'off' } : ANSWER(job));
   await line.locator('button', { hasText: 'summary.txt' }).click();
@@ -254,6 +255,53 @@ test('a download the device refuses, or of a file that is gone there, says why i
   await sleep(300);
   page.off('download', count);
   assert.equal(downloads, 0, 'no file came');
+});
+
+test('a picture read in Documents is listed under the reply and downloads through the device; a text there is refused by the device in its words', async () => {
+  await newChat([laptop.id]);
+  const { png } = require('../helpers/fake-device');
+  const pic = Buffer.from(png(4, 3), 'base64');
+  laptop.tree.Documents['photo.png'] = pic;
+  rounds([{ tools: [files({ action: 'read', folder: 'Documents', path: 'photo.png' })] }]);
+  await ask('look at my photo');
+  const [said] = results();
+  assert.equal(said, `“photo.png” in Documents on “Laptop” is not text (image/png, ${pic.length} bytes); its bytes are not given to you. The user can download it under your reply.`);
+  assert.ok(!JSON.stringify(sent().slice(-1)[0].body).includes(pic.toString('base64')), 'nothing of its bytes went to the AI');
+  const line = reply().locator('.sbx-files', { hasText: 'From “Laptop”:' });
+  assert.deepEqual(await line.locator('button').allInnerTexts(), [`photo.png (${pic.length} bytes)`]);
+  assert.deepEqual((await chatNow()).messages.slice(-1)[0].deviceFiles, { [laptop.id]: { name: 'Laptop', files: [{ folder: 'Documents', path: 'photo.png', size: pic.length, read: true }] } });
+  const before = laptop.jobs.length;
+  const [got] = await Promise.all([page.waitForEvent('download'), line.locator('button', { hasText: 'photo.png' }).click()]);
+  assert.equal(got.suggestedFilename(), 'photo.png');
+  assert.deepEqual(fs.readFileSync(await got.path()), pic);
+  assert.deepEqual(laptop.jobs.slice(before).map(j => j.act), [{ do: 'files', op: 'read', folder: 'Documents', path: 'photo.png', for: 'download' }]);
+  // The server takes the download of any file in a folder; the device sends a text only from Sleutel out, and says so.
+  let no = (await api('POST', '/paired/download', { device: laptop.id, chat: { id: 'c', title: '' }, to: '', folder: 'Documents', path: 'notes.md' })).json;
+  while (!no.done) no = (await api('POST', '/paired/wait', { job: no.job, state: no.state })).json;
+  assert.deepEqual([no.done.status, no.done.reason, no.done.words], ['refused', 'not-in-folders', 'Sleutel sends to your browser only the files in “Sleutel out” and files that are not text.']);
+});
+
+test('under the privacy mask the real value a path was put back to goes to the service masked, in the answer of a write and of a refusal', async () => {
+  await newChat([laptop.id]);
+  await ui.sl(() => { const sl = window.__sl; sl.S.mask.on = true; sl.saveSettings(); sl.renderModes(); });
+  const address = ['anna', 'example.test'].join('@');
+  let ph = '';
+  script = req => {
+    if (req.results.length) return null;
+    ph = (/⟦[A-Z]+-\d+⟧/.exec(req.said || '') || [''])[0];
+    return { tools: [files({ action: 'write', folder: 'Documents', path: `Sleutel out/${ph}.md`, text: 'hello\n' }),
+      files({ action: 'read', folder: 'Documents', path: `${ph}.txt` }), files({ action: 'read', folder: `${ph}`, path: 'a.txt' })] };
+  };
+  const mark = sent().length, jobs = laptop.jobs.length;
+  await ask(`make a note called ${address}`);
+  assert.ok(ph, 'the address went to the service as a placeholder');
+  const [job] = laptop.jobs.slice(jobs);
+  assert.deepEqual(job.act.items.map(i => i.path), [`Sleutel out/${address}.md`, `${address}.txt`], 'the device got the real names');
+  const [wrote, gone, folder] = results();
+  assert.equal(wrote, `Wrote “${ph}.md” (6 bytes) in Documents › Sleutel out on “Laptop”. The user can download it under your reply.`);
+  assert.match(gone, new RegExp(`^Not done: .*${ph.replace(/[[\]⟦⟧]/g, '\\$&')}\\.txt`));
+  assert.match(folder, /^Not done: /);
+  assert.doesNotMatch(JSON.stringify(sent().slice(mark).map(r => r.body)), /anna@example\.test/, 'the real address never went to the service');
 });
 
 test('a private chat: its files job and its download carry no title, and the server keeps no bytes', async () => {

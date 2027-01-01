@@ -1510,7 +1510,8 @@ async function onFiles(chat, prov, cs, signal, queue, msg, at) {
   const att = await attachedOf(chat, masked, names, signal);
   const items = cs.map((c, k) => {
     const it = itemOf(c.input, { folders: foldersOf(d), attached: n => att.get(n) || null, unmask: real, name: called });
-    if (it.error) { end(k, { text: it.error, label: `Not done on “${named}”`, line: it.error.replace(/^Not done: /, ''), error: true }); return null; }
+    // The model's words name the folder as the page read it, with the real values of the mask put back: masked again.
+    if (it.error) { end(k, { text: masked ? maskText(chat, it.error) : it.error, label: `Not done on “${named}”`, line: it.error.replace(/^Not done: /, ''), error: true }); return null; }
     const dsc = describeItem(it, { name: named });
     Object.assign(sts[k], { op: it.op, folder: it.folder, path: it.path, label: dsc.working, sub: dsc.sub, done: false });
     return it;
@@ -1599,7 +1600,7 @@ async function onFiles(chat, prov, cs, signal, queue, msg, at) {
           if (answer === 'no') { end(k, { ...o, text: HOLD_WORDS.filesKept, note: `Not sent to ${service || 'the service'}: you chose not to send it` }); continue; }
         }
         text = await maskOutput(chat, prov, msg, st, signal, queue)(text);
-      }
+      } else if (masked) text = maskText(chat, text);      // a write's answer and a refusal name the path with its real values, put back for the device
       end(k, { ...o, text });
     }
     queue();

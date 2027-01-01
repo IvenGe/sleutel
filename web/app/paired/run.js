@@ -74,9 +74,9 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
   }
 }
 
-// A download of a file the AI wrote in <folder>/Sleutel out of a device (design device-control P11): the server asks the
-// device for it as a read for the person's browser (/api/paired/download), which the device decides by its own terms
-// (it may ask), then gives its bytes once (/api/paired/fetch). Gives { blob, name } or { no: the device's answer } (as a
+// A download of a file the AI wrote in <folder>/Sleutel out of a device, or read there and found no text (design
+// device-control P11): the server asks the device for it as a read for the person's browser (/api/paired/download),
+// which the device decides by its own terms (it may ask), then gives its bytes once (/api/paired/fetch). Gives { blob, name } or { no: the device's answer } (as a
 // job's: denied, timeout, offline, refused with its reason and words). onState hears the states as actOnDevice's does.
 export async function downloadFromDevice(device, { chat, to = '', folder, path }, signal, onState = () => {}) {
   let a = await post('download', { device: device.id, chat, to, folder, path }, signal), state = 'queued';

@@ -231,8 +231,10 @@ function actOf(job) {
 // also not in the server's memory for the minutes a finished job is kept.
 const slimItem = ({ text, attachment, ...f }) => f;
 const slimAct = a => (a.do !== 'files' ? a : a.items ? { do: 'files', items: a.items.map(slimItem) } : slimItem(a));
-// A download (the download route): only a file in Sleutel out of a folder, where the AI puts what the person should get.
-const inOut = p => { const parts = p.split(/[\\/]/).filter(x => x && x !== '.'); return parts.length > 1 && parts[0] === 'Sleutel out' && !parts.includes('..'); };
+// A download (the download route): a file of one of the device's folders, by a path that stays in it. The device decides
+// each one as a read for the person's browser, and sends a text file only from Sleutel out, where the AI puts what the
+// person should get; a file that is no text (which a read of the AI names, and lists under the reply) from anywhere.
+const inFolder = p => { const parts = p.split(/[\\/]/).filter(x => x && x !== '.'); return parts.length > 0 && !parts.includes('..') && !/^([\\/]|[A-Za-z]:|~([\\/]|$))/.test(p); };
 // The type a downloaded file is sent with, by its name: text and pictures as what they are, everything else as bytes,
 // so that the browser never reads a page of the device as one of this server's.
 const TYPES = { txt: 'text/plain; charset=utf-8', md: 'text/markdown; charset=utf-8', csv: 'text/csv; charset=utf-8', log: 'text/plain; charset=utf-8', json: 'application/json',
@@ -242,7 +244,7 @@ const TYPES = { txt: 'text/plain; charset=utf-8', md: 'text/markdown; charset=ut
 const typeOf = name => { const m = /\.([A-Za-z0-9]{1,8})$/.exec(name); return (m && Object.hasOwn(TYPES, m[1].toLowerCase()) && TYPES[m[1].toLowerCase()]) || 'application/octet-stream'; };
 // The name in Content-Disposition: quoted in plain ASCII (what is not, and quotes, as _), and whole in UTF-8.
 const dispositionOf = name => `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`;
-const sizeText = n => (n < 1000 ? (n === 1 ? '1 byte' : `${n} bytes`) : Math.round(n / 1000) < 1000 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);      // vectors/files.json sizes
+const sizeText = n => (n < 1000 ? (n === 1 ? '1 byte' : `${n} bytes`) : Math.round(n / 1000) < 1000 ? `${Math.round(n / 1000)} KB` : `${(Math.floor(n / 1e5 + 0.5) / 10).toFixed(1)} MB`);      // vectors/files.json sizes, a half up as the clients round it
 
 // ---- where the request came from ----
 
@@ -821,13 +823,13 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
       const b = await body();
       return queueJob(a, b, () => actOf(b.job), { reply, res });
     }],
-    // A download (P11): the person pressed a file that the AI wrote in <folder>/Sleutel out, under its reply. It goes to
-    // the device as a read for: download, which the device decides by its terms as any read (it asks as the terms say),
-    // and once the device sent it, /paired/fetch gives its bytes once. Nothing the AI reads: no taint, and no text of it
-    // anywhere but in the person's browser.
+    // A download (P11): the person pressed a file under the reply, one the AI wrote in <folder>/Sleutel out or one it read
+    // that is not text. It goes to the device as a read for: download, which the device decides by its terms as any read
+    // (it asks as the terms say, and sends a text file only from Sleutel out), and once the device sent it, /paired/fetch
+    // gives its bytes once. Nothing the AI reads: no taint, and no text of it anywhere but in the person's browser.
     ['POST', '/paired/download', async ({ account: a, body, reply, res }) => {
       const b = await body(), f = fileItem({ op: 'read', folder: b.folder, path: b.path, for: 'download' }, true);
-      if (!f || !inOut(f.path)) return reply(400, { error: 'Only a file in Sleutel out of one of the device\'s folders can be downloaded.' });
+      if (!f || !inFolder(f.path)) return reply(400, { error: 'Only a file in one of the device\'s folders can be downloaded.' });
       return queueJob(a, { ...b, from: 'model', tainted: [] }, () => ({ do: 'files', ...f }), { reply, res, download: true });
     }],
     // The bytes of a download the device sent, once: they leave the server's memory with this answer.

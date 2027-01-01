@@ -1224,22 +1224,35 @@ test('a download of a file in Sleutel out: a read job the device decides, then t
   assert.deepEqual([again.r.status, again.r.body], [404, { error: 'This file is no longer on the Sleutel server. Press it again to ask the device for it.' }], 'the bytes went with the one download');
   assert.equal((await fetchIt('j-aaaaaaaaaaaa')).r.status, 404);
 
-  // Only a file in Sleutel out of a folder, and no job for any other.
-  for (const p of ['report.md', 'Sleutel out', 'Sleutel out/', 'Other/Sleutel out/a.md', 'Sleutel out/../a.md', '../Sleutel out/a.md']) {
+  // A path that leaves the folder, or names none of its files, makes no job. Any other goes to the device, which decides
+  // it (changed on purpose for P11's checks: a file read that is not text is listed under the reply to download too, and
+  // the device sends a text file only from Sleutel out, before it asks).
+  for (const p of ['', '.', 'Sleutel out/../a.md', '../Sleutel out/a.md', '/etc/passwd', '\\Windows\\win.ini', 'C:\\x.txt', '~/x.txt']) {
     const r = await download(p);
-    assert.deepEqual([r.status, r.body], [400, { error: 'Only a file in Sleutel out of one of the device\'s folders can be downloaded.' }], p);
+    assert.deepEqual([r.status, r.body], [400, { error: 'Only a file in one of the device\'s folders can be downloaded.' }], p);
   }
+  // A name that only starts with ~ is a file of the folder like any other.
+  const photo = download('Photos/~$photo.png');
+  const inPhotos = await take(d, next);
+  assert.deepEqual(inPhotos.jobs[0].act, { do: 'files', op: 'read', folder: 'Documents', path: 'Photos/~$photo.png', for: 'download' }, 'a file outside Sleutel out is the device\'s to decide');
+  await d.ask('result', { job: inPhotos.jobs[0].id, status: 'done', decision: 'standing', files: [{ status: 'done', op: 'read', folder: 'Documents', path: 'Photos/~$photo.png', size: 3, modified: 1, data: B64('PNG'), binary: true, left: 0 }] });
+  assert.deepEqual((await s.after(2000, photo)).body.done.file, { name: '~$photo.png', size: 3, type: 'image/png', job: inPhotos.jobs[0].id });
+  const lock = download('~$plan.docx');
+  const inFolder = await take(d, inPhotos.next);
+  assert.equal(inFolder.jobs[0].act.path, '~$plan.docx', 'a name that starts with ~ goes to the device');
+  await d.ask('result', { job: inFolder.jobs[0].id, status: 'failed', decision: 'standing', files: [{ status: 'failed', op: 'read', folder: 'Documents', path: '~$plan.docx', reason: 'not-found' }] });
+  assert.deepEqual((await s.after(2000, lock)).body.done, { status: 'failed', decision: 'standing', reason: 'not-found' });
   // The device says no, or has no such file: its words reach the page, and there is nothing to fetch.
   const no = download('Sleutel out/gone.md');
-  const second = await take(d, next);
+  const second = await take(d, inFolder.next);
   await d.ask('result', { job: second.jobs[0].id, status: 'refused', decision: null, reason: 'not-found', files: [{ status: 'refused', reason: 'not-found', words: 'There is no “gone.md” in Documents › Sleutel out.', op: 'read', folder: 'Documents', path: 'Sleutel out/gone.md' }] });
   assert.deepEqual((await s.after(2000, no)).body.done, { status: 'refused', decision: null, reason: 'not-found', words: 'There is no “gone.md” in Documents › Sleutel out.' });
   assert.equal((await fetchIt(second.jobs[0].id)).r.status, 404);
   // A file past 2 MB comes without its bytes: the page says so.
   const big = download('Sleutel out/big.zip');
   const third = await take(d, second.next);
-  await d.ask('result', { job: third.jobs[0].id, status: 'done', decision: 'once', files: [{ status: 'done', op: 'read', folder: 'Documents', path: 'Sleutel out/big.zip', size: 3400000, modified: 1, left: 3400000 }] });
-  assert.deepEqual((await s.after(2000, big)).body.done, { status: 'refused', decision: 'once', reason: 'too-large', words: '“big.zip” is 3.4 MB; Sleutel brings at most 2 MB from a device.' });
+  await d.ask('result', { job: third.jobs[0].id, status: 'done', decision: 'once', files: [{ status: 'done', op: 'read', folder: 'Documents', path: 'Sleutel out/big.zip', size: 2050000, modified: 1, left: 2050000 }] });
+  assert.deepEqual((await s.after(2000, big)).body.done, { status: 'refused', decision: 'once', reason: 'too-large', words: '“big.zip” is 2.1 MB; Sleutel brings at most 2 MB from a device.' }, 'the size as the clients round it');
   // A name the browser would read otherwise is sent as bytes, and its name as it is, quoted.
   const odd = download('Sleutel out/page "one".html');
   const fourth = await take(d, third.next);
