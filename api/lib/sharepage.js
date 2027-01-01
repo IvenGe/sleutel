@@ -55,14 +55,20 @@ const sharePage = sh => pageOf(sh, (sh.chat.messages || []).map(msgHtml).join('\
 async function sharePageSoon(sh, stop = () => false) {
   const list = sh.chat.messages || [];
   if (!Array.isArray(list)) throw new TypeError('The messages of the shared copy are no list.');
-  const parts = [];
+  // Each message becomes bytes as soon as it is drawn, so the heap holds one message's HTML at a time, never the page:
+  // the page of a copy of escaped, table or two-byte text is several times the size of the copy.
+  const parts = [], NL = Buffer.from('\n');
   for (const m of list) {
     if (stop()) return null;
-    parts.push(msgHtml(m));
+    if (parts.length) parts.push(NL);
+    parts.push(Buffer.from(msgHtml(m)));
     await new Promise(next => setImmediate(next));
   }
-  return pageOf(sh, parts.join('\n'));
+  const page = pageOf(sh, MSGS), at = page.indexOf(MSGS);
+  return Buffer.concat([Buffer.from(page.slice(0, at)), ...parts, Buffer.from(page.slice(at + MSGS.length))]);
 }
+// Where the messages go in the page around them (pageOf): a mark no escaped text can hold.
+const MSGS = '<\u0000msgs\u0000>';
 // The page around the messages, which come as HTML already (msgs).
 function pageOf(sh, msgs) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">

@@ -186,10 +186,10 @@ test('a shared chat is made a message at a time, giving the event loop a turn af
   const sh = share({ title: 'Long', messages });
   let turns = 0, making = true; const tick = () => { if (making) { turns++; setImmediate(tick); } };
   setImmediate(tick);
-  let html; try { html = await sharePageSoon(sh); } finally { making = false; }
+  let html; try { html = String(await sharePageSoon(sh)); } finally { making = false; }
   assert.equal(html, sharePage(sh));
   assert.ok(turns >= messages.length, `the loop had ${turns} turns while ${messages.length} messages were made`);
-  assert.equal(await sharePageSoon(share({ title: 'T' })), sharePage(share({ title: 'T' })));
+  assert.equal(String(await sharePageSoon(share({ title: 'T' }))), sharePage(share({ title: 'T' })));
   for (const bad of ['text', 5, {}, [null]]) await assert.rejects(sharePageSoon(share({ messages: bad })), TypeError, JSON.stringify(bad));
   let asked = 0;
   assert.equal(await sharePageSoon(sh, () => ++asked > 3), null); assert.equal(asked, 4);
@@ -206,7 +206,7 @@ test('a copy that left out the first messages of the chat says how many, above t
   assert.ok(html.indexOf(note) < html.indexOf('message 101'));
   assert.ok(html.includes('.left{'), 'the line has a look of its own');
   assert.ok(sharePage(share({ title: 'Long', messages, left: 1 })).includes('<p class="left">The first message of this chat is not in this copy.</p>'));
-  assert.equal(await sharePageSoon(share({ title: 'Long', messages, left: 100 })), html);
+  assert.equal(String(await sharePageSoon(share({ title: 'Long', messages, left: 100 }))), html);
   for (const left of [undefined, 0, -3, 1.5, '100', null, Infinity, NaN, [100], { n: 100 }]) {
     const page = sharePage(share({ title: 'Long', messages, ...(left === undefined ? {} : { left }) }));
     assert.equal(page.includes('class="left"'), false, JSON.stringify(left));
@@ -220,9 +220,36 @@ test('a copy that left out the first messages of the chat says how many, above t
 test('a copy made before IMPROVE3, of 500 messages and no left, is drawn as before: every message, in order', async () => {
   const messages = Array.from({ length: 500 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `message ${i + 1} ` + 'w'.repeat(20000), files: [], model: i % 2 ? 'claude-x' : '' }));
   const sh = share({ title: 'Kept as it was', messages });
-  const html = await sharePageSoon(sh);
+  const html = String(await sharePageSoon(sh));
   assert.equal(html, sharePage(sh));
   assert.equal(html.includes('class="left"'), false);
   let at = -1;
   for (let i = 1; i <= 500; i++) { const next = html.indexOf(`message ${i} `, at + 1); assert.ok(next > at, `message ${i} in its place`); at = next; }
+});
+
+// IMPROVE3 part 2, fix round: a copy keeps at most 8,000,000 characters of text, but its page can be several times
+// that: each '"' is drawn as &quot;, each '|' of a table row as a cell of its own, and one character past Latin-1 makes
+// every string of its message twice the size. sharePageSoon turns each message into bytes as soon as it is drawn, so the
+// heap holds one message's HTML at a time, never the whole page in three copies (the parts, their join and the page
+// around them); the answer is the same bytes as sharePage's page.
+test('sharePageSoon gives the page as bytes, the same as sharePage, for text that is escaped, two-byte or in a table', async () => {
+  const messages = [{ role: 'user', text: 'Tom & "Jerry" <b>\nnext line', files: ['a<b>.txt'], model: '' },
+    { role: 'assistant', text: '| a | € |\n|---|---|\n| 1 | **2** |\n\n```js\nconst x = "😀";\n```', files: [], model: 'claude-x' },
+    { role: 'user', text: 'Ünïcödé 日本語 and a lone \ud800 half', files: [], model: '' }];
+  for (const sh of [share({ title: 'Ç & <T>', messages, left: 3 }), { ...share({ title: 'T', messages }), endsAt: Date.UTC(2027, 0, 8, 9) }, share({ title: 'Empty' })]) {
+    const page = await sharePageSoon(sh);
+    assert.ok(Buffer.isBuffer(page), 'bytes');
+    assert.deepEqual(page, Buffer.from(sharePage(sh)));
+  }
+});
+test('one view of the largest copy of escaped two-byte text fits in a heap of 96 MB', () => {
+  const { spawnSync } = require('child_process'), file = require.resolve('../../lib/sharepage');
+  // 40 messages of 200,000 characters (the 8,000,000 of a copy): one '€', then '"', which is drawn as &quot;.
+  const script = `const { sharePageSoon } = require(${JSON.stringify(file)}); const text = '€' + '"'.repeat(199999);
+    sharePageSoon({ at: 0, owner: 'abc', chat: { title: 'Big', left: 460, messages: Array.from({ length: 40 }, () => ({ role: 'assistant', text, files: [], model: 'm' })) } })
+      .then(page => { process.stdout.write('drawn ' + page.length); });`;
+  const r = spawnSync(process.execPath, ['--max-old-space-size=96', '-e', script], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(r.status, 0, (r.stderr || '').split('\n').filter(l => /FATAL|heap/.test(l)).join(' ') || 'the child ended with ' + r.status + ' ' + r.signal);
+  assert.match(r.stdout, /^drawn \d+$/);
+  assert.ok(+r.stdout.split(' ')[1] > 48e6, 'the whole page was drawn: ' + r.stdout);
 });
