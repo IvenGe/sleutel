@@ -298,3 +298,35 @@ test('a sandbox whose chat comes back while it is asked whether something still 
   assert.deepEqual(r.did.filter(d => d.startsWith('remove')), []);
   assert.deepEqual(r.exec.calls.map(c => c.name), [A1, A2, A3], 'each was asked');
 });
+
+/* ---------------- one pass at a time ---------------- */
+
+// The clean-up is started every minute (runner.js), and a pass that asks slow sandboxes whether something still works in
+// them (up to twenty seconds each) can take longer than that. A second pass beside it would decide about the same
+// sandboxes and remove each of them twice: a call while a pass is under way joins that pass instead.
+const pause = ms => new Promise(go => setTimeout(go, ms));
+test('one pass at a time: a call while a pass is under way gets that pass, and a call after it ended starts the next', async () => {
+  const r = setup();
+  box(r, A1, { used: 61 * MIN }); box(r, A2, { used: 61 * MIN });
+  r.exec.answer('/tmp/.jobs/', async () => { await pause(50); return { exit: 1 }; });     // a sandbox that is slow to answer
+  const first = r.reap(); await pause(20);
+  const second = r.reap();
+  assert.equal(second, first, 'the pass that is under way');
+  await Promise.all([first, second]);
+  assert.deepEqual(r.did.filter(d => d.startsWith('remove')), [`remove ${A1} as chat`, `remove ${A2} as chat`], 'each sandbox is removed once');
+  assert.equal(r.exec.calls.length, 2, 'and asked once');
+  box(r, A3, { used: 61 * MIN }); r.did.length = 0;
+  const third = r.reap();
+  assert.notEqual(third, first);
+  await third;
+  assert.deepEqual(r.did.filter(d => d.startsWith('remove')), [`remove ${A3} as chat`]);
+});
+
+test('a pass that failed does not hold up the next one', async () => {
+  const r = setup();
+  box(r, A1, { used: 61 * MIN });
+  r.docker.answer('GET', '/containers/json', dockerError(500, 'Docker is restarting'), 1);
+  await assert.rejects(r.reap(), { status: 500 });
+  await r.reap();
+  assert.deepEqual(r.did.filter(d => d.startsWith('remove')), [`remove ${A1} as chat`]);
+});

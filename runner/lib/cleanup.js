@@ -13,7 +13,7 @@ const { BOX, nameOf, volBox, TMP } = require('./sandbox');
 // armDisk: starts the watch on a workspace on disk (disk.js). tidySoftware(now): the step of software.js.
 // egress.names(): what is in the folder shared with the egress proxy. busy.has(name): the sandbox runs a command.
 // lastUse, idleMin, disks, usage, making, replaced: what the runner remembers per sandbox. IDLE_MIN, JOB_MAX_MIN:
-// settings. clock(): the time now. Returns reap(): one pass.
+// settings. clock(): the time now. Returns reap(): one pass, or the pass that is under way.
 module.exports = function createCleanup({ docker, exec, list, volumes, removeBox, forget, armDisk, tidySoftware, egress, busy,
   lastUse, idleMin, disks, usage, making, replaced, IDLE_MIN, JOB_MAX_MIN, clock }) {
   // Something in the sandbox is still working: its scripts, or a background job started with the "job" helper.
@@ -80,8 +80,14 @@ module.exports = function createCleanup({ docker, exec, list, volumes, removeBox
   }
   const steps = [idleSandboxes, leftWorkspaces, strayTmpVolumes, ({ now }) => tidySoftware(now), forgetGone, oldNotes];
 
-  return async function reap() {
-    const now = clock(), cs = await list(), pass = { now, cs, names: new Set(cs.map(nameOf)), ended: new Set(), waiting: new Set() };
-    for (const step of steps) await step(pass);
+  async function pass() {
+    const now = clock(), cs = await list(), p = { now, cs, names: new Set(cs.map(nameOf)), ended: new Set(), waiting: new Set() };
+    for (const step of steps) await step(p);
+  }
+  // One pass at a time: a call while a pass is under way (the timer of runner.js comes every minute, and asking slow
+  // sandboxes can take longer) gets that pass, so no two passes decide about the same sandboxes and remove them twice.
+  let running = null;
+  return function reap() {
+    return running || (running = pass().finally(() => { running = null; }));
   };
 };
