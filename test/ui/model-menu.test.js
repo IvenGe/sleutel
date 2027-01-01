@@ -370,6 +370,34 @@ test('Usage & costs names the service and the price it used for each model', asy
   }
 });
 
+// On the smallest phones (380 px and less) the button shows the name of a Claude model without the word Claude, so
+// that the rest ('Haiku 5.5') stands whole instead of 'Claude Ha…'; the button's name for a screen reader, the model
+// menu and the text of the page keep the whole name. On wider phones and on a computer it shows as before.
+test('on the smallest phones the model button shows the whole short name of the model', async () => {
+  const seen = p => p.evaluate(() => {
+    const n = document.getElementById('modelName'), before = getComputedStyle(n, '::before').content, short = before && !/^(none|normal)$/.test(before);
+    return { shown: short ? JSON.parse(before) : n.textContent, whole: n.scrollWidth <= n.clientWidth + 1, text: n.textContent, label: document.getElementById('modelBtn').getAttribute('aria-label') };
+  });
+  const got = {};
+  for (const width of [320, 360, 390, 412, 1280]) {
+    const phone = width < 821, tab = await open(app, { viewport: { width, height: 640 }, ...(phone ? { context: { hasTouch: true, isMobile: true } } : {}) }), p = tab.page;
+    try {
+      await tab.use('anthropic', 'claude-haiku-5-5');
+      await p.waitForFunction(() => document.getElementById('modelName').textContent === 'Claude Haiku 5.5');
+      got[width] = await seen(p);
+      assert.deepEqual(tab.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally { await tab.close(); }
+  }
+  const LABEL = 'Model: Claude Haiku 5.5 (Anthropic), effort Medium. Change model';
+  assert.deepEqual(got, {
+    320: { shown: 'Haiku 5.5', whole: true, text: 'Claude Haiku 5.5', label: LABEL },
+    360: { shown: 'Haiku 5.5', whole: true, text: 'Claude Haiku 5.5', label: LABEL },
+    390: { shown: 'Claude Haiku 5.5', whole: true, text: 'Claude Haiku 5.5', label: LABEL },
+    412: { shown: 'Claude Haiku 5.5', whole: true, text: 'Claude Haiku 5.5', label: LABEL },
+    1280: { shown: 'Claude Haiku 5.5', whole: true, text: 'Claude Haiku 5.5', label: LABEL },
+  });
+});
+
 test('the page logged no errors', () => {
   // What the browser logs for the requests the pretend services were told to refuse is not an error of the page.
   assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_CONNECTION_REFUSED|the server responded with a status of (401|404|529) )/.test(e)), []);
