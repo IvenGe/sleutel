@@ -1347,6 +1347,13 @@ test('once midnight has passed, the chat of a moment ago stands under Yesterday,
   } finally { await u.close(); }
 });
 
+// The check of IMPROVE2 part 5 found the heading Projects above the projects still loose text, where the date headings
+// of the chats had become headings of the second level (IMPROVE3 step 7): it is one of them now. Seen failing at 2054301.
+test('the heading Projects of the list is a heading for a screen reader too', async () => {
+  await project('Medlar trees');
+  assert.equal(await ui.page.locator('#chatList').getByRole('heading', { name: 'Projects', level: 2, exact: true }).count(), 1);
+});
+
 test('the page logged no errors', () => {
   for (const u of [ui, other, phone]) if (u) assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

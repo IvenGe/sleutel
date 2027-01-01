@@ -32,9 +32,11 @@ export function projectItem(pr) {
   return row;
 }
 // For the list at the side (a list that main.js gives to ui/sidebar.js): the projects above the chats, under a heading
-// whose + starts a new one.
+// whose + starts a new one. The heading is one for a screen reader too, of the second level as the date headings of the
+// chats (ui/sidebar.js).
 export function projectsPart() {
   const headRow = el('div', 'list-head-row'), ph = el('div', 'list-head'); ph.textContent = 'Projects';
+  ph.setAttribute('role', 'heading'); ph.setAttribute('aria-level', '2');
   const add = el('button', 'icon-btn', I.plus); add.title = 'New project'; add.setAttribute('aria-label', 'New project'); add.dataset.key = 'new-project';
   add.addEventListener('click', () => editProject(null));
   headRow.append(ph, add);
