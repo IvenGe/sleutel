@@ -579,7 +579,7 @@ test('on a phone the panel of the changes takes at most 45% of the canvas and sc
     app.model.script(r => asks(r) ? { text: L.map(l => l.replace('total', 'sum')).join('\n') } : null);
     try {
       await p.fill('#canvas [aria-label="Change request"]', 'Call them sums');
-      await p.press('#canvas [aria-label="Change request"]', 'Enter');
+      await p.press('#canvas [aria-label="Change request"]', 'Control+Enter');     // on a phone Enter makes a new line (IMPROVE4 note 21)
       await p.waitForSelector('#canvas .cv-review', { timeout: 20000 });
     } finally { app.model.script(null); }
     const m = await p.evaluate(() => {

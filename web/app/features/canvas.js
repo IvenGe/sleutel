@@ -16,6 +16,7 @@ import { markSeen, MASK_HINT, maskMessages, maskOn, maskText, noteSent, readAll,
 import { addSpend } from './costs.js';
 import { visualCard } from './visuals.js';
 import { openKeyFor } from '../ui/settings.js';
+import { enterSends } from '../ui/composer.js';
 
 let canvasView = 'edit';
 // Whether code that draws a picture (previewKind) shows it under the code: for this page, as canvasView is; off at first.
@@ -341,7 +342,8 @@ export function paintCanvas() {
   const foot = el('div', 'cv-foot'), ask = el('textarea'), go = el('button', 'send', stopping ? I.stop : I.up); ask.rows = 1; ask.placeholder = 'Ask Sleutel to change this…'; ask.setAttribute('aria-label', 'Change request'); go.setAttribute('aria-label', name); go.title = name;
   ask.dataset.chat = id;
   const send = () => { const q = ask.value.trim(); if (q) canvasAsk(q, ask); };
-  ask.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy.has(id)) send(); } });
+  // Enter does what it does in the message box on this device (ui/composer.js enterSends); Ctrl+Enter always asks.
+  ask.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (enterSends() || e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!busy.has(id)) send(); } });
   go.addEventListener('click', () => { const j = busy.get(id); if (j) j.stop.abort(); else send(); }); foot.append(ask, go);
   const note = el('div', 'cv-note'); note.id = 'cvNote';
   note.textContent = 'Changes are saved as versions. Select text to change only that part. The chat knows what is in the canvas.' + (cv.kind === 'code' ? ' Tab indents; press Esc, then Tab, to move on.' : '');

@@ -103,7 +103,7 @@ function paintFoot() {
   const note = $('setFootNote'); if (!note) return;
   const small = isSmall(); let text = SAID, acts = [];
   if (full) { text = small ? 'Not saved: storage full' : 'Not saved: browser storage is full.'; acts = ['setStorageBtn']; }
-  else if (last) { text = offline() ? (small ? 'Saved on this device' : 'Saved on this device. It syncs when your server can be reached.') : small ? 'Saved' : 'Saved: ' + last.setting.label; acts = ['setUndo']; }
+  else if (last) { text = offline() && !last.setting.local ? (small ? 'Saved on this device' : 'Saved on this device. It syncs when your server can be reached.') : small ? 'Saved' : 'Saved: ' + last.setting.label; acts = ['setUndo']; }
   else if (unsaved.size) { const n = unsavedNames(); text = small ? (unsaved.size > 1 ? 'Unsaved keys' : 'Unsaved key') : 'Unsaved: ' + n[0].toUpperCase() + n.slice(1); acts = ['setDiscard', 'setSaveKey']; }
   // The note is a live region: every write is read out again, so it is written only when the news changes (every key
   // typed in a field paints the foot). The setting saved is part of the news, also where the words are only 'Saved'.

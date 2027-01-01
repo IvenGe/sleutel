@@ -8,6 +8,7 @@ import { saveChats } from '../core/save.js';
 import { branchAt, editedQuestion, stepVersion, versionsOf } from '../chat/versions.js';
 import { mayGoOut, runAssistant } from '../chat/send.js';
 import { toast } from './toast.js';
+import { enterSends } from './composer.js';
 import { questionKey, renderThread } from './thread.js';
 import { renderAll } from './navigation.js';
 
@@ -64,5 +65,6 @@ export function editMessage(chat, i, box) {
     await runAssistant(c);
   };
   send.addEventListener('click', go);
-  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } if (e.key === 'Escape') close(false); });
+  // Enter does what it does in the message box on this device (ui/composer.js enterSends); Ctrl+Enter always sends.
+  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (enterSends() || e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } if (e.key === 'Escape') close(false); });
 }

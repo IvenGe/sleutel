@@ -136,7 +136,7 @@ test('the list of shortcuts says which keys send and which make a new line on th
 // can be reached; a setting of the account still says so. Todo until the line of the merge in ui/settings-save.js
 // paintFoot (a setting marked local, as ui/composer.js ENTER_KEY and features/awake.js AWAKE are) is in. Seen failing:
 // 'Saved on this device. It syncs when your server can be reached.' for both rows.
-test('a choice of this device changed while the server cannot be reached is saved, and not said to sync later', { todo: 'the merge line of ui/settings-save.js paintFoot (linesForMerge of the fix round of IMPROVE4 step 7)' }, async () => {
+test('a choice of this device changed while the server cannot be reached is saved, and not said to sync later', async () => {
   const ui = await open(app, { viewport: { width: 1280, height: 900 } }), page = ui.page;
   const foot = want => page.waitForFunction(w => document.getElementById('setFootNote').textContent === w, want, { timeout: 5000 })
     .catch(async () => assert.equal(await page.textContent('#setFootNote'), want));
@@ -160,7 +160,7 @@ test('a choice of this device changed while the server cannot be reached is save
 // button sends the edit (a new version of the question and a new reply). Todo until the line of the merge in
 // ui/versions.js (Enter sends only when enterSends(), or with Ctrl or Cmd) is in. Seen failing: Enter sent the
 // half-written edit at once ({editBoxStill:0, sentAfterEnter:1}).
-test('on a phone Enter makes a new line in the box of an edited question too, and Ctrl+Enter sends the edit', { todo: 'the merge line of ui/versions.js (linesForMerge of the fix round of IMPROVE4 step 7)' }, async () => {
+test('on a phone Enter makes a new line in the box of an edited question too, and Ctrl+Enter sends the edit', async () => {
   const ui = await open(app, PHONE), page = ui.page;
   try {
     await ui.say('say: the answer to edit');
@@ -193,7 +193,7 @@ test('on a phone Enter makes a new line in the box of an edited question too, an
 const sysOf = b => typeof b.system === 'string' ? b.system : Array.isArray(b.system) ? b.system.map(x => (x && x.text) || '').join('\n')
   : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || '';
 const canvasAsks = () => app.model.requests.filter(r => r.body && /^You edit a /.test(sysOf(r.body))).length;
-test('on a phone Enter makes a new line in the change request of the canvas, and Ctrl+Enter asks for the change', { todo: 'the merge line of features/canvas.js (linesForMerge of the fix round of IMPROVE4 step 7)' }, async () => {
+test('on a phone Enter makes a new line in the change request of the canvas, and Ctrl+Enter asks for the change', async () => {
   const ui = await open(app, PHONE), page = ui.page;
   try {
     await ui.say('say: a chat with a canvas'); await ui.reply(/a chat with a canvas/);
