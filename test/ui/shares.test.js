@@ -39,6 +39,13 @@ async function until(see, what, ms = 20000) {
 }
 // The links of the person, as the server lists them.
 const links = async () => (await (await fetch(app.url + 'api/shares')).json()).shares;
+// Create link, and the server's answer to it: the 'Link copied.' of the test before may still be on screen, so that
+// message alone does not say this link is made yet (the server answers later when the machine is busy).
+const createLink = async () => {
+  const made = page.waitForResponse(r => /\/api\/share$/.test(r.url()) && r.request().method() === 'POST', { timeout: 30000 });
+  await page.click('#edSave');
+  return made;
+};
 // A chat with a question and its answer, put in as another device of the person puts one in (as data.test.js does): saved
 // here, in the sidebar, and on the server.
 const chat = (id, title) => ({ id, title, pinned: false, createdAt: Date.now(), updatedAt: Date.now(),
@@ -106,7 +113,7 @@ test('Share link asks for how long, a week first, and the link says when it ends
   assert.deepEqual(await question(), { title: 'Share this chat?', text: ABOUT, label: 'Link works for', ttl: TTL, picked: 'A week', yes: 'Create link' });
   await page.selectOption('#ed-ttl', 'day');
   const t0 = Date.now(), asked = page.waitForRequest(r => /\/api\/share$/.test(r.url()) && r.method() === 'POST');
-  await page.click('#edSave'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
+  await createLink(); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
   await seen('the question to close', () => !document.getElementById('editor').open);
   // The page says in which time zone its days are, so that a day ends at the same time of day here (and nothing else of it).
   assert.deepEqual(((({ ttl, tz }) => ({ ttl, tz }))(JSON.parse((await asked).postData()))), { ttl: 'day', tz: 'Europe/Brussels' });
@@ -125,7 +132,7 @@ test('a link that works until stopped says so', async () => {
   await put(chat('c-ferns', 'Ferns'));
   await menu('Ferns', 'Share link'); await page.waitForSelector('#editor[open]');
   await page.selectOption('#ed-ttl', 'none');
-  await page.click('#edSave'); await toast(/^Link copied\./);
+  await createLink(); await toast(/^Link copied\./);
   const mine = (await links()).find(x => x.title === 'Ferns');
   assert.equal(Object.hasOwn(mine, 'endsAt'), false);
   // On purpose since the list says when a link was last opened: nobody opened this one yet.
@@ -136,7 +143,7 @@ test('a link that works until stopped says so', async () => {
 test('an ended link leaves the list and its page says it ended', async () => {
   await put(chat('c-moss', 'Moss'));
   await menu('Moss', 'Share link'); await page.waitForSelector('#editor[open]');
-  await page.click('#edSave'); await toast(/^Link copied\./);
+  await createLink(); await toast(/^Link copied\./);
   const mine = (await links()).find(x => x.title === 'Moss');
   assert.ok(endsOn(mine.endsAt, await daysOn(Date.now(), 7)), 'a week, as nothing else was picked');
   await lineOf('Moss');
@@ -213,7 +220,7 @@ test('on a phone the question fits', async () => {
 test('Update link puts the chat as it is now under the same address', async () => {
   await put(chat('c-tulips', 'Tulips'));
   await menu('Tulips', 'Share link'); await page.waitForSelector('#editor[open]');
-  await page.click('#edSave'); await toast(/^Link copied\./);
+  await createLink(); await toast(/^Link copied\./);
   const mine = (await links()).find(x => x.title === 'Tulips');
   // A question and its answer come after the link was made: the link still shows the chat as it was.
   await ui.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'c-tulips');
