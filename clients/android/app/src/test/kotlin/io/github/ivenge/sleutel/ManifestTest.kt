@@ -155,7 +155,14 @@ class ManifestTest {
         val service = source("ConnectionService")
         for (a in listOf("ACTION_SCREEN_OFF", "ACTION_SCREEN_ON", "ACTION_USER_PRESENT")) assertTrue("the line is written anew at $a", service.contains("Intent.$a"))
         assertTrue(service.contains("registerReceiver(") && service.contains("unregisterReceiver(") && service.contains("notify.repost()"))
-        assertTrue("the other apps cannot send it", service.contains("RECEIVER_NOT_EXPORTED"))
+        // SystemUI sends USER_PRESENT with its own uid, which an unexported receiver never hears from; the three actions
+        // are protected broadcasts, so exporting the receiver lets no other app send them.
+        assertTrue("USER_PRESENT reaches the receiver", service.contains("Context.RECEIVER_EXPORTED") && !service.contains("RECEIVER_NOT_EXPORTED"))
+        // The persistent notification's state and line are one value, read and written under one lock: a repost at a
+        // screen change in the middle of a status change never pairs the new state with the old line (a chat's title).
+        val notices = source("Notices")
+        assertTrue("state and line are one value", notices.contains("var now: Pair<State, String>") && !notices.contains("@Volatile var line"))
+        assertTrue("status and repost share one lock", Regex("@Synchronized\\s+override fun status\\(").containsMatchIn(notices) && Regex("@Synchronized\\s+fun repost\\(").containsMatchIn(notices))
         assertTrue(source("PhoneFacts").contains("isInteractive"))
     }
 

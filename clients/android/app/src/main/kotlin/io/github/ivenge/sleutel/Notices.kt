@@ -126,24 +126,29 @@ object Notices {
 
 /** The app's Notify: notices, and the persistent notification's line while the connection runs. */
 class AndroidNotify(private val c: Context) : Notify {
-    @Volatile var line: String = ""
-        private set
-    @Volatile var state: State = State.NotConnected
+    /**
+     * The state and the line of the persistent notification, as one value: a repost when the screen goes off or on
+     * (the main thread) during a status change (the agent's thread) never pairs the new state with the old line, which
+     * may hold a chat's title. status() and repost() hold the same lock, so the last notification carries the newest pair.
+     */
+    @Volatile var now: Pair<State, String> = State.NotConnected to ""
         private set
     /** Told each time the line changes, for the app's screens. */
     @Volatile var onChange: () -> Unit = {}
 
     override fun say(text: String) = Notices.say(c, text)
 
+    @Synchronized
     override fun status(state: State, line: String) {
-        this.state = state
-        this.line = line
+        now = state to line
         repost()
         onChange()
     }
 
     /** Writes the persistent notification anew, as the lock screen now needs it (ConnectionService calls it when the screen goes off or on, and at unlock). */
+    @Synchronized
     fun repost() {
+        val (state, line) = now
         if (line.isEmpty()) return // nothing said yet: ConnectionService's own first notification stands
         if (ConnectionService.running) c.getSystemService(NotificationManager::class.java).notify(Notices.CONNECTION_ID, Notices.connection(c, state, line))
     }

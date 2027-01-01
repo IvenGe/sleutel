@@ -45,13 +45,17 @@ class ConnectionService : Service() {
         running = true
         foreground()
         val f = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(lockWatch, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(lockWatch, f)
+        // Exported: ACTION_USER_PRESENT comes from SystemUI, whose uid is not the system's, and Android gives a receiver
+        // registered as not exported only what root or the system sends. All three actions are protected broadcasts, so
+        // no other app can send them either way.
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(lockWatch, f, Context.RECEIVER_EXPORTED) else registerReceiver(lockWatch, f)
     }
 
     // Every start asks for the foreground again: Android wants it after each startForegroundService, and the
     // notification is then the indicator from the first moment.
     private fun foreground() {
-        val (state, line) = if (core.notify.line.isEmpty()) core.agent.status() else core.notify.state to core.notify.line
+        val said = core.notify.now
+        val (state, line) = if (said.second.isEmpty()) core.agent.status() else said
         val n = Notices.connection(this, state, line)
         if (Build.VERSION.SDK_INT >= 34) startForeground(Notices.CONNECTION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(Notices.CONNECTION_ID, n)
