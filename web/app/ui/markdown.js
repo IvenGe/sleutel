@@ -456,9 +456,9 @@ const inField = n => !!n && n.nodeType === Node.ELEMENT_NODE && (n.matches('inpu
 const formulaOf = n => { const e = n.nodeType === Node.ELEMENT_NODE ? n : n.parentElement; return e && e.closest('span.math[data-math]'); };
 // What a copy holds that is no text, and that would load or run once the copy is put in the page to be read.
 const NOT_TEXT = 'iframe, frame, object, embed, script, style, link, video, audio, canvas, template';
-function copyFormulas(e) {
-  const sel = document.getSelection();
-  if (!e.clipboardData || !sel || sel.isCollapsed || inField(document.activeElement) || inField(e.target)) return;
+// The selection sel as the copy reads it, in a box of its own: each formula it takes in, or a part of, whole and as it
+// was written, and without the bar above a table. touched says whether a formula was in it.
+function selectionBox(sel) {
   const box = document.createElement('div');
   let touched = false;
   for (let i = 0; i < sel.rangeCount; i++) {
@@ -469,19 +469,37 @@ function copyFormulas(e) {
     if (a || b || [...scope.querySelectorAll('span.math[data-math]')].some(m => r.intersectsNode(m))) touched = true;
     box.appendChild(r.cloneContents());
   }
-  if (!touched) return;
   box.querySelectorAll('span.math[data-math]').forEach(m => m.replaceWith(m.dataset.math));
   box.querySelectorAll(NOT_TEXT).forEach(x => x.remove());
   // Nor the bar above a table: its words are the page's (Copy, Download as Excel), not the reply's.
   box.querySelectorAll('.table-bar').forEach(x => x.remove());
-  const html = box.innerHTML;
-  // innerText reads the copy as it is laid out (a paragraph on lines of its own, the cells of a table apart), so it is
-  // on the page for that moment, where nobody sees or reaches it.
+  return { box, touched };
+}
+// innerText reads the box as it is laid out (a paragraph on lines of its own, the cells of a table apart), so it is on
+// the page for that moment, where nobody sees or reaches it.
+function boxText(box) {
   box.style.cssText = 'position:fixed;left:-100000px;top:0;pointer-events:none';
   box.inert = true; box.setAttribute('aria-hidden', 'true');
   document.body.appendChild(box);
   const text = box.innerText;
   box.remove();
+  return text;
+}
+// The text of a selection as a copy of it reads, a formula as its TeX: Quote (ui/quote.js) puts it in the message box.
+// Without the head of a code block (its language and its buttons: Run, Copy, Download, Canvas), whose words are the
+// page's, as the bar above a table is: the code itself is quoted. A copy is read as before (copyFormulas).
+export function selectionText(sel) {
+  if (!sel || !sel.rangeCount) return '';
+  const { box } = selectionBox(sel);
+  box.querySelectorAll('.code-head').forEach(x => x.remove());
+  return boxText(box);
+}
+function copyFormulas(e) {
+  const sel = document.getSelection();
+  if (!e.clipboardData || !sel || sel.isCollapsed || inField(document.activeElement) || inField(e.target)) return;
+  const { box, touched } = selectionBox(sel);
+  if (!touched) return;
+  const html = box.innerHTML, text = boxText(box);
   e.clipboardData.setData('text/plain', text);
   e.clipboardData.setData('text/html', html);
   e.preventDefault();

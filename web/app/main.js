@@ -95,6 +95,7 @@ import { backupSettings } from './features/backup.js';
 import { buildKeyBlocks, paintClaudeKey, settingsEntry, wireKeyFields } from './ui/settings.js';
 import { wireModelButton } from './ui/modelmenu.js';
 import { shortcutsCommand, shortcutsSettings, wireShortcuts } from './ui/shortcuts.js';
+import { wireQuote } from './ui/quote.js';
 import { input, wirePage } from './ui/events.js';
 import './testhook.js';
 
@@ -216,6 +217,7 @@ setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, sy
 wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
 wirePage(); wireKeyFields(); wireModelButton(); wireShortcuts(slashOpen);
 wireNotify(); wireIdleLock();
+wireQuote();                                    // Quote by a selection in a reply, and Ctrl+Shift+Q (ui/quote.js)
 // ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
 import { setCommandAsk, setCommandMore, startStepClock } from './ui/steps.js';
 import { setBranchFields } from './chat/versions.js';

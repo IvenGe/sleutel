@@ -1842,6 +1842,15 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    still does not fit ('Sonnet 5.5' at 320 px) ends with a … of its own, as other names do: the … of #modelName, whose
    font size is 0 there, would not be seen, and 'Sonnet 5.' would read as another model. */
 @media (max-width:380px){#modelName[data-short]{font-size:0}#modelName[data-short]::before{content:attr(data-short);font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis}#modelBtn{padding:0 4px}}
+/* Quote (ui/quote.js): one button by the end of a selection in the text of a reply, under its last line and over the
+   conversation, but under the menus (50) and the dialogs; a raised pill in the look of the menus. On a touch screen it
+   is 40 px at least, as the other controls there. */
+.quote-btn{position:fixed;z-index:40;display:inline-flex;align-items:center;justify-content:center;height:var(--h-s);padding:0 14px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--surface);color:var(--text);font:inherit;font-size:var(--fs-s);font-weight:500;box-shadow:var(--shadow);cursor:pointer;white-space:nowrap}
+.quote-btn[hidden]{display:none}
+.quote-btn:hover{background:var(--surface-2)}
+.quote-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (pointer:coarse){.quote-btn{min-width:40px;min-height:40px}}
+@media (forced-colors:active){.quote-btn{border-color:ButtonText}}
 </style>
 </head>
 <body>
@@ -2091,6 +2100,7 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 <link rel="modulepreload" href="/app/ui/block-names.js">
 <link rel="modulepreload" href="/app/ui/math.js">
 <link rel="modulepreload" href="/app/ui/markdown.js">
+<link rel="modulepreload" href="/app/ui/quote.js">
 <link rel="modulepreload" href="/app/ui/sidebar.js">
 <link rel="modulepreload" href="/app/ui/chat-menu.js">
 <link rel="modulepreload" href="/app/ui/find.js">

@@ -113,6 +113,11 @@ const sidebar = async (u = ui) => { await listDrawn(u); return u.page.evaluate((
   }
   return out;
 }); };
+// Changed on purpose (IMPROVE2, ideas-3): the general list has no heading Chats any more; its chats stand under the
+// day they were last used on (ui/find.js groupChats). general gives them from the top, under whichever date headings:
+// the chats a test makes are under Today, and under Yesterday too when the test runs over midnight.
+const DATED = /^(Today|Yesterday|Previous (7|30) days|[A-Z][a-z]+ \d{4}|Older)$/;
+const general = s => Object.entries(s).filter(([head]) => DATED.test(head)).flatMap(([, names]) => names);
 // The names of all chats in the list, and everything in the list as text (names, labels, headings, buttons).
 const listed = async (u = ui) => Object.entries(await sidebar(u)).filter(([head]) => head !== 'Projects').flatMap(([, names]) => names);
 const whole = (u = ui) => u.page.evaluate(() => [...document.querySelectorAll('#chatList > *')].map(e => e.innerText.replace(/\s+/g, ' ').trim()));
@@ -235,7 +240,7 @@ test('a new chat is in the list under the start of its first message until the m
   const first = 'say: Answer for Apples, the first chat of them all, and with a first message too long for a name', cut = first.slice(0, 48), name = await holdName();
   try {
     await say(first); await ended();
-    assert.equal((await sidebar()).Chats[0], cut);
+    assert.equal(general(await sidebar())[0], cut);
     assert.match(await row(cut).getAttribute('class'), /\bis-active\b/);
     assert.equal(await top(), cut); assert.equal(await ui.page.title(), cut + ' – Sleutel');
   } finally { await name.release(); }
@@ -384,7 +389,7 @@ test('a name that comes with a second line loses its quotes and its full stop as
 /* ================= the order of the list, and pinning ================= */
 
 test('the chat that was used last is on top; looking at a chat or renaming it does not move it', async () => {
-  const order = async () => (await sidebar()).Chats.filter(n => /^(Alder|Birch|Cedar|Birch tree)$/.test(n));
+  const order = async () => general(await sidebar()).filter(n => /^(Alder|Birch|Cedar|Birch tree)$/.test(n));
   for (const n of ['Alder', 'Birch', 'Cedar']) await chat(n);
   assert.deepEqual(await order(), ['Cedar', 'Birch', 'Alder']);
   await link('Alder').click();
@@ -400,17 +405,17 @@ test('a pinned chat stays on top under Pinned, whatever is used after it', async
   for (const n of ['Daisy', 'Erica', 'Fern']) await chat(n);
   await menu('Daisy', 'Pin');
   let s = await sidebar();
-  assert.deepEqual(mine(s.Pinned), ['Daisy']); assert.deepEqual(mine(s.Chats), ['Fern', 'Erica']);
-  assert.deepEqual(Object.keys(s), ['Projects', 'Pinned', 'Chats']);
+  assert.deepEqual(mine(s.Pinned), ['Daisy']); assert.deepEqual(mine(general(s)), ['Fern', 'Erica']);
+  assert.deepEqual(Object.keys(s), ['Projects', 'Pinned', 'Today']);               // changed on purpose: Today, not Chats
   await link('Erica').click(); await ask('say: More about erica');
   s = await sidebar();
-  assert.deepEqual(mine(s.Pinned), ['Daisy']); assert.deepEqual(mine(s.Chats), ['Erica', 'Fern']);
+  assert.deepEqual(mine(s.Pinned), ['Daisy']); assert.deepEqual(mine(general(s)), ['Erica', 'Fern']);
   await menu('Fern', 'Pin');
   assert.deepEqual(mine((await sidebar()).Pinned), ['Fern', 'Daisy']);          // among the pinned chats too: the one used last first
   await stored(on => ['Daisy', 'Fern'].every(n => on.chats.some(c => c.title === n && c.pinned)), 'the two pins');
   await menu('Daisy'); assert.equal((await entries())[0], 'Unpin'); await choose('Unpin');
   s = await sidebar();
-  assert.deepEqual(mine(s.Pinned), ['Fern']); assert.deepEqual(mine(s.Chats), ['Erica', 'Daisy']);
+  assert.deepEqual(mine(s.Pinned), ['Fern']); assert.deepEqual(mine(general(s)), ['Erica', 'Daisy']);
   await menu('Fern', 'Unpin');
 });
 
@@ -502,7 +507,7 @@ test('an archived chat leaves the list and the screen, and is kept under Archive
   await menu('Moss'); assert.deepEqual((await entries()).slice(0, 4), ['Pin', 'Rename', 'Labels', 'Move out of archive']);
   await choose('Move out of archive'); await toast(/^Chat back in the list$/);
   const s = await sidebar();
-  assert.ok(s.Chats.includes('Moss')); assert.ok(!(s.Archived || []).includes('Moss')); assert.ok(!(s.Pinned || []).includes('Moss'));
+  assert.ok(general(s).includes('Moss')); assert.ok(!(s.Archived || []).includes('Moss')); assert.ok(!(s.Pinned || []).includes('Moss'));
 });
 
 test('an archived chat is still found by searching, and marked as archived', async () => {
@@ -545,14 +550,14 @@ test('choosing a label above the list shows only the chats with that label', asy
   await chat('Peas'); await label('Peas', 'veg, pod'); await chat('Parsnips'); await label('Parsnips', 'veg'); await chat('Pebbles');
   await chip('#veg').click();
   let s = await sidebar();
-  assert.deepEqual(s['#veg'], ['Parsnips', 'Peas']); assert.equal(s.Chats, undefined);
+  assert.deepEqual(s['#veg'], ['Parsnips', 'Peas']); assert.deepEqual(general(s), []);
   assert.match(await chip('#veg').getAttribute('class'), /\bis-on\b/);
   await chip('#pod').click();                                       // another label takes its place
   s = await sidebar();
   assert.deepEqual(s['#pod'], ['Peas']); assert.equal(s['#veg'], undefined);
   await chip('#pod').click();                                       // the same label once more: all chats again
   s = await sidebar();
-  assert.ok(['Peas', 'Parsnips', 'Pebbles'].every(n => s.Chats.includes(n)), s.Chats.join(', '));
+  assert.ok(['Peas', 'Parsnips', 'Pebbles'].every(n => general(s).includes(n)), general(s).join(', '));
 });
 
 test('a label that no chat has any more leaves the row above the list, and the whole list is back', async () => {
@@ -561,7 +566,7 @@ test('a label that no chat has any more leaves the row above the list, and the w
   assert.deepEqual((await sidebar())['#rare'], ['Radish']);
   await label('Radish', '');
   assert.equal(await chip('#rare').count(), 0); assert.equal(await link('Radish').locator('.chat-tags').count(), 0);
-  assert.ok((await sidebar()).Chats.includes('Radish'));
+  assert.ok(general(await sidebar()).includes('Radish'));
   await stored(s => s.chats.some(c => c.title === 'Radish' && !('labels' in c)), 'the chat without labels');
 });
 
@@ -571,7 +576,7 @@ test('search finds chats by a word in their name and marks it; an empty box brin
   await chat('Saffron threads'); await chat('Sage');
   await search('saff');
   const s = await sidebar();
-  assert.deepEqual(s['1 result'], ['Saffron threads']); assert.equal(s.Chats, undefined);
+  assert.deepEqual(s['1 result'], ['Saffron threads']); assert.deepEqual(general(s), []);
   assert.deepEqual(await link('Saffron threads').locator('.chat-title mark').allInnerTexts(), ['Saff']);
   await search('');
   const names = await listed();
@@ -765,7 +770,7 @@ test('deleting a project goes at once with Undo; its chats stay, in the general 
   assert.ok((await sidebar()).Projects.includes('Compost'));
   await menu('Compost', 'Delete project'); await toast(/^Project deleted$/); await closeToast();
   const s = await sidebar();
-  assert.ok(!s.Projects.includes('Compost')); assert.ok(s.Chats.includes('Peelings'));      // "Chats": the general list again
+  assert.ok(!s.Projects.includes('Compost')); assert.ok(general(s).includes('Peelings'));   // the general list again (under Today)
   assert.equal(await top(), 'Peelings'); assert.deepEqual(await pills(), []);
   await ask('say: And now?');
   assert.doesNotMatch(told(asked().pop()), /# Project:|worms/);
@@ -1162,7 +1167,7 @@ test('a reply can be branched from: a new chat with the conversation up to there
   await reply.hover(); await reply.locator('[aria-label="Branch from here"]').click();
   await toast(/^Branched into a new chat$/);
   assert.equal(await top(), 'Branch of Trunk');
-  assert.deepEqual((await sidebar()).Chats.slice(0, 2), ['Branch of Trunk', 'Trunk']);
+  assert.deepEqual(general(await sidebar()).slice(0, 2), ['Branch of Trunk', 'Trunk']);
   assert.equal(await ui.page.locator('#thread > *').count(), 2);
   assert.match(await thread(), /Answer for Trunk/); assert.doesNotMatch(await thread(), /second answer/);
   await link('Trunk').click();                                      // the chat it came from is as it was
@@ -1273,6 +1278,73 @@ test('a second device shows the same sidebar', async () => {
   await ui.page.click('#newChat');
   assert.deepEqual(await whole(o), await whole());
   await menu('Latest', 'Unpin');
+});
+
+// IMPROVE2 (ideas-3): the general list puts the chats under the day they were last used on, as the probe of the review
+// (PROBE1) imported them: on 7e806b4 all three stood under one heading, Chats.
+test('the chats stand under the day they were last used: Today, Previous 7 days and their month', async () => {
+  const day = 864e5, now = Date.now(), at = n => now - n * day;
+  const one = (id, title, t) => ({ id, title, updatedAt: t, createdAt: t, messages: [{ role: 'user', content: [{ type: 'text', text: title }] }] });
+  const file = { app: 'sleutel', version: 2, chats: [one('age-today', 'Medlar today', at(0)), one('age-3d', 'Medlar three days ago', at(3)), one('age-60d', 'Medlar two months ago', at(60))] };
+  await ui.page.setInputFiles('#importFile', { name: 'ages.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+  await toast(/^3 chats imported$/);
+  const month = await ui.page.evaluate(t => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), 1).toLocaleDateString('en', { month: 'long', year: 'numeric' }); }, at(60));
+  const s = await sidebar();
+  assert.equal(s.Chats, undefined, 'no heading Chats in the general list');
+  assert.deepEqual(Object.keys(s).filter(k => ['Today', 'Previous 7 days', month].includes(k)), ['Today', 'Previous 7 days', month], 'newest first');
+  assert.equal(s.Today[0], 'Medlar today');
+  assert.deepEqual(s['Previous 7 days'], ['Medlar three days ago']);
+  assert.deepEqual(s[month], ['Medlar two months ago']);
+  // The headings are no rows: the arrow keys go from the last chat of Today to the chat under the next heading.
+  const lastToday = await ui.page.evaluate(() => { const h = [...document.querySelectorAll('#chatList > .list-head')].find(x => x.textContent === 'Previous 7 days'); return h.previousElementSibling.querySelector('.chat-link').dataset.key; });
+  await ui.page.focus(`#chatList [data-key="${lastToday}"]`); await ui.page.keyboard.press('ArrowDown');
+  assert.equal(await ui.page.evaluate(() => document.activeElement.dataset.key), 'chat:age-3d');
+  // A search keeps its one group, with its count; a label its own.
+  await search('Medlar');
+  const found = await sidebar();
+  assert.deepEqual(Object.keys(found).filter(k => k !== 'Projects'), ['3 results']);
+  assert.deepEqual(found['3 results'], ['Medlar today', 'Medlar three days ago', 'Medlar two months ago']);
+  await search('');
+  assert.deepEqual((await sidebar())['Previous 7 days'], ['Medlar three days ago'], 'the date groups again with the box empty');
+});
+
+// The check of improve2-5 (person) read the list with a screen reader: each heading (Today, Yesterday, a month) was loose
+// text between the chat buttons, and the date of a chat is said by its heading alone. The headings of the list are
+// headings of the second level (the page's first is its greeting), as a search, a label and Pinned have them too.
+test('the headings of the list are headings for a screen reader, the date groups and the rest', async () => {
+  const day = 864e5, now = Date.now();
+  const one = (id, title, t, extra = {}) => ({ id, title, updatedAt: t, createdAt: t, messages: [{ role: 'user', content: [{ type: 'text', text: title }] }], ...extra });
+  const file = { app: 'sleutel', version: 2, chats: [one('head-1', 'Rowan today', now), one('head-2', 'Rowan yesterday', now - day), one('head-3', 'Rowan pinned', now - 9 * day, { pinned: true })] };
+  await ui.page.setInputFiles('#importFile', { name: 'heads.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+  await toast(/^3 chats imported$/);
+  const heads = () => ui.page.evaluate(() => [...document.querySelectorAll('#chatList > .list-head')].map(h => [h.textContent, h.getAttribute('role'), h.getAttribute('aria-level')]));
+  await listDrawn();
+  for (const [name, role, level] of await heads()) assert.deepEqual([name, role, level], [name, 'heading', '2'], `the heading ${name}`);
+  const list = ui.page.locator('#chatList');
+  for (const name of ['Pinned', 'Today']) assert.equal(await list.getByRole('heading', { name, level: 2, exact: true }).count(), 1, name);
+  assert.ok((await heads()).some(([n]) => n === 'Yesterday') || (await heads()).some(([n]) => n === 'Previous 7 days'), 'the chat of a day ago has a date heading');
+  await search('Rowan');
+  assert.equal(await list.getByRole('heading', { name: '3 results', level: 2 }).count(), 1, 'a search');
+  await search('');
+});
+
+// The same check left the page open past midnight (Playwright's clock) and saw the chats of the day before stay under
+// Today until something drew the list again. The list follows the clock: once midnight has passed, with nothing done,
+// the chat of a moment ago is under Yesterday.
+test('once midnight has passed, the chat of a moment ago stands under Yesterday, with nothing done', async () => {
+  const u = await tab();
+  try {
+    await u.page.clock.install();                              // the clock of the page, which this test moves on (time also runs by itself)
+    await u.reload();
+    await u.sl(() => { const sl = window.__sl, at = Date.now(); sl.chats.push({ id: 'night-1', title: 'Sloe before midnight', titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'Sloe' }] }] }); sl.saveChats(); sl.renderAll(); });
+    const under = async name => Object.entries(await sidebar(u)).find(([, names]) => names.includes(name))?.[0];
+    assert.equal(await under('Sloe before midnight'), 'Today');
+    const toMidnight = await u.page.evaluate(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1) - d; });
+    await u.page.clock.fastForward(toMidnight + 2000);
+    await seen(u, 'the list drawn again after midnight', () => [...document.querySelectorAll('#chatList > .list-head')].some(h => h.textContent === 'Yesterday'));
+    assert.equal(await under('Sloe before midnight'), 'Yesterday');
+    assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await u.close(); }
 });
 
 test('the page logged no errors', () => {

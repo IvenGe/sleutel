@@ -78,17 +78,38 @@ export function renderList() {
   const filtered = filtersOn(app.filters);
   if ($('search').value.trim() || filtered) box.appendChild(filterRow(filtered));
   if (inProject || app.labelFilter) box.appendChild(allChats(inProject));
-  const found = searchChats(all, $('search').value), searching = !!(found.terms.length || found.tags.length || filtered);
-  const { list, archived, groups } = groupChats(filterChats(found.list, app.filters, Date.now()), { searching, labelFilter: app.labelFilter, showArchived: app.showArchived, inProject, onlyArchived: !!app.filters.archived });
+  // Without a search, a filter, a label or a project, the chats stand under the day they were last used on (Today,
+  // Yesterday, Previous 7 days, ..., a month): ui/find.js groupChats.
+  const found = searchChats(all, $('search').value), searching = !!(found.terms.length || found.tags.length || filtered), now = Date.now();
+  const { list, archived, groups } = groupChats(filterChats(found.list, app.filters, now), { searching, labelFilter: app.labelFilter, showArchived: app.showArchived, inProject, onlyArchived: !!app.filters.archived, now });
   if (!list.length) box.appendChild(emptyNote(searching, inProject, filtered));
+  // Each heading is a heading for a screen reader too (the page's first level is its greeting): the date of a chat is
+  // said by the heading it stands under alone, and a reader goes from group to group by them.
   groups.forEach(([name, items]) => {
-    const h = el('div', 'list-head'); h.textContent = name; box.appendChild(h);
+    const h = el('div', 'list-head'); h.textContent = name; h.setAttribute('role', 'heading'); h.setAttribute('aria-level', '2'); box.appendChild(h);
     items.forEach(c => box.appendChild(markWaiting(decorateItem(chatItem(c, typed), c, found), c)));
   });
   if (!searching && archived.length) box.appendChild(archiveToggle(archived.length));
   if (renamingId && !box.querySelector('.chat-rename')) renamingId = null;                // that chat left the list
   if (had) refocus(box, had.dataset.key, typed);
+  drawnDay = dayOf(now); followDay();
 }
+// The date groups follow the clock: the list drawn on one day is drawn again once that day has gone, just after midnight
+// when the page is open then, and within a minute after a computer that slept wakes (a timer can come late after a
+// sleep, so it looks each minute at most), or at once when the page comes back into sight on another day.
+const dayOf = t => new Date(t).toDateString(), MINUTE = 60e3;
+let drawnDay = '', night = 0;
+function followDay() {
+  clearTimeout(night);
+  const now = Date.now(), d = new Date(now), next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+  const id = setTimeout(() => {
+    if (night !== id) return;                                  // a later draw took over (only one look waits at a time)
+    night = 0;
+    if (dayOf(Date.now()) !== drawnDay) renderList(); else followDay();
+  }, Math.min(MINUTE, next - now + 1000));
+  night = id;
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && drawnDay && dayOf(Date.now()) !== drawnDay) renderList(); });
 // The control with this data-key in the list as it is drawn now.
 const keyed = key => key ? [...$('chatList').querySelectorAll('[data-key]')].find(n => n.dataset.key === key) : null;
 // The name of the row whose ⋯ has this key (the rename box, while the name is being changed, has the same key).

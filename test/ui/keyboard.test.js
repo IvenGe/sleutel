@@ -443,7 +443,7 @@ test('the keys of the shortcuts are only keys, with or between two, in the panel
       await u.page.evaluate(() => document.activeElement && document.activeElement.blur());
       await u.page.keyboard.press('?');
       await u.page.waitForSelector('#panel[open] .kbd-list .kbd-keys');
-      assert.equal(await u.page.locator('#panel .kbd-keys').count(), 19, 'every shortcut is there');
+      assert.equal(await u.page.locator('#panel .kbd-keys').count(), 20, 'every shortcut is there');      // 20 since IMPROVE2 (Quote, note 19)
       assert.deepEqual(await extra(u, '#panel .kbd-keys'), [], `${viewport.width} px, the panel`);
       // The words say where: the row of Find, of Undo and of the list of chats.
       const words = await u.page.$$eval('#panel .kbd-list > span:not(.kbd-keys)', ss => ss.map(s => s.textContent));
@@ -452,10 +452,31 @@ test('the keys of the shortcuts are only keys, with or between two, in the panel
       await u.page.click('#pnClose');
       await u.sl(() => window.__sl.openSettingsTab('prompts'));
       await u.page.waitForSelector('#setKeys .set-row .kbd-keys');
-      assert.equal(await u.page.locator('#setKeys .kbd-keys').count(), 19);
+      assert.equal(await u.page.locator('#setKeys .kbd-keys').count(), 20);
       assert.deepEqual(await extra(u, '#setKeys .kbd-keys'), [], `${viewport.width} px, Settings`);
     } finally { await u.close(); }
   }
+});
+
+// IMPROVE2 note 19 (ideas-2): Quote (ui/quote.js) has a key of its own, Ctrl+Shift+Q, which the list of shortcuts names
+// in the panel and in Settings, after Edit your last message.
+test('the shortcuts list Quote the text selected in a reply in your message, with Ctrl+Shift+Q', async () => {
+  const row = ['Quote the text selected in a reply in your message', 'Ctrl+Shift+Q'];
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press('?');
+  await page.waitForSelector('#panel[open] .kbd-list .kbd-keys');
+  const panel = await page.$$eval('#panel .kbd-list > *', ns => ns.map(n => n.textContent));
+  const at = panel.indexOf(row[0]);
+  assert.ok(at > 0, JSON.stringify(panel));
+  assert.deepEqual([panel[at], panel[at - 1]], row, 'its keys stand before its words');
+  assert.deepEqual(await page.$$eval('#panel .kbd-list .kbd-keys', ks => ks.map(k => [...k.querySelectorAll('kbd')].map(x => x.textContent).join(' '))).then(ks => ks[(at - 1) / 2]), 'Ctrl+Shift+Q', 'one key');
+  assert.equal(panel[at - 2], 'Edit your last message', 'after Edit your last message');
+  await page.click('#pnClose');
+  await ui.sl(() => window.__sl.openSettingsTab('prompts'));
+  await page.waitForSelector('#setKeys .set-row .kbd-keys');
+  assert.ok((await page.$$eval('#setKeys .set-row', rs => rs.map(r => [r.querySelector('.set-row-name').textContent, r.querySelector('.set-row-ctl').textContent]))).some(r => r[0] === row[0] && r[1] === row[1]));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('settings').open, null, { timeout: 5000 });
 });
 
 test('the page logged no errors', () => {

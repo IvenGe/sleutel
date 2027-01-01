@@ -522,7 +522,9 @@ test('Keyboard shortcuts lists Ctrl+, and Ctrl+, opens Settings', async () => {
   // On purpose since IMPROVE1 (note 14): where or when a shortcut works is in its words, and its keys are only keys.
   const ROWS = [['New chat', 'Ctrl+Shift+O'], ['Search chats, actions and settings', 'Ctrl+K'], ['Find in the open chat (press again for the browser’s own find)', 'Ctrl+F'],
     ['Show or hide the sidebar', 'Ctrl+B'], ['Attach files', 'Ctrl+U'],
-    ['Copy the last reply', 'Ctrl+Shift+;'], ['Edit your last message', 'Ctrl+Shift+E'], ['Undo a delete (while it says Undo)', 'Ctrl+Z'], ['Jump to the latest message', 'Ctrl+End'],
+    ['Copy the last reply', 'Ctrl+Shift+;'], ['Edit your last message', 'Ctrl+Shift+E'],
+    ['Quote the text selected in a reply in your message', 'Ctrl+Shift+Q'],                     // on purpose since IMPROVE2 (note 19)
+    ['Undo a delete (while it says Undo)', 'Ctrl+Z'], ['Jump to the latest message', 'Ctrl+End'],
     ['Stop the reply that is being written (in the message box)', 'Esc'], ['Send', 'Enter'], ['New line', 'Shift+Enter'],
     ['Prompts and commands (at the start of the message box)', '/'], ['This list', 'Ctrl+/ or ?'], ['Open Settings', 'Ctrl+,'],
     ['Open the menu of a chat or project', 'Shift+F10 or Menu'], ['Go to the chat or project above or below (in the list of chats)', '↑ or ↓'],
@@ -533,8 +535,8 @@ test('Keyboard shortcuts lists Ctrl+, and Ctrl+, opens Settings', async () => {
   try {
     await settingsPage('prompts', '#setKeys .set-row');
     assert.deepEqual(await page.$$eval('#setKeys .set-row', rs => rs.map(r => [r.querySelector('.set-row-name').textContent, r.querySelector('.set-row-ctl').textContent])), ROWS);
-    // Ctrl+Z (Undo a delete) and Ctrl+F (Find in the open chat) are two keys more before these.
-    assert.deepEqual(await page.$$eval('#setKeys .set-row-ctl kbd', ks => ks.map(k => k.textContent)).then(k => k.slice(13)), ['Ctrl+/', '?', 'Ctrl+,', 'Shift+F10', 'Menu', '↑', '↓', 'F2', 'Delete']);
+    // Ctrl+Z (Undo a delete), Ctrl+F (Find in the open chat) and Ctrl+Shift+Q (Quote, since IMPROVE2) are three keys more before these.
+    assert.deepEqual(await page.$$eval('#setKeys .set-row-ctl kbd', ks => ks.map(k => k.textContent)).then(k => k.slice(14)), ['Ctrl+/', '?', 'Ctrl+,', 'Shift+F10', 'Menu', '↑', '↓', 'F2', 'Delete']);
     assert.equal(await page.textContent('#setKeys .kbd-note'), NOTE);
     await closeSettings();
 
@@ -608,7 +610,8 @@ async function macPage(ctx) {
 // in the hint of the start screen. ⌘, opens Settings.
 test('on a Mac the shortcuts are written with ⇧ and ⌘, as ⇧⌘O and ⌘,', async () => {
   // ⌘Z: the row of Undo a delete, after Edit your last message. ⌘F: Find in the open chat, after the palette.
-  const MAC = ['⇧⌘O', '⌘K', '⌘F', '⌘B', '⌘U', '⇧⌘;', '⇧⌘E', '⌘Z', '⌘End', 'Esc', 'Enter', '⇧Enter', '/', '⌘/', '?', '⌘,', '⇧F10', 'Menu', '↑', '↓', 'F2', 'Delete'];
+  // ⌃⇧Q: Quote (IMPROVE2 note 19), with Control on a Mac too, as ⇧⌘Q signs out of the system there.
+  const MAC = ['⇧⌘O', '⌘K', '⌘F', '⌘B', '⌘U', '⇧⌘;', '⇧⌘E', '⌃⇧Q', '⌘Z', '⌘End', 'Esc', 'Enter', '⇧Enter', '/', '⌘/', '?', '⌘,', '⇧F10', 'Menu', '↑', '↓', 'F2', 'Delete'];
   const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 860 } });
   try {
     const mac = await macPage(ctx);
