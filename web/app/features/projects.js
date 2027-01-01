@@ -78,6 +78,7 @@ function moreRow(n) {
 // The arrow keys from that button to the name above or below it, as ui/sidebar.js steps from row to row.
 const plain = e => !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
 const shownLinks = () => [...$('chatList').querySelectorAll('.chat-link')].filter(l => l.getClientRects().length);
+const firstLink = () => [...$('chatList').querySelectorAll('.chat-link')].find(l => l.getClientRects().length) || null;
 function stepRow(e) {
   const links = shownLinks(), at = links.indexOf(e.target), to = links[at + (e.key === 'ArrowDown' ? 1 : -1)];
   e.preventDefault();
@@ -92,7 +93,7 @@ function wireUpToFold() {
   if (upWired) return;
   upWired = true;
   $('chatList').addEventListener('keydown', e => {
-    if (e.key !== 'ArrowUp' || !plain(e) || e.defaultPrevented || e.target !== shownLinks()[0]) return;
+    if (e.key !== 'ArrowUp' || !plain(e) || e.defaultPrevented || !e.target.matches('.chat-link') || e.target !== firstLink()) return;
     const fold = keyed('projects:fold');
     if (fold) { e.preventDefault(); fold.focus(); }
   }, true);
@@ -112,7 +113,7 @@ export function projectsPart() {
   fold.append(shut ? `Projects (${n})` : 'Projects'); fold.insertAdjacentHTML('beforeend', I.chev);
   fold.setAttribute('aria-expanded', String(!shut)); fold.setAttribute('aria-controls', 'projectRows');
   fold.addEventListener('click', () => { setFolded(!folded()); redrawAt('projects:fold'); });
-  fold.addEventListener('keydown', e => { if (e.key !== 'ArrowDown' || !plain(e)) return; const to = shownLinks()[0]; e.preventDefault(); if (to) to.focus(); });
+  fold.addEventListener('keydown', e => { if (e.key !== 'ArrowDown' || !plain(e)) return; const to = firstLink(); e.preventDefault(); if (to) to.focus(); });
   ph.appendChild(fold); wireUpToFold();
   const add = el('button', 'icon-btn', I.plus); add.title = 'New project'; add.setAttribute('aria-label', 'New project'); add.dataset.key = 'new-project';
   add.addEventListener('click', () => editProject(null));

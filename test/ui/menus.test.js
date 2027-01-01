@@ -1382,11 +1382,14 @@ test('the list with the keyboard: the arrow keys go from row to row, F2 renames 
   assert.equal(await listFocus(), 'chat:' + apples);
   await page.keyboard.press('ArrowUp');
   assert.equal(await listFocus(), 'chat:' + pears);
-  // From the ⋯ of a row as well; and the first row of the list stays where it is.
+  // From the ⋯ of a row as well. ArrowUp from the first row of the list goes to the Projects button above it, the fold of
+  // the projects, which the arrow keys reach as they reach the rows (changed on purpose, IMPROVE4 gui-7); there it stays.
   await page.focus(`#chatList [data-key="chat-more:${pears}"]`); await page.keyboard.press('ArrowDown');
   assert.equal(await listFocus(), 'chat:' + apples);
   await page.focus(`#chatList [data-key="${keys[0]}"]`); await page.keyboard.press('ArrowUp');
-  assert.equal(await listFocus(), keys[0]);
+  assert.equal(await listFocus(), 'projects:fold');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await listFocus(), 'projects:fold');
   // F2: the box for the name, with the name in it; Enter keeps the new name and gives the focus back to the chat.
   await page.focus(`#chatList [data-key="chat:${pears}"]`); await page.keyboard.press('F2');
   assert.deepEqual(await page.evaluate(() => [document.activeElement.getAttribute('aria-label'), document.activeElement.value]), ['Chat name', 'Pears']);
