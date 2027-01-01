@@ -881,6 +881,58 @@ test('the toast with Try again stands under the top bar, clear of the buttons un
   } finally { await phone.close(); }
 });
 
+// Up there stand other things as well: the voice bar while a reply is read aloud (its Stop), and the Find bar under the
+// title (Ctrl+F). The toast with Try again stands just under them, so that Stop and the field of Find can still be
+// reached, also when the voice bar comes while the toast shows. In a page of its own, with a speech synthesis that keeps
+// reading until it is stopped.
+test('the toast with Try again stands under the voice bar and the Find bar, so that their Stop and field can be reached', async () => {
+  const MSG = 'Your recording could not be turned into text. The OpenAI service did not answer in time. Choose Try again while this message shows: the recording is kept until then.';
+  const desk = await open(app, { viewport: { width: 1280, height: 800 } }), p = desk.page;
+  try {
+    await desk.ctx.addInitScript(() => {
+      const fake = { speaking: false, pending: false, paused: false, speak() { this.speaking = true; }, cancel() { this.speaking = false; }, pause() {}, resume() {},
+        getVoices() { return []; }, addEventListener() {}, removeEventListener() {} };
+      Object.defineProperty(window, 'speechSynthesis', { value: fake, configurable: true });
+    });
+    await desk.reload();
+    await desk.use('anthropic', 'claude-haiku-5-5');
+    await desk.say('say: A reply to read aloud. ' + 'word '.repeat(30)); await desk.reply();
+    const offer = () => p.evaluate(async m => (await import('/app/ui/toast.js')).toastAction(m, 'Try again', () => {}), MSG);
+    const still = () => p.waitForFunction(() => document.getElementById('toast').getAnimations().length === 0);
+    // Which of them a click on its middle reaches, and where the toast stands.
+    const reach = () => p.evaluate(() => {
+      const out = {};
+      for (const [name, sel] of [['Stop', '#voiceBar button'], ['Find', '.find-bar .find-field']]) {
+        const e = document.querySelector(sel); if (!e || !e.getClientRects().length) { out[name] = 'absent'; continue; }
+        const r = e.getBoundingClientRect(), at = document.elementFromPoint(r.left + Math.min(r.width / 2, 30), r.top + r.height / 2);
+        out[name] = at === e || e.contains(at) ? 'reached' : at && at.closest('#toast') ? 'under the toast' : String(at && (at.id || at.className));
+      }
+      const t = document.getElementById('toast').getBoundingClientRect(), v = document.getElementById('voiceBar'), f = document.querySelector('.find-bar:not([hidden])');
+      out.under = [v, f].filter(Boolean).every(e => t.top >= e.getBoundingClientRect().bottom);
+      return out;
+    });
+    const readAloud = async () => {
+      await p.locator('.msg-assistant').last().hover();
+      await p.locator('.msg-assistant').last().locator('button[aria-label="Read aloud"]').click();
+      await p.waitForSelector('#voiceBar button');
+    };
+    // The voice bar and the Find bar first, then the toast.
+    await readAloud();
+    await p.click('#input'); await p.keyboard.press('Control+f');
+    await p.waitForSelector('.find-bar:not([hidden]) .find-field');
+    await offer(); await still();
+    assert.deepEqual(await reach(), { Stop: 'reached', Find: 'reached', under: true });
+    // The toast first, then the voice bar: the toast steps down under it.
+    await p.click('#voiceBar button'); await p.waitForFunction(() => !document.getElementById('voiceBar'));
+    await p.keyboard.press('Escape'); await p.waitForFunction(() => !document.querySelector('.find-bar:not([hidden])'));
+    await offer(); await still();
+    await readAloud(); await sleep(300);
+    assert.deepEqual(await reach(), { Stop: 'reached', Find: 'absent', under: true });
+    await p.click('#voiceBar button');
+    assert.deepEqual(desk.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await desk.close(); }
+});
+
 /* ================= the lock (last: encryption stays on) ================= */
 
 test('Lock now while a delete can be undone makes the delete first: once unlocked the skill is gone, and so are the names found in it', async () => {
