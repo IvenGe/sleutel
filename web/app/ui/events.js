@@ -182,7 +182,8 @@ function wireComposer() {
 // lines: a log, a file's contents) becomes an attachment of its own, 'Pasted text.txt' (then 'Pasted text 2.txt' and on
 // among the files of this box), so that the box stays small enough to write in; its chip puts it back in the box (ui/
 // composer.js). It goes as any attached text goes: the privacy mask reads it, the draft keeps it, a private chat keeps
-// nothing of it. Ctrl+Shift+V pastes it into the box as before. The first time on this device a toast says so, once.
+// nothing of it. Ctrl+Shift+V pastes it into the box as before. The first time on this device a toast says so, once;
+// after that a screen reader is told each time, as the box stays empty (said, a line of its own that shows nothing).
 // Two texts stay in the box as any paste did before, however long:
 // - one that holds a saved password or a key Sleutel uses, while Sleutel warns before such a message goes (Settings ›
 //   Passwords & keys): Send asks about what is in the box (chat/send.js mayGoOut), not about what is attached;
@@ -197,6 +198,13 @@ function draftKeeps(list, name, text) {
   let room = DRAFT_FILES;
   for (const f of list) { const b = f && f.block; if (!b || b.fileRef) continue; const n = keptSize(String(f.name || ''), b); if (n <= room) room -= n; }
   return keptSize(name, { text: `<file name="${name}">\n${text}\n</file>` }) <= room;
+}
+let said = null;
+function sayPasted(name, text) {
+  if (!said) { said = el('div', 'sr'); said.setAttribute('role', 'status'); $('composer').appendChild(said); }
+  const n = linesOf(text), words = `${name.replace(/\.txt$/, '')} added as an attachment, ${n.toLocaleString('en-US')} ${n === 1 ? 'line' : 'lines'}.`;
+  said.textContent = '';
+  setTimeout(() => { said.textContent = words; }, 100);
 }
 function pasted(e) {
   const cd = e.clipboardData, files = [...(cd?.files || [])], plain = !!plainPaste && Date.now() - plainPaste < 2000;
@@ -213,6 +221,7 @@ function pasted(e) {
     let told = true;
     try { told = !!localStorage.getItem(PASTE_TOLD); if (!told) localStorage.setItem(PASTE_TOLD, '1'); } catch { /* storage refused: say nothing */ }
     if (!told) toast('Long text added as an attachment. Use Put it in the box on the chip to edit it there.');
+    else sayPasted(name, text);
     return;
   }
   const text = cd.getData('text/plain') || '';

@@ -285,4 +285,65 @@ test('a paste larger than a draft keeps of its files stays in the box, and comes
   await fresh();
 });
 
+// On a phone the chip of a pasted text shows its name and its lines whole, on two lines where one is too narrow, so that
+// two pasted texts can be told apart. Seen failing at f8beca7: at 320 px both read 'Pasted text…' (the check person of
+// step 7, p2-paste.test.js and p6-more.test.js).
+test('on a phone of 320 px the chips of two pasted texts show their names and lines whole', async () => {
+  const u = await open(app, { viewport: { width: 320, height: 640 }, context: { isMobile: true, hasTouch: true } });
+  try {
+    for (const n of [1234, 120]) {
+      await u.page.evaluate(n => {
+        const dt = new DataTransfer(); dt.setData('text/plain', Array.from({ length: n }, (_, i) => `row ${i}`).join('\n'));
+        const input = document.getElementById('input'); input.focus();
+        input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, n);
+    }
+    await u.page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 2);
+    const shown = await u.page.$$eval('#chips .chip > span:not(.chip-ico)', ss => ss.map(s => ({ text: s.textContent, cut: s.scrollWidth > s.clientWidth + 1 || s.scrollHeight > s.clientHeight + 1 })));
+    assert.deepEqual(shown, [{ text: 'Pasted text · 1,234 lines', cut: false }, { text: 'Pasted text 2 · 120 lines', cut: false }]);
+    for (const chip of await u.page.locator('#chips .chip').all()) {
+      const b = await chip.boundingBox();
+      assert.ok(b.x >= 0 && b.x + b.width <= 320, `the chip stays on the screen: ${JSON.stringify(b)}`);
+    }
+    for (const name of [PUT, 'Remove Pasted text.txt']) {
+      const b = await u.page.locator('#chips .chip').first().getByRole('button', { name }).boundingBox();
+      assert.ok(b.width >= 40 && b.height >= 40, `${name}: ${JSON.stringify(b)}`);
+    }
+  } finally { await u.close(); }
+});
+
+// With two pasted texts each Put it in the box says which text it puts back, as each Remove does. Seen failing at
+// f8beca7: both buttons had the same name and nothing more (the check person of step 7, p2-out.json).
+test('each Put it in the box is described by the name and lines of its chip', async () => {
+  await fresh();
+  await paste(LONG);
+  await until('the chip', async () => (await chips()).length === 1);
+  await paste(Array.from({ length: 120 }, (_, i) => `row ${i}`).join('\n'));
+  await until('the second chip', async () => (await chips()).length === 2);
+  const said = await page.$$eval('#chips .chip-put', bs => bs.map(b => [b.getAttribute('aria-label'), (b.getAttribute('aria-describedby') || '').split(' ').map(id => (document.getElementById(id) || {}).textContent).join(' ')]));
+  assert.deepEqual(said, [[PUT, 'Pasted text · 600 lines'], [PUT, 'Pasted text 2 · 120 lines']]);
+  await fresh();
+});
+
+// Once the device was told (the toast the first time), a long paste still tells a screen reader that it became an
+// attachment: the box stays empty, and nothing else says what happened. Seen failing at f8beca7: no live region said
+// anything (the check person of step 7, p2-out.json 'a second paste').
+test('a long paste after the first time is said to a screen reader without a toast', async () => {
+  await fresh();
+  await page.evaluate(() => {
+    window.__said = [];
+    new MutationObserver(rs => { for (const r of rs) { const n = r.target.nodeType === 1 ? r.target : r.target.parentElement; const live = n && n.closest('[role=status], [aria-live]'); if (live && live.id !== 'toast' && live.textContent) window.__said.push(live.textContent); } })
+      .observe(document.body, { childList: true, characterData: true, subtree: true });
+  });
+  const shown = (await toasts()).length;
+  await paste(LONG);
+  await until('the chip', async () => (await chips()).length === 1);
+  await until('the words', async () => (await page.evaluate(() => window.__said)).includes('Pasted text added as an attachment, 600 lines.'));
+  await paste(Array.from({ length: 81 }, (_, i) => `row ${i}`).join('\n'));
+  await until('the words of the second', async () => (await page.evaluate(() => window.__said)).includes('Pasted text 2 added as an attachment, 81 lines.'));
+  assert.equal((await toasts()).length, shown, 'no toast');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'input', 'the focus stays in the box');
+  await fresh();
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

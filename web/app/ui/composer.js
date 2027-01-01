@@ -52,7 +52,9 @@ export function renderChips() {
     if (f.preview) { const img = el('img'); img.src = f.preview; img.alt = ''; c.appendChild(img); } else c.insertAdjacentHTML('beforeend', `<span class="chip-ico">${I.doc}</span>`);
     const s = el('span'); s.textContent = p ? `${f.name.replace(/\.txt$/, '')} · ${p.lines.toLocaleString('en-US')} ${p.lines === 1 ? 'line' : 'lines'}` : f.name || 'Pasted image'; c.appendChild(s);
     if (p) {
+      // Its name says what it does; the words of its chip say which text, as each Remove names its file.
       const put = el('button', 'chip-put'); put.type = 'button'; put.textContent = 'Put it in the box';
+      s.id = 'chipName' + i; put.setAttribute('aria-describedby', s.id);
       put.setAttribute('aria-label', 'Put the pasted text back in the message box');
       put.addEventListener('click', () => putBack(f)); c.appendChild(put);
     }
