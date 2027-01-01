@@ -1,11 +1,12 @@
 // What a Wayland desktop types for a text (DESIGN device-control §6.2, step P9), decided from given values only. The
 // RemoteDesktop portal takes keysyms, and GNOME finds each one's key in the layout the person is in now: a keysym that
 // layout lacks it drops without a word to the client (mutter's notify_keyval logs a warning in its own log only), and
-// KDE drops it as well. So a text is typed only when every character of it is in that layout, as the client's XWayland
-// server shows it (XWayland mirrors the desktop's keymap); where the client cannot read the layout, only plain letters,
-// digits and signs are typed. With Caps Lock on, GNOME turns the case of every letter it types (it presses Shift for a
-// capital, and Shift with Caps Lock gives a small letter): Sleutel then sends the other case of such a letter, so that
-// it comes out as asked. Anything else is typed not at all, and the step says why, before the first key.
+// KDE looks the key up in its keymap too (the owner's checklist tries both). So a text is typed only when every
+// character of it is in that layout, as the client's XWayland server shows it (XWayland mirrors the desktop's keymap);
+// where the client cannot read the layout, only plain letters, digits and signs are typed. With Caps Lock on, GNOME
+// turns the case of every letter it types (it presses Shift for a capital, and Shift with Caps Lock gives a small
+// letter): Sleutel then sends the other case of such a letter, so that it comes out as asked. Anything else is typed
+// not at all, and the step says why, before the first key.
 package input
 
 import (
