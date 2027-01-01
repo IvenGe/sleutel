@@ -69,7 +69,8 @@ export const SIGNED_OUT_ELSEWHERE = 'You are signed out of this site. Open this 
 // as nginx's 502 or a 429 of its rate limit), which is no proper answer. A sentence needs no full stop: the runner's
 // 'Docker did not answer within 60 seconds' has none.
 const BARE = /^(?:Not found|Bad request|POST only|Missing X-Sleutel header|Server error|HTTP \d{3})$/;
-const sentenceOf = t => typeof t === 'string' && /^[A-Z]/.test(t) && t.includes(' ') && !BARE.test(t);
+// Exported for the words of paired/run.js, which are a part of a sentence of their own ('Sleutel could not send it: …').
+export const sentenceOf = t => typeof t === 'string' && /^[A-Z]/.test(t) && t.includes(' ') && !BARE.test(t);
 export const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
 export function serverWords(e, { gone, refused, elsewhere } = {}) {
   const status = e && Number.isInteger(e.status) ? e.status : 0;

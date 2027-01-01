@@ -859,14 +859,15 @@ test('a command whose act is answered by a page of nginx may have run: it is sto
   assert.equal(results()[0], 'Sleutel did not get the answer of the device “Desk” (the Sleutel server answered 502 while the command was being sent): the command may have run, in part or to its end, or not at all. Check what it did before you run it again.');
   await until(() => stops.length, 'the /stop by the reference of the act');
   assert.deepEqual(stops, [{ jobs: [], refs: [acts[from].ref] }], 'stopped by the reference the act carried');
-  // A page of Cloudflare that says it never reached the Sleutel server: nothing went.
+  // A page of Cloudflare that says it never reached the Sleutel server: nothing went. It says so in the words of the rest
+  // of the page (changed on purpose in the IMPROVE3 part 4 fix round: it said 'the Sleutel server answered 521').
   how = 'never';
   jobs = desk.jobs.length; from = acts.length;
   rounds([{ tools: [run('make seed')] }, { text: 'It could not be sent.' }]);
   await ask('seed the database');
   [s] = await steps();
-  assert.deepEqual([s.label, s.exit], ['Command failed on “Desk”', 'Sleutel could not send it: the Sleutel server answered 521']);
-  assert.match(results()[0], /^Not done: Sleutel could not send the command to the device “Desk”: the Sleutel server answered 521\./);
+  assert.deepEqual([s.label, s.exit], ['Command failed on “Desk”', 'Sleutel could not send it: the Sleutel server did not answer properly (error 521)']);
+  assert.match(results()[0], /^Not done: Sleutel could not send the command to the device “Desk”: the Sleutel server did not answer properly \(error 521\)\./);
   await sleep(500);
   assert.equal(desk.jobs.length, jobs, 'the device got nothing');
   assert.equal(stops.length, 1, 'nothing is stopped');

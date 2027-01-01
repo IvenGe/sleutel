@@ -141,7 +141,7 @@ const LOCKED = 'Scheduled tasks run on the server, where what they do is readabl
 const UNMASKED = 'The privacy mask does not cover scheduled tasks: the server does them without your local model, so the name of a task, what it should do, your own instructions and what Sleutel remembers about you go to its AI service as they are.';
 // After a change the list is drawn anew, and once more when an editor that was open closes, and the control that was
 // used goes with it. For a moment after the change, the control that takes its place gets the focus whenever the
-// focus is lost (one that shows: a search can hide rows).
+// focus is lost (one that shows: a search can hide rows); a list that could not be had gives it to its Try again.
 let want = null;
 const keepFocus = id => { want = { id, until: Date.now() + 3000 }; };
 const lost = () => !document.activeElement || document.activeElement === document.body;
@@ -149,7 +149,7 @@ const shows = n => !!n && n.getClientRects().length > 0;
 function placeFocus() {
   if (!want) return;
   if (Date.now() > want.until) { want = null; return; }
-  const n = lost() && [want.id, 'taskNew', 'taskSecurity'].map(id => $(id)).find(shows);
+  const n = lost() && [want.id, 'taskNew', 'taskAgain', 'taskSecurity'].map(id => $(id)).find(shows);
   if (n) n.focus();
 }
 // Where the focus goes once a task is gone: the Options of the task under it in the list as it shows, else of the one
@@ -181,14 +181,16 @@ async function tasksMark() {
 export const tasksSettings = { box: 'setTasks', fill: fillTasks, mark: tasksMark };
 
 // Fills the box with what the server has. The list that is there stays while the server is asked, so that the page
-// does not jump; of two fills at once (the settings of another device came in), the last one draws.
-let fills = 0;
+// does not jump; of two fills at once (the settings of another device came in), the last one draws. A list that could
+// not be had says why, in the words of the rest of the page (core/server.js serverWords; a sign-in that ran out is
+// renewed in another tab, as Settings can be open over a private chat).
+let fills = 0, failedWhy = null;
 export async function fillTasks(box) {
   const n = ++fills;
   if (!SYNC.on()) { draw(box, 'off'); return; }
   if (!box.querySelector('.set-list-wrap')) { box.textContent = ''; box.appendChild(setStatus(el('p'), 'busy', 'Loading')); }
   let list;
-  try { list = (await SYNC.api('GET', '/tasks')).tasks || []; } catch { if (n === fills) draw(box, 'failed'); return; }
+  try { list = (await SYNC.api('GET', '/tasks')).tasks || []; } catch (e) { if (n === fills) { failedWhy = e; draw(box, 'failed'); } return; }
   if (n !== fills) return;
   taskList = heard(list);
   draw(box, S.lock ? 'locked' : 'on');
@@ -208,7 +210,7 @@ function draw(box, state) {
   else if (!$('taskNew')) sectionHead(box, { action: { label: '+ New task', id: 'taskNew', run: () => editTask(null) } });
   const line = (kind, text, action) => box.appendChild(setStatus(el('p', 'task-note'), kind, text, action));
   if (state === 'off') line(null, 'Scheduled tasks run on your Sleutel server. Open Sleutel through its own web address and sign in to use them.');
-  if (state === 'failed') line('bad', 'The server could not be reached.', { label: 'Try again', id: 'taskAgain', run: () => again('taskAgain') });
+  if (state === 'failed') line('bad', 'The scheduled tasks could not be loaded. ' + serverWords(failedWhy, { elsewhere: true }), { label: 'Try again', id: 'taskAgain', run: () => again('taskAgain') });
   if (state === 'locked') line('warn', LOCKED, { label: 'Security', id: 'taskSecurity', run: () => openSettingsAt('lockRow') });
   if (state === 'on' && S.mask.on) line('warn', UNMASKED);
   if (listed) {
@@ -278,9 +280,14 @@ function lastRun(t) {
   return r ? `Last run${when}: ${r}` : '';
 }
 
+// Open chat: the chat of the task, once a run made it. A task that ran and whose chat is not here (deleted here or on
+// another device) says so, and where it can be had back; its next run starts it again (api/lib/tasks.js adds to the
+// chat of its id). A run shows in the task as its last result or its history; not as the id of its chat, which the
+// editor gives every task it saves, before any run (onSave).
+const hasRun = t => runsOf(t).length > 0 || /^(ok$|error: )/.test(String(t.lastResult || ''));
 const openTaskChat = t => {
   const c = app.chats.find(x => x.id === t.chatId);
-  if (!c) { toast('The chat appears after the first run.'); return; }
+  if (!c) { toast(hasRun(t) ? 'The chat of this task was deleted. Its next run starts it again; until then you can restore it from Settings › Data controls › Deleted chats.' : 'The chat appears after the first run.'); return; }
   openChat(c.id); closeTo($('settings'), $('input'));            // the focus goes to its message box
 };
 // Pause and Resume do what the row said, whatever another device did with the task since the row was drawn.
@@ -302,15 +309,37 @@ async function deleteTask(t) {
   toast('Task deleted'); again(next);
   return 'deleted';
 }
+// Why Run now did not start a run, when the server did not say it started: a task another device deleted (404), a
+// press the page cannot tell reached the server (no answer: the connection, or a page of nginx or Cloudflare of 500 or
+// more in the place of the server's, which may come after the server started it), a sign-in to this site that ran out
+// (renewed in another tab: Settings can be open over a private chat, which a reload ends), a server with no room left,
+// or the server's refusal. Offline, nothing left this device.
+const GONE_TASK = 'This task was deleted on another device.';
+function notStarted(e) {
+  const status = e && Number.isInteger(e.status) ? e.status : 0, offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (status === 404) return GONE_TASK;
+  if (e && e.auth) return serverWords(e, { elsewhere: true });
+  if (status === 507) return 'The task did not start: the Sleutel server has no room left. Whoever runs the server can free some space on its disk.';
+  if ((!status && !(e && e.noApi)) || (e && e.page && status >= 500)) {
+    if (!status && offline) return serverWords(e);
+    return `${!status ? 'The Sleutel server could not be reached' : `The Sleutel server did not answer properly (error ${status})`}, so it is not known whether the task started. Its row shows the last run once the server answers.`;
+  }
+  return 'The task did not start. ' + serverWords(e);
+}
 // The server runs it in the background; its row says Running… until the run has ended, and a toast says how it went.
+// Once the server said it started, a poll of the list that fails leaves it running there: the toast says so.
 async function runNow(t, b) {
   if (isRunning(t)) return;
   running.add(t.id);
   if (b) markRunning(b, t);
+  let started = false, told = false, next = runId(t.id);
   try {
-    const r = await SYNC.api('POST', `/tasks/${t.id}/run`, {});
+    let r;
+    try { r = await SYNC.api('POST', `/tasks/${t.id}/run`, {}); }
+    catch (e) { if (e && e.status === 404) next = nextTo(t.id); throw e; }
     if (r && r.started === false) toast('The task did not run: encryption is on.');
     else {
+      started = true;
       let x = null;
       for (let k = 0; k < 60; k++) {
         await new Promise(ok => setTimeout(ok, k < 5 ? 1000 : 4000));
@@ -321,11 +350,12 @@ async function runNow(t, b) {
       toast(!x || goingOn(x) ? 'Still running. The result will appear in the chat of the task.'
         : x.lastResult === 'ok' ? 'Done. The result is in the chat of the task.'
         : Number.isFinite(x.retryAt) ? `The task failed: ${ended(why)} It tries again ${atText(x.retryAt)}.` : `The task failed: ${why}`);
+      told = true;
       await SYNC.pull();
     }
-  } catch { toast('The server could not be reached.'); }
+  } catch (e) { if (!told) toast(started ? 'Still running. The result will appear in the chat of the task.' : notStarted(e)); }
   running.delete(t.id);
-  again(runId(t.id));
+  again(next);
 }
 
 /* ---- the editor ---- */

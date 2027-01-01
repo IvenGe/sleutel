@@ -125,12 +125,15 @@ listen('local-store', (part, kept, what, ids) => {
 const quotaNow = () => !behind.size ? false : [...behind].some(p => p !== 'vault' || !vaultWhy) ? true : 'not-saved';
 // The tab warns before it is closed while closing it would lose something (5.12, p1WriteLocal): what this browser keeps
 // is behind and something of what the tab holds is not on the server yet, or a chat that is shortened here is not on the
-// server yet. Without sync nothing of it is anywhere else.
+// server yet. Without sync nothing of it is anywhere else. A write of the vault that waits or is under way (vaultPending,
+// with the key in hand: core/vault.js writes it a moment after a change) counts as behind: closed meanwhile, this browser
+// keeps the vault of before.
 function warnBeforeClose(e) {
-  if (!behind.size && !shortened.size) return;
+  const sealing = vaultPending && !!app.vaultKey;
+  if (!behind.size && !shortened.size && !sealing) return;
   if (on) {
     const u = unsentNow();
-    if (behind.size ? !(u.chats.size + u.deletes + u.docs) : ![...shortened].some(id => u.chats.has(id))) return;
+    if (behind.size || sealing ? !(u.chats.size + u.deletes + u.docs) : ![...shortened].some(id => u.chats.has(id))) return;
   }
   e.preventDefault(); e.returnValue = '';
 }

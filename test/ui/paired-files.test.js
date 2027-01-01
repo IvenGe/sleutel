@@ -406,3 +406,23 @@ test('a file read on one device in an earlier reply makes a command on another d
   await ended();
   assert.deepEqual(desk.jobs.slice(deskJobs).map(j => [j.act.command, j.tainted]), [['ls', ['files']]], 'the job says files, not device: the chat read a file there, not an output');
 });
+
+// IMPROVE3 part 4 fix round (recent-1): the sign-in to this site ran out when a file of Sleutel out is pressed. The ask
+// of the device (/api/paired/download) or the fetch of its bytes (/api/paired/fetch) answered by the sign-in page says
+// to sign in again in another tab, in one sentence with one full stop, never 'the Sleutel server answered 0'.
+test('a download while signed out of this site says to sign in again in another tab, with one full stop', async () => {
+  await newChat([laptop.id]);
+  laptop.answer = ANSWER;
+  rounds([{ tools: [files({ action: 'write', folder: 'Documents', path: 'Sleutel out/late.txt', text: 'late\n' })] }]);
+  await ask('write the late note');
+  const line = reply().locator('.sbx-files', { hasText: 'From “Laptop”:' });
+  const signIn = r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' });
+  for (const route of ['**/api/paired/download', '**/api/paired/fetch']) {
+    await page.route(route, signIn);
+    try {
+      await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+      await line.locator('button', { hasText: 'late.txt' }).click();
+      await toast(/^“late\.txt” did not come from “Laptop”: You are signed out of this site\. Open this site in another tab to sign in again\.$/);
+    } finally { await page.unroute(route, signIn); }
+  }
+});

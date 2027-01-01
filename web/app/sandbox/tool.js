@@ -628,6 +628,9 @@ export const LIMIT_TEXT = `Not run: the limit of ${SANDBOX_MAX_ROUNDS} command r
 // What the model is told of a command the page could not send as the sign-in to this site ran out (runOn).
 const SIGNED_OUT_TEXT = 'Not run: the user is signed out of this site and has to sign in again in another tab. Nothing reached the sandbox. '
   + 'Do not run this or other commands until the user says they signed in.';
+// The same for a job of a paired device the page could not send (paired/run.js post: auth), named as the model knows it.
+const SIGNED_OUT_DEVICE = name => `Not run: the user is signed out of this site and has to sign in again in another tab. Nothing reached the device “${name}”. `
+  + 'Do not run this or other commands until the user says they signed in.';
 const SCREEN_LIMIT_TEXT = `Not run: the limit of ${SCREEN_MAX_ROUNDS} rounds of commands and screen actions for one reply was reached. Give your answer now with what you have.`;
 // The rounds a reply may take: more when it offers a screen (chat/send.js).
 export const roundsFor = offer => offer && offer.screen ? SCREEN_MAX_ROUNDS : SANDBOX_MAX_ROUNDS;
@@ -1210,6 +1213,8 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
       Object.assign(st, { error: `Sleutel lost the answer of “${named}”, so this command may have run`, stopped: true, lost: true, done: true }); queue();
       return `Sleutel did not get the answer of the device “${called}” (${e.message}): the command may have run, in part or to its end, or not at all. Check what it did before you run it again.`;
     }
+    // A sign-in to this site that ran out: nothing reached the server, and every command would be refused the same way.
+    if (e.auth) return said({ label: `Not sent to “${named}”`, error: SIGNED_OUT_ELSEWHERE, text: SIGNED_OUT_DEVICE(called) });
     return said({ label: `Command failed on “${named}”`, error: `Sleutel could not send it: ${e.message}`, text: `Not done: Sleutel could not send the command to the device “${called}”: ${e.message}. Try again in a moment.` });
   } finally { if (waiting) { waitOff(chat.id); renderList(); } }
   delete st.label; delete st.deviceAsks;
@@ -1393,6 +1398,7 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
       at.round.screenBroke = true; later(0);
       return finish();
     }
+    if (e.auth) return all({ label: `Not sent to “${named}”`, line: SIGNED_OUT_ELSEWHERE, error: true, text: SIGNED_OUT_DEVICE(called) });
     return all({ label: `Not done on “${named}”`, line: `Sleutel could not send it: ${e.message}`, error: true, text: `Not done: Sleutel could not send this to the device “${called}”: ${e.message}. Try again in a moment.` });
   } finally { if (waiting) { waitOff(chat.id); renderList(); } }
   if (r && r.status === 'stopped' && signal.aborted) { send.forEach(k => { sts[k].stopped = true; }); throw aborted(); }
@@ -1584,6 +1590,7 @@ async function onFiles(chat, prov, cs, signal, queue, msg, at) {
           text: `Sleutel did not get the answer of the device “${called}” (${e.message}): this may have been done, or not at all. List the folder to see before you write again.` });
         continue;
       }
+      if (e.auth) { for (const k of ks) end(k, { label: `Not sent to “${named}”`, line: SIGNED_OUT_ELSEWHERE, error: true, text: SIGNED_OUT_DEVICE(called) }); continue; }
       for (const k of ks) end(k, { label: `Not done on “${named}”`, line: `Sleutel could not send it: ${e.message}`, error: true, text: `Not done: Sleutel could not send this to the device “${called}”: ${e.message}. Try again in a moment.` });
       continue;
     } finally { if (waiting) { waitOff(chat.id); renderList(); } }
@@ -1966,7 +1973,7 @@ async function deviceDownload(chat, key, shown, f, b) {
     if (got.no) { toast(notDownloaded(got.no, { shown, file })); return; }
     const url = URL.createObjectURL(got.blob), a = el('a'); a.href = url; a.download = got.name || file; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
     toast(`“${file}” came from “${shown}”.`);
-  } catch (e) { toast(`“${file}” did not come from “${shown}”: ${e.message}.`); } finally { b.removeAttribute('aria-busy'); }
+  } catch (e) { toast(`“${file}” did not come from “${shown}”: ${String(e.message).replace(/\.$/, '')}.`); } finally { b.removeAttribute('aria-busy'); }   // one full stop, also after a sentence (signed out)
 }
 // The computers of a reply that left files, as [name, { box, files }], in the order of its steps.
 function filesPerComputer(m) {

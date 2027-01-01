@@ -63,8 +63,20 @@ export function saveVault() {
   asked++; told('pending');
   clearTimeout(vaultTimer);
   const addresses = JSON.stringify(addressesIn(S));
-  if (addresses === sealedWith) { vaultTimer = setTimeout(writeVault, 150); return; }
-  sealedWith = addresses; writeVault();
+  if (addresses === sealedWith) { vaultTimer = setTimeout(() => { vaultTimer = 0; writeVault(); }, 150); return; }
+  vaultTimer = 0; sealedWith = addresses; writeVault();
+}
+// A write that waits for its moment (the 150 ms of saveVault) starts at once: the tab is going away, or to the
+// background, where a phone may close it without a word and a browser runs its timers late, if at all. core/sync.js
+// asks before the tab closes while a write waits or is under way and the change is nowhere else.
+export function flushVault() {
+  if (!vaultTimer) return;
+  clearTimeout(vaultTimer); vaultTimer = 0;
+  writeVault();
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && typeof document !== 'undefined') {
+  window.addEventListener('pagehide', flushVault);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushVault(); });
 }
 // The copy in the browser is this tab's own: written here as encryption was turned on, or opened to unlock (ui/lock.js).
 export function vaultOpened(raw) { mine = ivIn(raw); }
@@ -89,6 +101,6 @@ export async function lockVault() {
   }
 }
 // The key is forgotten: nothing more is sealed or opened with it, and a write of the vault that was waiting is not done.
-export function forgetKey() { app.vaultKey = null; clearTimeout(vaultTimer); sealedWith = null; written = asked; }
+export function forgetKey() { app.vaultKey = null; clearTimeout(vaultTimer); vaultTimer = 0; sealedWith = null; written = asked; }
 // The vault this browser keeps is gone: nothing of it is older than the tab's any more.
 export function removeVault() { try { localStorage.removeItem(LS_VAULT); } catch {} mine = ''; emit('local-store', 'vault', 'gone'); }

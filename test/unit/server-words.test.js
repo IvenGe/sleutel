@@ -217,3 +217,52 @@ test('api() waits a few seconds at most for the JSON of a failed answer, and the
     assert.ok(Date.now() - at >= 3000, 'it waited for the body a moment first');
   } finally { globalThis.fetch = had; }
 });
+
+/* ================= IMPROVE3 part 4 (devices and tasks) ================= */
+
+// Settings › Paired devices (paired/api.js pairedCall; pairedList the same, test/ui/paired.test.js) say what went wrong in the words of the table: the
+// message of every failure is serverWords of it, a refusal keeps the server's own sentence, and the sign-in page in the
+// place of the answer (a redirect the browser gives unfollowed, or the API's 401 with no type of error) is a sign-in
+// that ran out, never 'The server could not be reached.', in the words for a place a reload would not keep: Settings can
+// be open over a private chat, which a reload ends, so it says to sign in again in another tab, as Settings › Computer
+// and Shared links do (changed on purpose in the IMPROVE3 part 4 fix round: it said to reload the page). A request the
+// server takes and never answers ends after the time limit (20 seconds, ms for a test) with the words of a server that
+// did not answer in time.
+test('pairedCall: the words of the table, signed out, and an end for a request that is never answered', async () => {
+  const { pairedCall } = await import(pathToFileURL(PAIRED_API).href);
+  const { SIGNED_OUT_ELSEWHERE } = await load();
+  const had = globalThis.fetch, json = (status, o) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
+  // The browser's own answer to a redirect it did not follow: no status, no body.
+  const redirect = () => ({ type: 'opaqueredirect', status: 0, ok: false, headers: new Headers(), json: async () => { throw new SyntaxError('Unexpected end of JSON input'); } });
+  const page = status => new Response('<html><body><h1>502 Bad Gateway</h1>nginx</body></html>', { status, headers: { 'content-type': 'text/html' } });
+  const never = (u, o) => new Promise((_, no) => { o.signal.addEventListener('abort', () => no(o.signal.reason)); });
+  const answers = [];
+  globalThis.fetch = (u, o) => { const a = answers.shift(); return typeof a === 'function' ? a(u, o) : a instanceof Error ? Promise.reject(a) : Promise.resolve(a); };
+  const call = (answer, ms) => { answers.push(answer); return pairedCall('pause', { on: true }, ms).then(() => null, e => e); };
+  try {
+    let e = await call(json(500, { error: 'Server error' }));
+    assert.deepEqual([e.message, e.status], ['The Sleutel server did not answer properly (error 500). Try again in a moment.', 500]);
+    e = await call(page(502));
+    assert.deepEqual([e.message, e.status, e.page], ['The Sleutel server did not answer properly (error 502). Try again in a moment.', 502, true]);
+    e = await call(json(429, { error: 'You made 10 pairing codes in the last hour. Use one of those, or wait a while.' }));
+    assert.equal(e.message, 'You made 10 pairing codes in the last hour. Use one of those, or wait a while.', 'the server\'s own sentence');
+    e = await call(json(507, { error: 'disk' }));
+    assert.equal(e.message, NO_ROOM);
+    e = await call(redirect());
+    assert.deepEqual([e.message, e.auth, e.status], [SIGNED_OUT_ELSEWHERE, true, undefined], 'the sign-in page in its place');
+    e = await call(json(401, { error: 'Not signed in through Cloudflare Access', detail: 'no token' }));
+    assert.deepEqual([e.message, e.auth], [SIGNED_OUT_ELSEWHERE, true], 'the API\'s own 401');
+    e = await withOnline(true, () => call(new TypeError('Failed to fetch')));
+    assert.equal(e.message, UNREACHED);
+    e = await withOnline(false, () => call(new TypeError('Failed to fetch')));
+    assert.equal(e.message, OFFLINE);
+    // (Node does not wait for the timer of AbortSignal.timeout, as a page does: this one keeps the test going meanwhile.)
+    const at = Date.now(), alive = setInterval(() => {}, 100);
+    try { e = await call(never, 300); } finally { clearInterval(alive); }
+    assert.deepEqual([e.message, e.timedOut], ['The Sleutel server did not answer in time. Try again in a moment.', true], 'a request that is never answered ends');
+    assert.ok(Date.now() - at < 5000, 'at its time limit');
+    e = await call(new Response('<!doctype html><title>Sleutel</title>', { status: 200, headers: { 'content-type': 'text/html' } }));
+    assert.equal(e.message, 'The Sleutel server did not answer properly. Try again in a moment.', 'a page in the place of the API');
+    assert.deepEqual(await call(json(200, { ok: true })), null, 'an answer goes through');
+  } finally { globalThis.fetch = had; }
+});
