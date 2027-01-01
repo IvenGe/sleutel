@@ -103,7 +103,15 @@ func waylandCore(t *testing.T, desktop string) (*core, *testbus.Portal, *results
 	if err := c.a.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cancel(); c.a.Quit(); d.close() })
+	// The client ends once the job at work has ended too: it writes the log after its result, and a write after the
+	// test's folder is removed leaves the folder behind (RemoveAll: directory not empty), as the agent's own tests wait.
+	t.Cleanup(func() {
+		cancel()
+		c.a.Quit()
+		d.close()
+		for end := time.Now().Add(5 * time.Second); !c.a.Idle() && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		}
+	})
 	return c, fake, srv
 }
 

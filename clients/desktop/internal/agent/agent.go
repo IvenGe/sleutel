@@ -473,6 +473,14 @@ func (a *Agent) Quit() {
 	a.stopEverything()
 }
 
+// Idle says whether no job is at work now: a job that was stopped still writes its result and the log once it ends, so
+// whoever removes the client's folders after a quit (the tests) waits for this first.
+func (a *Agent) Idle() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.current == nil
+}
+
 // SetPairing keeps a new pairing; its terms start with everything off (§1.3).
 func (a *Agent) SetPairing(p store.Pairing) {
 	a.mu.Lock()

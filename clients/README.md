@@ -310,8 +310,9 @@ compositor, and never answers or hides the desktop's dialogs: they are your answ
     layout has, so Sleutel typed nothing.` Where it cannot read the layout (no XWayland), it types only plain letters,
     digits and signs (ASCII) and says so for anything else; on a layout without Latin letters (Russian, Greek) the
     desktop may still drop those letters without a word there, so switch to a Latin layout before Sleutel types. In a
-    third or fourth layout (us,de,ru with ru on), which XWayland's keyboard map does not hold, the client cannot tell
-    which keys the layout has, not even for plain letters, so it types nothing and presses no key, and the step says
+    third or fourth layout (us,de,ru with ru on), which the X core keyboard map that the client reads through XWayland
+    does not hold, the client cannot tell which keys the layout has, not even for plain letters, so it types nothing
+    and presses no key, and the step says
     `Sleutel cannot read the third or fourth keyboard layout you are in, and your desktop types only what that layout
     has, so Sleutel typed nothing. Switch to your first or second layout and ask again.` (for a key step: `... presses
     only keys that layout has, so Sleutel pressed nothing of this step. ...`). With Caps Lock on, the desktop would
