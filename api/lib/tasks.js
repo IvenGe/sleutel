@@ -33,6 +33,27 @@ const historyOf = runs => (Array.isArray(runs) ? runs : []).filter(isRun).slice(
 // properties count, and they are made as own properties.
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+// The chat of a task keeps at most KEEP_MESSAGES messages, by taking out the oldest runs of this task: while it holds
+// more, the oldest message of the task (task id), other than the question and answer the run just added (the last two),
+// goes, together with the message after it when that is the answer of the same run (assistant, same task). What the
+// person wrote in that chat (no task), the model's replies to it and the messages of another task are never taken
+// out, so a chat the person filled past the limit keeps all of theirs and only the newest run of the task.
+const KEEP_MESSAGES = 400;
+function withoutOldRuns(messages, id) {
+  let over = messages.length - KEEP_MESSAGES;
+  if (over <= 0) return messages;
+  const fresh = messages.length - 2, ofTask = m => !!m && typeof m === 'object' && m.task === id, kept = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (over > 0 && i < fresh && ofTask(messages[i])) {
+      over--;
+      const next = messages[i + 1];
+      if (i + 1 < fresh && ofTask(next) && next.role === 'assistant') { over--; i++; }
+      continue;
+    }
+    kept.push(messages[i]);
+  }
+  return kept;
+}
 
 // userDirs(): the folders of the users the scheduler works for. accountAt(dir): the account in a folder (accounts.at):
 // where its chats are, and its change (accounts.change), through which a run writes its answer (SYNC-DESIGN 3.6).
@@ -141,7 +162,7 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
         // gets itself (features/memory.js), so in a task's reply they would stand as text, and a line that a page the task
         // searched planted there would read as something to remember.
         chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: endBlocks(result.text || '', ['memory', 'forget']).text }], provider: task.provider, model: task.model, task: task.id, at, web: task.web !== false, ...(result.usage ? { usage: result.usage } : {}), ...(result.sources && result.sources.length ? { sources: result.sources } : {}), ...(result.error ? { error: `The scheduled task could not run: ${result.error}` } : {}) });
-        if (chat.messages.length > 400) chat.messages.splice(0, chat.messages.length - 400);
+        chat.messages = withoutOldRuns(chat.messages, task.id);
         chat.updatedAt = at; chat.unread = true;
         const old = own(idx.chats, chatId) ? idx.chats[chatId] : rec && Number.isFinite(rec.rev) ? rec.rev : own(idx.deleted, chatId) ? idx.deleted[chatId] : 0;
         const rev = nextRev(idx, at), prev = rec || {};

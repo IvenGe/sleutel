@@ -1446,13 +1446,20 @@ test('every run adds to the same chat, and brings that chat back when it was del
   assert.equal((await taskOf(p, 'task-again')).chatId, 'chat-of-mine');
 });
 
-test('the chat of a task keeps its last 400 messages', async () => {
+// Changed on purpose (IMPROVE4 note 1): these 400 messages are the person's own (no task), so the run no longer cuts them;
+// it takes out the oldest runs of the task only, and what the person wrote in the chat of a task stays.
+test('the chat of a task keeps what the person wrote in it, and only the newest run of the task past 400 messages', async () => {
   const p = who(), messages = Array.from({ length: 400 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: [{ type: 'text', text: 'message ' + i }] }));
   await ok(p.post('/batch', { put: [chat('chat-long', { messages })] }));
   await save(p, [task('task-long', { prompt: 'say: The newest. ' + p.email, chatId: 'chat-long' })]);
   await runNow(p, 'task-long');
-  const c = await chatOf(p, 'chat-long');
-  assert.deepEqual([c.messages.length, c.messages[0].content[0].text, c.messages[399].content[0].text], [400, 'message 2', 'The newest. ' + p.email]);
+  let c = await chatOf(p, 'chat-long');
+  assert.deepEqual([c.messages.length, c.messages[0].content[0].text, c.messages[401].content[0].text], [402, 'message 0', 'The newest. ' + p.email]);
+  await runNow(p, 'task-long');
+  c = await chatOf(p, 'chat-long');
+  assert.equal(c.messages.length, 402, 'the first run went, the person\'s 400 messages stay');
+  assert.deepEqual(c.messages.slice(0, 400).map(m => m.content[0].text), messages.map(m => m.content[0].text));
+  assert.deepEqual(c.messages.slice(400).map(m => [m.role, m.task]), [['user', 'task-long'], ['assistant', 'task-long']]);
 });
 
 test('while a task runs it says so, and starting it again does not run it twice', async () => {
