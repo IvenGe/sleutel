@@ -217,12 +217,22 @@ test('a work plan that waits to be checked says so', { todo: 'needs the features
 test('an answer of another model to the same question (Compare) is said once it is in', { todo: 'needs the features/compare.js line of the merge (IMPROVE4 step 4)' }, async () => {
   app.model.script(r => /A or B/.test(r.said) ? (!r.stream ? { text: 'Sonnet says B.' } : { text: 'Haiku says A.' }) : null);
   await ui.sl(() => { const sl = window.__sl; Object.assign(sl.S.compare, { on: true, models: ['anthropic::claude-sonnet-5'] }); sl.saveSettings(); sl.renderModes(); });
+  // The other model's answer is held until the reply has ended: it is said once it comes after the reply.
+  const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname), held = [];
+  let open = false;
+  const hold = r => { let b = null; try { b = r.request().postDataJSON(); } catch {} if (open || !b || b.stream || !/A or B/.test(JSON.stringify(b.messages || b.input || ''))) return r.fallback(); held.push(r); };
+  await page.route(MODEL, hold);
   try {
     await page.click('#newChat');
     await quiet();
     await ui.say('Which is better, A or B?');
+    await until('the news of the reply', async () => (await news()) === 'Reply finished: Haiku says A.', 30000);
+    await until('the question to the other model', async () => held.length === 1);
+    open = true; for (const r of held.splice(0)) await r.fallback();
     await until('the news of the other answer', async () => (await news()) === 'Claude Sonnet 5 answered too: Sonnet says B.', 30000);
   } finally {
+    open = true; for (const r of held.splice(0)) await r.fallback().catch(() => {});
+    await page.unroute(MODEL, hold);
     await ui.sl(() => { const sl = window.__sl; Object.assign(sl.S.compare, { on: false, models: [] }); sl.saveSettings(); sl.renderModes(); });
     app.model.script(null);
   }
