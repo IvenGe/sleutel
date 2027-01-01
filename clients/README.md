@@ -308,14 +308,20 @@ compositor, and never answers or hides the desktop's dialogs: they are your answ
     XWayland (the keyboard map and its active group) and types the text only if every character is on it; otherwise
     it types nothing of it and says `Your keyboard layout has no key for ü, €, and your desktop types only what the
     layout has, so Sleutel typed nothing.` Where it cannot read the layout (no XWayland), it types only plain letters,
-    digits and signs (ASCII) and says so for anything else. With Caps Lock on, the desktop would turn the case of each
-    letter, so the client sends the other case of such a letter and it comes out as asked; a letter whose case Caps
-    Lock would turn in a way the client cannot tell (one on the third level, AltGr) is not typed, and the step says
-    `Caps Lock is on, ...`. Keys and chords (Ctrl+A) go as their keysyms, modifiers let go at the end, also when a
-    batch stops half way; a key step the layout has no key for (Ctrl+A while a Russian layout is on) is pressed not at
-    all and names the key. XWayland hears which layout is on and whether Caps Lock is on from the desktop while one of
-    its windows has the keyboard, so after you switch the layout in another app it may still say the one before; the
-    owner's checklist covers that.
+    digits and signs (ASCII) and says so for anything else; on a layout without Latin letters (Russian, Greek) the
+    desktop may still drop those letters without a word there, so switch to a Latin layout before Sleutel types. In a
+    third or fourth layout (us,de,ru with ru on), which XWayland's keyboard map does not hold, the client cannot tell
+    which keys the layout has, not even for plain letters, so it types nothing and presses no key, and the step says
+    `Sleutel cannot read the third or fourth keyboard layout you are in, and your desktop types only what that layout
+    has, so Sleutel typed nothing. Switch to your first or second layout and ask again.` (for a key step: `... presses
+    only keys that layout has, so Sleutel pressed nothing of this step. ...`). With Caps Lock on, the desktop would
+    turn the case of each letter, so the client sends the other case of such a letter and it comes out as asked; a
+    letter whose case Caps Lock would turn in a way the client cannot tell (one on the third level, AltGr) is not
+    typed, and the step says `Caps Lock is on, ...`. Keys and chords (Ctrl+A) go as their keysyms, modifiers let go
+    at the end, also when a batch stops half way; a key step the layout has no key for (Ctrl+A while a Russian layout
+    is on) is pressed not at all and names the key. XWayland hears which layout is on and whether Caps Lock is on from
+    the desktop while one of its windows has the keyboard, so after you switch the layout in another app it may still
+    say the one before; the owner's checklist covers that.
   - **Taking the choice back.** Turn the mouse and keyboard Off in the Terms page: the client forgets the restore
     token, so the desktop asks again the next time. Or take it back in your desktop's privacy settings where it lists
     remote interaction, or end the sharing in GNOME's top-bar mark while Sleutel acts. The desktop keeps a remembered
@@ -382,7 +388,9 @@ For this version of that list, on GNOME 50 and on KDE Plasma 6.x, each signed in
     second while a Wayland app (GNOME Text Editor, Kate) has the keyboard, typing `ф` should type it (nothing at all,
     or `a`, means XWayland still said the first layout: write down which); with Caps Lock turned on while such an app
     has the keyboard, typing `Ab` should type `Ab` (`aB` means XWayland did not hear Caps Lock: write it down);
-    pressing Ctrl+A does what it says, and with the Russian layout on is refused and names `a`.
+    pressing Ctrl+A does what it says, and with the Russian layout on is refused and names `a`; with three layouts
+    (us,de,ru) and ru on, typing `ls -la` and pressing Ctrl+A are both refused with `Sleutel cannot read the third or
+    fourth keyboard layout you are in, ...` and nothing comes out.
 11. The stop key: the desktop's dialog for the shortcut shows at the client's start; once bound, the key stops and
     pauses Sleutel while another app has the keyboard, and the Terms page and the tray line name the key the desktop
     shows (also after you change it in the desktop's settings) and no longer say to use the tray.

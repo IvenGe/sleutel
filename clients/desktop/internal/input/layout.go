@@ -3,7 +3,9 @@
 // layout lacks it drops without a word to the client (mutter's notify_keyval logs a warning in its own log only), and
 // KDE looks the key up in its keymap too (the owner's checklist tries both). So a text is typed only when every
 // character of it is in that layout, as the client's XWayland server shows it (XWayland mirrors the desktop's keymap);
-// where the client cannot read the layout, only plain letters, digits and signs are typed. With Caps Lock on, GNOME
+// where the client cannot read the layout, only plain letters, digits and signs are typed. In a third or fourth layout,
+// which the X core map does not hold, the client cannot tell which keys it has, not even for plain letters: there it
+// types nothing and presses nothing, and the step says to switch to the first or second layout. With Caps Lock on, GNOME
 // turns the case of every letter it types (it presses Shift for a capital, and Shift with Caps Lock gives a small
 // letter): Sleutel then sends the other case of such a letter, so that it comes out as asked. Anything else is typed
 // not at all, and the step says why, before the first key.
@@ -132,10 +134,15 @@ func listOf(rs []rune) string {
 
 // KeysOn says whether the desktop presses every key of a key step (groups of X keysyms, as Keys takes them) with the
 // keyboard desk says: each at one of the three levels it reaches, in the layout the person is in now. A NoKeys names
-// the ones it would drop; nil where the layout cannot be read (desk nil), as the keys of a chord are named keys.
+// the ones it would drop; nil where the layout cannot be read (desk nil), as the keys of a chord are named keys. In a
+// third or fourth layout a NoKeys says so for every step: the core map does not hold that layout, and a key whose first
+// two layouts agree (Return, or a letter of us,de) may make another keysym there or none.
 func KeysOn(groups [][]uint32, desk *XDesk) error {
-	if desk == nil || desk.Map.Group > 1 {
+	if desk == nil {
 		return nil
+	}
+	if desk.Map.Group > 1 {
+		return &NoKeys{Words: "Sleutel cannot read the third or fourth keyboard layout you are in, and your desktop presses only keys that layout has, so Sleutel pressed nothing of this step. Switch to your first or second layout and ask again."}
 	}
 	var missing []string
 	seen := map[int32]bool{}
@@ -177,13 +184,15 @@ func symName(sym int32) string {
 }
 
 // TypeSyms are the keysyms that type a text on a Wayland desktop whose keyboard desk says (nil where the client cannot
-// read it), one a character; a NoKeys where the desktop would not type the text as asked.
+// read it), one a character; a NoKeys where the desktop would not type the text as asked. In a third or fourth layout,
+// which the core map does not hold, that is every text: the desktop types only what the layout that is on has, and a
+// layout such as Russian has no Latin letters, so even plain ASCII would come out with letters left out.
 func TypeSyms(text string, desk *XDesk) ([]int32, error) {
 	if _, err := Syms(text); err != nil {
 		return nil, err // a control character
 	}
 	if desk != nil && desk.Map.Group > 1 {
-		desk = nil // a third or fourth layout, which the core map does not hold: as one that cannot be read
+		return nil, &NoKeys{Words: "Sleutel cannot read the third or fourth keyboard layout you are in, and your desktop types only what that layout has, so Sleutel typed nothing. Switch to your first or second layout and ask again."}
 	}
 	rs := []rune(text)
 	var out []int32

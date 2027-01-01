@@ -2,7 +2,8 @@
 // finds the key of each keysym in the layout the person is in now and drops, with only a line in its own log, a keysym
 // that layout lacks; KDE drops it as well. So Sleutel types a text only where every character is in that layout (read
 // from the client's XWayland server, which mirrors the desktop's keymap), and only plain letters, digits and signs
-// where it cannot read it; else it types nothing and says which characters. With Caps Lock on, GNOME turns the case of
+// where it cannot read it; else it types nothing and says which characters. In a third or fourth layout, which the X
+// core map does not hold, it types and presses nothing and says so. With Caps Lock on, GNOME turns the case of
 // every letter it types; Sleutel sends the other case of such a letter, so that it comes out as asked, and types
 // nothing where it cannot tell what would come out.
 package input
@@ -125,5 +126,52 @@ func TestTheDevicePressesNoKeyOfAStepTheLayoutLacks(t *testing.T) {
 	}
 	if err := d.Keys(context.Background(), [][]uint32{{0xffe3, 0x6c6}}, 1, 0); err != nil {
 		t.Errorf("the layout's own key: %v", err)
+	}
+}
+
+// A third or fourth layout (us,de,ru with ru on): the core map holds only the first two layouts, and GNOME finds a
+// keysym only in the layout that is on (mutter's pick_keycode_for_keyval_in_current_group), so even the Latin letters
+// of "ls -la" may have no key there and be dropped, and `ls -la` would arrive as ` -`. Sleutel cannot tell, so it
+// types nothing of a text and presses nothing of a key step there, plain letters and named keys alike, and says why
+// and what the person can do, before the first key.
+func TestInAThirdOrFourthLayoutSleutelTypesAndPressesNothing(t *testing.T) {
+	keys := map[int][]uint32{46: {'l', 'L', 'l', 'L', 0x6c4, 0x6e4}, 39: {'s', 'S', 's', 'S', 0x6d9, 0x6f9}, 65: {' ', 0, ' ', 0},
+		20: {'-', '_', '-', '_'}, 38: {'a', 'A', 'a', 'A', 0x6c6, 0x6e6}, 37: {0xffe3, 0, 0xffe3, 0}, 36: {0xff0d, 0, 0xff0d, 0}}
+	const typed = "Sleutel cannot read the third or fourth keyboard layout you are in, and your desktop types only what that layout has, so Sleutel typed nothing. Switch to your first or second layout and ask again."
+	const pressed = "Sleutel cannot read the third or fourth keyboard layout you are in, and your desktop presses only keys that layout has, so Sleutel pressed nothing of this step. Switch to your first or second layout and ask again."
+	for _, group := range []int{2, 3} {
+		for _, caps := range []bool{false, true} {
+			desk := &XDesk{Map: layout(group, keys), Caps: caps}
+			var no *NoKeys
+			syms, err := TypeSyms("ls -la", desk)
+			if !errors.As(err, &no) || syms != nil || err.Error() != typed {
+				t.Errorf("layout %d, Caps Lock %v, typing: %#x %v", group+1, caps, syms, err)
+			}
+			for _, step := range [][][]uint32{{{0xffe3, 'a'}}, {{0xff0d}}} {
+				if err := KeysOn(step, desk); !errors.As(err, &no) || err.Error() != pressed {
+					t.Errorf("layout %d, Caps Lock %v, keys %#x: %v", group+1, caps, step, err)
+				}
+			}
+		}
+	}
+	for _, words := range []string{typed, pressed} {
+		if strings.Contains(words, "!") || len(words) > 300 { // the API keeps a step's words up to 300 characters
+			t.Errorf("no exclamation marks, and whole on the page: %q", words)
+		}
+	}
+	// The device reads the layout at each step and sends nothing of either step.
+	r := newRemote()
+	d := &Wayland{Start: func(context.Context, string) (Remote, string, error) { return r, "", nil }, Desk: func() (XDesk, error) { return XDesk{Map: layout(2, keys)}, nil }}
+	if err := d.Begin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Type(context.Background(), "ls -la", 0); err == nil || err.Error() != typed {
+		t.Errorf("the device typed: %v", err)
+	}
+	if err := d.Keys(context.Background(), [][]uint32{{0xffe3, 'a'}}, 1, 0); err == nil || err.Error() != pressed {
+		t.Errorf("the device pressed: %v", err)
+	}
+	if got := r.seen(); len(got) != 0 {
+		t.Errorf("sent %q", got)
 	}
 }
