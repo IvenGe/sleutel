@@ -127,3 +127,36 @@ test('on a computer at 1280x800 and a phone at 390x844 the top bar, the message 
     } finally { await ui.close(); }
   }
 });
+
+// A computer whose window is short (no higher than 500 px: the developer tools docked at the bottom of a 1366x768
+// screen, 1920x1080 at 225%) keeps the Settings of a computer: the list of pages and the page scroll on their own, under
+// a head that stays. A page picked low in the list opens at its top, with its name and its first words in sight, and the
+// line under its head comes once the page itself is scrolled (ui/settings-pages.js scrolls and watches #setBody). A short
+// touch window is a phone held sideways, laid out as a phone (the tests above).
+test('on a computer at 1280x450 the pages of Settings scroll on their own: a page picked low in the list shows from its top', async () => {
+  const ui = await open(app, { viewport: { width: 1280, height: 450 } }), page = ui.page;
+  try {
+    await ui.sl(() => window.__sl.openSettingsTab('general'));
+    await page.waitForSelector('#settings[open]');
+    const own = await page.evaluate(() => { const d = document.querySelector('#settings .dlg'), b = document.getElementById('setBody');
+      return { dialog: d.scrollHeight > d.clientHeight + 1, page: b.scrollHeight > b.clientHeight + 1 }; });
+    assert.deepEqual(own, { dialog: false, page: true }, 'the page scrolls, not the dialog');
+    // The wheel over the page scrolls the page, and its head gets its line.
+    await page.mouse.move(900, 300); await page.mouse.wheel(0, 300);
+    await page.waitForFunction(() => document.getElementById('sec-general').classList.contains('is-scrolled'));
+    // Scrolled to the end of the list of pages, the last one is picked with the mouse: it shows from its top.
+    await page.evaluate(() => { document.getElementById('setTabs').scrollTop = 1e6; document.querySelector('#settings .dlg').scrollTop = 1e6; });
+    const last = page.locator('#setTabs .set-tab:visible').last(), name = (await last.locator('.set-tab-name').textContent()).trim();
+    await last.click();
+    await page.waitForFunction(n => document.getElementById('setTitle').textContent === 'Settings' && [...document.querySelectorAll('#setBody .set-sec')].some(s => !s.hidden && s.querySelector(':scope > h3').textContent === n), name);
+    const seen = await page.evaluate(() => {
+      const d = document.querySelector('#settings .dlg').getBoundingClientRect(), sec = [...document.querySelectorAll('#setBody .set-sec')].find(s => !s.hidden);
+      const inside = e => { if (!e || !e.getClientRects().length) return 'absent'; const r = e.getBoundingClientRect(); return r.top >= d.top && r.bottom <= d.bottom ? 'in sight' : `at ${Math.round(r.top - d.top)} px`; };
+      return { head: inside(sec.querySelector(':scope > h3')), words: inside(sec.querySelector('.set-intro') || sec.querySelector(':scope > h3').nextElementSibling), close: inside(document.getElementById('setClose')) };
+    });
+    assert.deepEqual(seen, { head: 'in sight', words: 'in sight', close: 'in sight' }, `the page ${name} opens at its top`);
+    await page.click('#setClose');
+    noErrors(ui);
+  } finally { await ui.close(); }
+});
+

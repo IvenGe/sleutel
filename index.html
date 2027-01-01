@@ -1842,7 +1842,7 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 /* A short window (a phone held sideways, its keyboard up, a window at 400% zoom): no higher than 500 px. The fine print
    gives its room to the conversation and the message box is a little lower (the top bar keeps its 52 px). A dialog fits
    the window and scrolls as a whole, its head and foot with it, instead of squeezing its body between them: Settings
-   too, whose page and list of pages then scroll with it. */
+   too, as a phone lays it out, whose page and list of pages then scroll with it (on a computer see below). */
 @media (max-height:500px){
   .fineprint{display:none}
   .composer{padding-top:8px;padding-bottom:6px}
@@ -1854,10 +1854,19 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
   #settings .set-tabs,#settings .set-body{overflow:visible}
   #settings .dlg{scroll-padding-top:56px}
 }
-/* Settings on a computer is as high as the window then (on a phone it fills the screen already). */
+/* Settings on a computer is as high as the window then (on a phone it fills the screen already). There, without a
+   touch screen, it keeps the layout of a computer: the list of pages and the page scroll on their own under its head, as
+   in a taller window, so that a page picked low in the list opens at its top (ui/settings-pages.js showTab scrolls the
+   page back, and the line under the head of a page follows the page's own scroll). The rule above, that the whole dialog
+   scrolls, stays for the phone layout (a short touch window, and a window of 820 px and less). */
 @media (max-height:500px) and (min-width:821px){#settings{max-height:calc(100dvh - 16px)}#settings .dlg{height:calc(100dvh - 18px)}}
-/* The whole dialog scrolls now, so it keeps the room that the page kept above a control that gets the focus (Tab,
-   Shift+Tab): under the sticky heading of the page on a computer, 12 px on a phone, where that heading is hidden. */
+@media (max-height:500px) and (min-width:821px) and (not (pointer:coarse)){
+  #settings .dlg{overflow:hidden}
+  #settings .set-wrap{flex:1;min-height:0}
+  #settings .set-tabs,#settings .set-body{overflow-y:auto}
+}
+/* Where the whole dialog scrolls, it keeps the room that the page kept above a control that gets the focus (Tab,
+   Shift+Tab): under the sticky heading of the page (56 px, above), 12 px on a phone, where that heading is hidden. */
 @media (max-height:500px) and (max-width:820px){#settings:not(.is-index) .dlg{scroll-padding-top:12px}}
 /* A short window with a touch screen is a phone held sideways, and core/dom.js isSmall counts it as a phone: the sidebar
    opens over the chat and starts closed (script#startSide), Settings shows its list of pages and then one page with Back,
