@@ -91,6 +91,31 @@ test('in the last hour before the clocks go forward, the day after is not skippe
   assert.equal(iso(nextRun({ time: '12:00', repeat: 'daily', tz: 'Europe/Brussels' }, back)), '2026-10-25T11:00:00.000Z');
 });
 
+// The night the clocks go forward skips a part of the night: a task at a clock time in it runs as late after the jump,
+// on either side of UTC (Brussels and London are ahead or at it, New York behind it), never before it. A time that the
+// night they go back has twice runs once, the second time, as before.
+test('a clock time the clocks skip runs as late after the jump, never an hour early', () => {
+  assert.equal(iso(fromZoned(2027, 3, 28, 2, 30, 'Europe/Brussels')), '2027-03-28T01:30:00.000Z');      // 03:30 summer time
+  assert.equal(iso(fromZoned(2027, 3, 28, 2, 0, 'Europe/Brussels')), '2027-03-28T01:00:00.000Z');       // 03:00
+  assert.equal(iso(fromZoned(2027, 3, 28, 1, 30, 'Europe/London')), '2027-03-28T01:30:00.000Z');        // 02:30
+  assert.equal(iso(fromZoned(2027, 3, 14, 2, 30, 'America/New_York')), '2027-03-14T07:30:00.000Z');     // 03:30
+  assert.equal(iso(fromZoned(2027, 10, 31, 2, 30, 'Europe/Brussels')), '2027-10-31T01:30:00.000Z');     // the second 02:30
+  // Every minute the clocks skip, in zones that jump by an hour and by half an hour (Lord Howe): as late after the jump.
+  for (const [tz, mo, d, from, to, jump] of [['Europe/Brussels', 3, 28, 120, 180, 60], ['Europe/London', 3, 28, 60, 120, 60], ['America/New_York', 3, 14, 120, 180, 60],
+    ['Pacific/Auckland', 9, 26, 120, 180, 60], ['Australia/Lord_Howe', 10, 3, 120, 150, 30]]) {
+    for (let m = from; m < to; m++) {
+      const z = zoned(fromZoned(2027, mo, d, Math.floor(m / 60), m % 60, tz), tz);
+      assert.deepEqual([z.mo, z.d, z.h * 60 + z.mi], [mo, d, m + jump], `${tz} ${Math.floor(m / 60)}:${m % 60}`);
+    }
+  }
+  // A daily task at 02:30 in Brussels, asked on the Saturday: Sunday at 03:30, then Monday at 02:30 again.
+  const task = { time: '02:30', repeat: 'daily', tz: 'Europe/Brussels' }, sunday = nextRun(task, utc(2027, 3, 27, 12));
+  assert.equal(iso(sunday), '2027-03-28T01:30:00.000Z');
+  assert.equal(iso(nextRun(task, sunday)), '2027-03-29T00:30:00.000Z');
+  assert.equal(iso(nextRun({ ...task, repeat: 'weekly', days: [7] }, utc(2027, 3, 22, 12))), '2027-03-28T01:30:00.000Z');
+  assert.equal(iso(nextRun({ ...task, repeat: 'once' }, utc(2027, 3, 27, 12))), '2027-03-28T01:30:00.000Z');
+});
+
 test('whatever the moment asked about, a daily task runs today when its time is still to come and otherwise tomorrow, on the calendar of its time zone', () => {
   // Every half hour of the weeks around both changes of the clock, in zones that change by an hour, by half an hour, and not at all.
   for (const tz of ['Europe/Brussels', 'America/New_York', 'Australia/Lord_Howe', 'Pacific/Auckland', 'Asia/Kolkata']) {
