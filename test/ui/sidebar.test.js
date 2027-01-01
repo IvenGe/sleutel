@@ -103,13 +103,14 @@ const listDrawn = (u = ui) => u.page.waitForSelector('#chatList[aria-busy="false
 // Types this in the search box (fills it) and waits until the list shows what it finds.
 async function search(text, u = ui) { await u.page.fill('#search', text); await listDrawn(u); }
 // The sidebar as a person reads it: the names under each heading (Projects, Pinned, Chats, ...), from the top, once the
-// list is drawn.
+// list is drawn. The rows of the projects stand in a box of their own, which their heading folds (IMPROVE4 gui-7); All
+// projects (n) under them is no project.
 const sidebar = async (u = ui) => { await listDrawn(u); return u.page.evaluate(() => {
   const out = {}; let names = null;
   const nameOf = l => [...l.childNodes].filter(n => !(n.classList && (n.classList.contains('chat-tags') || n.classList.contains('chat-snip')))).map(n => n.textContent).join('');
-  for (const e of document.querySelectorAll('#chatList > *')) {
+  for (const e of document.querySelectorAll('#chatList > *, #chatList > .proj-rows > *')) {
     if (e.matches('.list-head-row, .list-head')) names = out[e.textContent.trim()] = [];
-    else if (e.matches('.chat-item') && names) names.push(e.querySelector('.chat-link') ? nameOf(e.querySelector('.chat-link')) : '(being renamed)');
+    else if (e.matches('.chat-item:not(.proj-more)') && names) names.push(e.querySelector('.chat-link') ? nameOf(e.querySelector('.chat-link')) : '(being renamed)');
   }
   return out;
 }); };
@@ -120,7 +121,7 @@ const DATED = /^(Today|Yesterday|Previous (7|30) days|[A-Z][a-z]+ \d{4}|Older)$/
 const general = s => Object.entries(s).filter(([head]) => DATED.test(head)).flatMap(([, names]) => names);
 // The names of all chats in the list, and everything in the list as text (names, labels, headings, buttons).
 const listed = async (u = ui) => Object.entries(await sidebar(u)).filter(([head]) => head !== 'Projects').flatMap(([, names]) => names);
-const whole = (u = ui) => u.page.evaluate(() => [...document.querySelectorAll('#chatList > *')].map(e => e.innerText.replace(/\s+/g, ' ').trim()));
+const whole = (u = ui) => u.page.evaluate(() => [...document.querySelectorAll('#chatList > :not(.proj-rows), #chatList > .proj-rows > *')].map(e => e.innerText.replace(/\s+/g, ' ').trim()));
 const row = (name, u = ui) => u.page.locator('#chatList .chat-item').filter({ has: u.page.locator(`.chat-more[aria-label="Options for ${name}"]`) });
 const link = (name, u = ui) => row(name, u).locator('.chat-link');
 const chip = (text, u = ui) => u.page.locator('#chatList .label-chip').filter({ hasText: new RegExp('^' + esc(text) + '$') });
@@ -1359,6 +1360,90 @@ test('once midnight has passed, the chat of a moment ago stands under Yesterday,
 test('the heading Projects of the list is a heading for a screen reader too', async () => {
   await project('Medlar trees');
   assert.equal(await ui.page.locator('#chatList').getByRole('heading', { name: 'Projects', level: 2, exact: true }).count(), 1);
+});
+
+// IMPROVE4 gui-7: with many projects the chats were pushed out of sight. The Projects of the list fold (kept in this
+// browser only), and open they show the five used last, the project of the open chat and the one shown, then All
+// projects (12), which shows the rest for this page load. On its own account, so that it has these projects alone.
+// Seen failing at 0cd4726: twelve projects filled the list and the first chat stood below them; there was no fold.
+test('the Projects of the list fold, and show the five used last with All projects for the rest', async () => {
+  const own = await stack(); own.model.script(script);
+  const u = await open(own, { viewport: { width: 1280, height: 800 } }), p = u.page;
+  try {
+    // Project k's chat was used at base + k minutes: Projects 8 to 12 are the five used last. Eight chats in no project
+    // are newer still.
+    await u.sl(() => {
+      const sl = window.__sl, base = Date.now() - 86400e3;
+      const msgs = t => [{ role: 'user', content: [{ type: 'text', text: 'About ' + t }] }, { role: 'assistant', content: [{ type: 'text', text: 'On ' + t }], provider: 'anthropic', model: 'claude-haiku-5-5' }];
+      for (let k = 1; k <= 12; k++) {
+        sl.projects.push({ id: 'fp' + k, name: 'Project ' + k, instructions: '' });
+        sl.chats.push({ id: 'fc' + k, title: 'Chat of project ' + k, titled: true, pinned: false, projectId: 'fp' + k, createdAt: base + k * 60e3, updatedAt: base + k * 60e3, messages: msgs('project ' + k) });
+      }
+      for (let k = 1; k <= 8; k++) sl.chats.push({ id: 'fg' + k, title: 'Loose chat ' + k, titled: true, pinned: false, createdAt: base + 3600e3 + k * 60e3, updatedAt: base + 3600e3 + k * 60e3, messages: msgs('loose ' + k) });
+      sl.saveProjects(); sl.saveChats(); sl.renderAll();
+    });
+    await p.waitForSelector('#chatList[aria-busy="false"]', { state: 'attached' });
+    const rows = () => p.$$eval('#chatList .chat-link[data-key^="project:"]', ls => ls.filter(l => l.getClientRects().length).map(l => l.textContent));
+    const more = () => p.$$eval('#chatList [data-key^="projects:"]', bs => bs.map(b => [b.dataset.key, b.textContent.trim(), b.getAttribute('aria-expanded')]));
+    const firstChat = () => p.evaluate(() => { const l = document.querySelector('#chatList .chat-link[data-key^="chat:"]'), box = document.getElementById('chatList'); return Math.round(l.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop); });
+    const at = await firstChat();
+    // On the base the twelve rows put the first chat 490 px down a list 603 px high at 1280x800: in view, but only just.
+    // Five rows and All projects put it higher than 320 px.
+    assert.ok(at < 600 && at < 320, `the first chat stands ${at} px down the list`);
+    assert.deepEqual(await rows(), ['Project 8', 'Project 9', 'Project 10', 'Project 11', 'Project 12']);
+    assert.deepEqual(await more(), [['projects:fold', 'Projects', 'true'], ['projects:all', 'All projects (12)', 'false']]);
+    assert.equal(await p.locator('#chatList').getByRole('heading', { name: /Projects/ }).count(), 1, 'the heading is still a heading');
+    // The project of the open chat, and the project shown, are in the list though they were used longer ago.
+    await u.sl(() => window.__sl.openChat('fc2'));
+    assert.deepEqual(await rows(), ['Project 2', 'Project 8', 'Project 9', 'Project 10', 'Project 11', 'Project 12']);
+    await u.sl(() => { const sl = window.__sl; sl.setFilter('fp3'); sl.renderAll(); });
+    assert.deepEqual(await rows(), ['Project 2', 'Project 3', 'Project 8', 'Project 9', 'Project 10', 'Project 11', 'Project 12']);
+    await p.click('#chatList [data-key="all-chats"]'); await p.click('#newChat');
+    assert.deepEqual(await rows(), ['Project 8', 'Project 9', 'Project 10', 'Project 11', 'Project 12']);
+    // All projects shows the other seven, and its place takes Fewer projects, which has the focus after an Enter.
+    await p.click('#chatList [data-key="projects:all"]');
+    assert.deepEqual(await rows(), Array.from({ length: 12 }, (_, i) => 'Project ' + (i + 1)));
+    assert.deepEqual((await more())[1], ['projects:fewer', 'Fewer projects', 'true']);
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'projects:fewer');
+    await p.keyboard.press('Enter');
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'projects:all');
+    assert.equal((await rows()).length, 5);
+    // The arrow keys reach the button as they reach the rows, and Enter keeps the focus on the button in its place.
+    await p.focus('#chatList [data-key="project:fp12"]');
+    await p.keyboard.press('ArrowDown');
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'projects:all');
+    await p.keyboard.press('Enter');
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'projects:fewer');
+    await p.keyboard.press('ArrowUp');
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'project:fp12');
+    await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowDown');
+    assert.match(await p.evaluate(() => document.activeElement.dataset.key), /^chat:/, 'and on to the chats');
+    await p.click('#chatList [data-key="projects:fewer"]');
+    // Folded: the rows are hidden, the button says how many there are, the + stays, and the fold stays after a reload,
+    // in this browser only.
+    await p.click('#chatList [data-key="projects:fold"]');
+    assert.deepEqual(await more(), [['projects:fold', 'Projects (12)', 'false']]);
+    assert.deepEqual(await rows(), []);
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'projects:fold');
+    assert.equal(await p.locator('#chatList [aria-label="New project"]').isVisible(), true);
+    const controls = await p.getAttribute('#chatList [data-key="projects:fold"]', 'aria-controls');
+    assert.equal(await p.locator('#' + controls).isHidden(), true, 'the box it controls is hidden');
+    assert.ok((await firstChat()) < 120, 'the chats stand right under the heading');
+    await u.reload();
+    assert.deepEqual(await more(), [['projects:fold', 'Projects (12)', 'false']]);
+    assert.deepEqual(await rows(), []);
+    assert.equal(await u.sl(() => JSON.stringify(window.__sl.S).includes('fold')), false, 'no setting that syncs');
+    const kept = await u.sl(() => Object.keys(localStorage).filter(k => /projects\.fold/.test(k)));
+    assert.equal(kept.length, 1, 'a key of this browser');
+    await p.click('#chatList [data-key="projects:fold"]');
+    assert.deepEqual((await more())[0], ['projects:fold', 'Projects', 'true']);
+    assert.equal((await rows()).length, 5);
+    // With five projects there is no such row: all of them show.
+    await u.sl(() => { const sl = window.__sl; sl.app.projects = sl.app.projects.slice(0, 5); sl.saveProjects(); sl.renderAll(); });
+    assert.deepEqual(await rows(), ['Project 1', 'Project 2', 'Project 3', 'Project 4', 'Project 5']);
+    assert.deepEqual(await more(), [['projects:fold', 'Projects', 'true']]);
+    assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await u.close(); await own.stop(); }
 });
 
 test('the page logged no errors', () => {

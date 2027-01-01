@@ -1040,7 +1040,9 @@ test('a pill opens the menu of its + menu line, and its cross turns it off', asy
   await everything(true);
   const text = t => page.locator('#modes .pill-text', { hasText: new RegExp('^' + t + '$') });
   const state = () => page.evaluate(() => { const a = document.activeElement, line = a.closest('.menu');
-    return { expanded: [...document.querySelectorAll('[aria-expanded="true"]')].map(b => b.id || b.textContent), focus: line ? a.querySelector('span').firstChild.textContent : a.textContent }; });
+    // The controls that say a menu of theirs is open; the heading Projects of the list at the side, a fold that says it
+    // is open, is none (changed on purpose, IMPROVE4 gui-7).
+    return { expanded: [...document.querySelectorAll('[aria-expanded="true"]:not(#chatList .list-fold)')].map(b => b.id || b.textContent), focus: line ? a.querySelector('span').firstChild.textContent : a.textContent }; });
   try {
     await page.click('#attach'); await page.locator('.menu button', { hasText: /^Multi-agent/ }).click();
     const fromLine = await menuLines(); await closeAll();

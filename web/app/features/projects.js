@@ -7,7 +7,8 @@ import { saveChats, saveProjects, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { afterRound, toast, undoable } from '../ui/toast.js';
 import { renderAll } from '../ui/navigation.js';
-import { menuOnRow } from '../ui/sidebar.js';
+import { menuOnRow, renderList } from '../ui/sidebar.js';
+import { LSK } from '../core/storage.js';
 import { kbForget, kbNote, kbUnnote, openKnowledge } from './kb.js';
 import { forgetSeen } from './mask.js';
 import { openEditor } from '../ui/editor.js';
@@ -34,16 +35,75 @@ export function projectItem(pr) {
 }
 // For the list at the side (a list that main.js gives to ui/sidebar.js): the projects above the chats, under a heading
 // whose + starts a new one. The heading is one for a screen reader too, of the second level as the date headings of the
-// chats (ui/sidebar.js).
+// chats (ui/sidebar.js). Its name is a button that folds the projects away (aria-expanded, and the box of the rows it
+// controls hidden), which says how many there are while they are folded; the fold is kept in this browser only (FOLD,
+// never synced), and the + stays. Open, with more than SHOWN projects, the rows are those used last (shownIds), then
+// All projects (n), which shows every project for this page load, and whose place then takes Fewer projects. The arrow
+// keys of the list reach that button as they reach the rows (stepRow), and the button that was pressed keeps the focus
+// after the list is drawn again: the one that takes its place has it.
+const FOLD = LSK('projects.fold'), SHOWN = 5;
+let allShown = false;
+const folded = () => { try { return localStorage.getItem(FOLD) === '1'; } catch { return false; } };
+function setFolded(on) { try { if (on) localStorage.setItem(FOLD, '1'); else localStorage.removeItem(FOLD); } catch { /* storage refused: for this page load */ } }
+// When a project was made, read from its id (core/dom.js uid starts with the time, in base 36): 0 for an id that does
+// not start with a time of these years (one made elsewhere, or by a test).
+const madeAt = id => { const s = String(id), t = /^[0-9a-z]{8}/.test(s) ? parseInt(s.slice(0, 8), 36) : 0; return t > 1.5e12 && t < Date.now() + 864e5 ? t : 0; };
+// The projects a list with many of them shows: the SHOWN used last, by the newest updatedAt of their chats (a project
+// without chats counts as used when it was made, so that one just made is in the list; else as never used; ties keep
+// the order of the list), the project of the open chat or of the next one, and the project shown.
+function shownIds() {
+  const last = new Map();
+  for (const c of app.chats) if (c.projectId && !c.private) last.set(c.projectId, Math.max(last.get(c.projectId) || 0, +c.updatedAt || 0));
+  const used = pr => last.has(pr.id) ? last.get(pr.id) : madeAt(pr.id);
+  const ranked = app.projects.map((pr, i) => [pr.id, used(pr), i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]);
+  const ids = new Set(ranked.slice(0, SHOWN).map(([id]) => id)), c = current();
+  for (const id of [c ? c.projectId : app.draftProject, app.filterProject]) if (id) ids.add(id);
+  return ids;
+}
+// The row of All projects, or of Fewer projects: a button of the list as a chat's name is (.chat-link), so that the
+// arrow keys go to it and from it.
+function moreRow(n) {
+  const row = el('div', 'chat-item proj-more'), b = el('button', 'chat-link proj-all'); b.type = 'button';
+  b.textContent = allShown ? 'Fewer projects' : `All projects (${n})`;
+  b.dataset.key = allShown ? 'projects:fewer' : 'projects:all';
+  b.setAttribute('aria-expanded', String(allShown)); b.setAttribute('aria-controls', 'projectRows');
+  b.addEventListener('click', () => { allShown = !allShown; redrawAt(allShown ? 'projects:fewer' : 'projects:all'); });
+  row.appendChild(b);
+  row.addEventListener('keydown', e => { if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.defaultPrevented) stepRow(e); });
+  return row;
+}
+// The arrow keys from that button to the name above or below it, as ui/sidebar.js steps from row to row.
+function stepRow(e) {
+  const links = [...$('chatList').querySelectorAll('.chat-link')].filter(l => l.getClientRects().length), at = links.indexOf(e.target), to = links[at + (e.key === 'ArrowDown' ? 1 : -1)];
+  e.preventDefault();
+  if (at > -1 && to) to.focus();
+}
+// The list drawn again, with the focus on the control with this key, where it was on the one pressed.
+function redrawAt(key) {
+  renderList();
+  const to = keyed(key);
+  if (to) to.focus({ preventScroll: true });
+}
 export function projectsPart() {
-  const headRow = el('div', 'list-head-row'), ph = el('div', 'list-head'); ph.textContent = 'Projects';
+  const n = app.projects.length, shut = folded();
+  const headRow = el('div', 'list-head-row'), ph = el('div', 'list-head');
   ph.setAttribute('role', 'heading'); ph.setAttribute('aria-level', '2');
+  const fold = el('button', 'list-fold'); fold.type = 'button'; fold.dataset.key = 'projects:fold';
+  fold.append(shut ? `Projects (${n})` : 'Projects'); fold.insertAdjacentHTML('beforeend', I.chev);
+  fold.setAttribute('aria-expanded', String(!shut)); fold.setAttribute('aria-controls', 'projectRows');
+  fold.addEventListener('click', () => { setFolded(!folded()); redrawAt('projects:fold'); });
+  ph.appendChild(fold);
   const add = el('button', 'icon-btn', I.plus); add.title = 'New project'; add.setAttribute('aria-label', 'New project'); add.dataset.key = 'new-project';
   add.addEventListener('click', () => editProject(null));
   headRow.append(ph, add);
-  const rows = app.projects.map(pr => projectItem(pr));
-  if (!app.projects.length) { const e = el('p', 'list-empty'); e.textContent = 'Group chats that share instructions.'; e.style.paddingTop = '2px'; rows.push(e); }
-  return [headRow, ...rows];
+  // Folded, the box holds no rows: the arrow keys of the list (ui/sidebar.js) step over nothing hidden.
+  const box = el('div', 'proj-rows'); box.id = 'projectRows'; box.hidden = shut;
+  if (shut) return [headRow, box];
+  const some = n > SHOWN && !allShown ? shownIds() : null;
+  box.append(...app.projects.filter(pr => !some || some.has(pr.id)).map(pr => projectItem(pr)));
+  if (n > SHOWN) box.appendChild(moreRow(n));
+  if (!n) { const e = el('p', 'list-empty'); e.textContent = 'Group chats that share instructions.'; e.style.paddingTop = '2px'; box.appendChild(e); }
+  return [headRow, box];
 }
 // A project as it goes along with its chats, one of your own texts (chat/system.js ownTexts). When it changes or goes,
 // the names the privacy mask found in it go too (features/mask.js forgetSeen), with the settings that keep them.
