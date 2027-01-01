@@ -10,6 +10,7 @@ import { forgetFiles } from '../core/account.js';
 import { plainText, projectById } from '../core/chats.js';
 import { saveProjects } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
+import { serverWords, SIGNED_OUT } from '../core/server.js';
 import { confirmDialog, toast, UNDO_MOST } from '../ui/toast.js';
 import { heldPick, openMenu } from '../ui/menu.js';
 import { renderAll } from '../ui/navigation.js';
@@ -121,28 +122,33 @@ const loose = async id => { const k = !KBDB.mem(id) && await KBDB.kept(id); retu
 const listedIds = () => new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id)));
 // The ids of the files whose text this browser keeps, for Settings › Storage; null when they cannot be read.
 export const kbHeld = () => KBDB.ids();
-// A file sent up, as the lock is now (sealed while encryption is on). Gives null once the server has it, else {why,
-// refused, unanswered}: why it could not be sent, in words that follow "it could not be sent to the server (...)"
-// (seal-fails-above-125kb: a seal or an upload that failed was taken for one that went), refused when the server answered
-// with an error of its own (a status), which a round of sync that ends well does not undo, and unanswered when no answer
-// came at all (not the session, nor the question of the lock).
+// A file sent up, as the lock is now (sealed while encryption is on). Gives null once the server has it, else {why, later,
+// refused, unanswered}: why it could not be sent, in sentences that follow "it could not be sent to the server."
+// (seal-fails-above-125kb: a seal or an upload that failed was taken for one that went), later when trying again later can
+// help (Sleutel does: the file keeps its mark), refused when the server answered with an error of its own (a status),
+// which a round of sync that ends well does not undo, and unanswered when no answer came at all (not the session, nor the
+// question of the lock).
 async function kbUpload(doc) {
-  if (!SYNC.on()) return { why: 'sync is off' };
-  if (SYNC.paused()) return { why: 'Sleutel is locked' };
+  if (!SYNC.on()) return { why: 'Sync is off.', later: true };
+  if (SYNC.paused()) return { why: 'Sleutel is locked.', later: true };
   let data;
-  try { data = await SYNC.wrap({ ...doc, unsynced: undefined }); } catch { return { why: 'this browser could not encrypt it' }; }
+  try { data = await SYNC.wrap({ ...doc, unsynced: undefined }); } catch { return { why: 'This browser could not encrypt it.', later: true }; }
   try { await SYNC.api('PUT', '/kb/' + doc.id, { data }); return null; }
-  catch (e) { return { why: notSent(e), refused: !!e && !e.paused && !e.auth && Number.isFinite(e.status), unanswered: !e || (!e.paused && !e.auth && !Number.isFinite(e.status)) }; }
+  catch (e) { return { ...notSent(e), refused: !!e && !e.paused && !e.auth && Number.isFinite(e.status), unanswered: !e || (!e.paused && !e.auth && !Number.isFinite(e.status)) }; }
 }
+// Why a file did not go up, in the words of the Sleutel server (core/server.js serverWords), and whether trying again
+// later can help: not for a file too large for the server, nor past what it keeps for one person (a 507 says which, as
+// core/server.js hands on its body), where the person has to act. Of the server's words the last sentence goes when it says
+// to try again: Sleutel tries again itself, and says so.
+const QUOTA = 'Your project files have reached what the server keeps for one person. Settings › Storage shows what they take; remove files you no longer need from your projects.';
+const AGAIN = / Try again (?:in a moment|once it is back online)\.$/;
 function notSent(e) {
-  if (e && e.paused) return 'a question about encryption waits for an answer';
-  if (e && e.auth) return 'your session has ended';
-  if (e && e.status === 413) return 'it is too large for the server';
-  // A 507 says why (core/server.js hands on its body): the person's project files are at what the server keeps for one
-  // person (quota), or the disk is down to what the server keeps free.
-  if (e && e.status === 507) return e.body && e.body.error === 'quota' ? 'your project files have reached what the server keeps for one person' : 'the server has no room left';
-  if (e && Number.isFinite(e.status)) return `the server refused it, error ${e.status}`;
-  return 'the server cannot be reached';
+  if (e && e.paused) return { why: 'A question about encryption waits for an answer.', later: true };
+  if (e && e.auth) return { why: SIGNED_OUT, later: true };
+  if (e && e.status === 413) return { why: 'It is too large for the server. Split the file, or take a smaller one.', later: false };
+  if (e && e.status === 507) return e.body && e.body.error === 'quota' ? { why: QUOTA, later: false }
+    : { why: 'The Sleutel server has no room left. Whoever runs the server can free some space on its disk.', later: true };
+  return { why: serverWords(e).replace(AGAIN, ''), later: true };
 }
 // A file whose copy on the server is not as this browser keeps it (unsynced) is sent up, as the lock is now. reached: it is
 // tried right after a round that reached the server (againUp), so an upload that gets no answer failed for its own sake and
@@ -360,9 +366,10 @@ on('leaving', () => {
   }
 });
 if (!SYNC.account()) { on('unlocked', kbSweep); setTimeout(kbSweep); }
+const isPdf = f => extOf(f.name || '') === 'pdf' || f.type === 'application/pdf';
 async function fileText(f) {
   const ext = extOf(f.name || '');
-  if (ext === 'pdf' || f.type === 'application/pdf') { const url = await readAs(f, 'readAsDataURL'); return pdfText({ type: 'document', fileName: f.name, source: { type: 'base64', media_type: 'application/pdf', data: url.split(',')[1] } }); }
+  if (isPdf(f)) { const url = await readAs(f, 'readAsDataURL'); return pdfText({ type: 'document', fileName: f.name, source: { type: 'base64', media_type: 'application/pdf', data: url.split(',')[1] } }); }
   if (/^(docx|docm|dotx|pptx|pptm|xlsx|xlsm|odt|ods|odp|epub)$/.test(ext)) return officeText(f, ext === 'epub' ? 'zip' : ext);
   if (/^(html?|xhtml)$/.test(ext)) return htmlToText(await readAs(f, 'readAsText')).text;
   const t = await readAs(f, 'readAsText'); return /\u0000/.test(t.slice(0, 8000)) ? '' : t;
@@ -379,8 +386,19 @@ export async function kbAdd(pr, files) {
     toast(`Reading ${f.name}…`);
     let text = '';
     // 'load': the tool that reads such a file (the PDF reader, the zip tool) did not load, which says nothing of its text.
-    try { text = await fileText(f); } catch (e) { if (e && e.message === 'load') { toast(`The tool that reads ${f.name} did not load, so it could not be added. Check the connection and try again.`); continue; } }
-    if (!text || !text.trim()) { toast(`${f.name}: no text found in it (a scan without text cannot be searched).`); continue; }
+    // Any other failure is of the file: it is not whole (a cut download, a zip that is not one), or a password keeps it.
+    try { text = await fileText(f); }
+    catch (e) {
+      toast(e && e.message === 'load' ? `The tool that reads ${f.name} did not load, so it could not be added. Check the connection and try again.`
+        : `${f.name} could not be read: the file is damaged or protected with a password.`);
+      continue;
+    }
+    // A PDF is read page by page, each under a line of its own ('--- page 1 ---', features/mask.js pdfText): one whose
+    // pages hold no text is a scan.
+    const pdf = isPdf(f);
+    if (!text || !(pdf ? text.replace(/--- page \d+ ---/g, '') : text).trim()) {
+      toast(pdf ? `${f.name}: no text found in it (a scan without text cannot be searched).` : `${f.name}: no text found in it.`); continue;
+    }
     // The project may have been deleted on another device meanwhile (a pull took it away): nothing is sent for it.
     if (!projectById(pr.id)) { lost = f.name; break; }
     const doc = { id: uid(), projectId: pr.id, name: f.name, size: text.length, at: Date.now(), text: text.slice(0, MOST_CHARS) };
@@ -451,7 +469,7 @@ export async function kbRestore(pr, docs) {
 function addedWords(project, added, here) {
   const files = n => `${n} file${n > 1 ? 's' : ''}`;
   if (!here.length) return `${files(added)} added to ${project}`;
-  const one = here.length === 1, why = `${one ? 'it' : 'they'} could not be sent to the server (${here[0].why}). Sleutel tries again later.`;
+  const one = here.length === 1, why = `${one ? 'it' : 'they'} could not be sent to the server. ${here[0].why}${here[0].later ? ' Sleutel tries again later.' : ''}`;
   if (here.length === added) return `${one ? `“${here[0].name}” was` : `${files(added)} were`} added to ${project}, but only on this device: ${why}`;
   return `${files(added)} added to ${project}. ${one ? `“${here[0].name}” is` : `${here.length} of them are`} only on this device: ${why}`;
 }

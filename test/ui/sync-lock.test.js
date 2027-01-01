@@ -661,7 +661,8 @@ test('a project file over 125 KB with a lock goes up sealed; when the upload fai
     told = await ui.page.textContent('#toast');
     listed = await filesListed(ui, pid);
   } finally { await ui.page.unroute(KB); }
-  assert.equal(told, '“ledger.txt” was added to Archive, but only on this device: it could not be sent to the server (the server cannot be reached). Sleutel tries again later.');
+  // In the words of the Sleutel server since IMPROVE4 (features/kb.js notSent), changed on purpose.
+  assert.equal(told, '“ledger.txt” was added to Archive, but only on this device: it could not be sent to the server. The Sleutel server could not be reached. Sleutel tries again later.');
   assert.deepEqual(listed, [['minutes.txt', '300k characters · tap to remove'], ['ledger.txt', '130k characters · only on this device · tap to remove']]);
   assert.equal(kbFileOnServer(again), 'none', 'not on the server');
   // Once it can go (here at the unlock after Lock now, which sends what waits), it goes up sealed and the mark goes.

@@ -73,17 +73,18 @@ async function roundOk() {
 /* ================= the tests ================= */
 
 // Room on the server (IMPROVE2): a server that keeps no more project files for this person (507 quota) says so; the file
-// stays on this device, marked to go up later, as for a full disk (507 disk).
+// stays on this device, marked to go up later, as for a full disk (507 disk). Since IMPROVE4 (errors-5) the words are the
+// Sleutel server's sentences, and the quota, where trying again does not help, says what to do instead: changed on purpose.
 test('a project file the server has no room for in what it keeps for one person says so, and stays on this device', async () => {
   await page.route(KB, r => (r.request().method() === 'PUT' ? r.fulfill({ status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'quota' }) }) : r.fallback()));
   await add('p-quota', 'Archive', [{ name: 'big.txt', text: 'The minutes of a long meeting about the roof.' }]);
   await toastIs(/big\.txt/);
-  assert.equal(await toastText(), '“big.txt” was added to Archive, but only on this device: it could not be sent to the server (your project files have reached what the server keeps for one person). Sleutel tries again later.');
+  assert.equal(await toastText(), '“big.txt” was added to Archive, but only on this device: it could not be sent to the server. Your project files have reached what the server keeps for one person. Settings › Storage shows what they take; remove files you no longer need from your projects.');
   await page.unroute(KB);
   await page.route(KB, r => (r.request().method() === 'PUT' ? r.fulfill({ status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'disk' }) }) : r.fallback()));
   await add('p-quota', 'Archive', [{ name: 'full.txt', text: 'Another page of the minutes.' }]);
   await toastIs(/full\.txt/);
-  assert.equal(await toastText(), '“full.txt” was added to Archive, but only on this device: it could not be sent to the server (the server has no room left). Sleutel tries again later.');
+  assert.equal(await toastText(), '“full.txt” was added to Archive, but only on this device: it could not be sent to the server. The Sleutel server has no room left. Whoever runs the server can free some space on its disk. Sleutel tries again later.');
   await page.unroute(KB);
   assert.deepEqual((await filesMenu('p-quota')).lines.map(([, sub]) => /only on this device/.test(sub)), [true, true]);
   await page.keyboard.press('Escape');
@@ -185,7 +186,8 @@ test('a cut file that is only on this device says both', async () => {
   await add('p-here', 'Archive', [{ name: 'ledger.txt', text: long(3.3e6) }]);
   await until(async () => (await toastsSeen()).some(t => /^“ledger\.txt” was added/.test(t)), 'the toast of the file added');
   await page.unroute(KB);
-  assert.equal((await toastsSeen()).pop(), '“ledger.txt” was added to Archive, but only on this device: it could not be sent to the server (the server cannot be reached). Sleutel tries again later. Only the first 3,000,000 characters of “ledger.txt” (91%) can be searched; split the file to use the rest.');
+  // The words of the Sleutel server (IMPROVE4, errors-5), changed on purpose.
+  assert.equal((await toastsSeen()).pop(), '“ledger.txt” was added to Archive, but only on this device: it could not be sent to the server. The Sleutel server could not be reached. Sleutel tries again later. Only the first 3,000,000 characters of “ledger.txt” (91%) can be searched; split the file to use the rest.');
   assert.deepEqual((await filesMenu('p-here')).lines, [['ledger.txt', '3.0M characters, the most Sleutel searches in one file · only on this device · tap to remove']]);
   await page.keyboard.press('Escape');
 });
@@ -335,7 +337,7 @@ test('when the page leaves as Sign out forgets the account, a file that a projec
   await ui.reload();
 });
 
-/* ================= IMPROVE4: each file listed at once ================= */
+/* ================= IMPROVE4: each file listed at once, and what a failure says ================= */
 
 // Each file that goes up is listed by its project as soon as the server has it (IMPROVE4, c1): the project is saved after
 // each file, not once after the last. Seen failing before: files added together went up one at a time and the project
@@ -418,7 +420,73 @@ test('a restore of project files that a reload cuts short keeps each file it sen
   assert.deepEqual(now.filter(id => !listed.includes(id)), [], 'no file on the server that no project lists');
 });
 
+// What adding a file says when it cannot be read, or has no text (IMPROVE4, errors-5): a damaged file (or one protected
+// with a password) says so; a PDF without text is a scan; any other file without text says only that. Seen failing
+// before: a Word file that is not whole said it had no text, as a scan does, and a PDF of pages without text was added.
+async function emptyDocx() {
+  return page.evaluate(async () => {
+    const z = new window.JSZip();
+    z.file('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>');
+    z.file('word/document.xml', '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body></w:body></w:document>');
+    const b = await z.generateAsync({ type: 'uint8array' }); let s = ''; for (const c of b) s += String.fromCharCode(c); return btoa(s);
+  });
+}
+const EMPTY_PDF = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n';
+const addBytes = (pid, name, list) => ui.sl(async ([pid, name, list]) => {
+  const sl = window.__sl;
+  if (!sl.projects.some(p => p.id === pid)) { sl.projects.push({ id: pid, name, instructions: '', kb: [] }); sl.saveProjects(); }
+  await sl.kbAdd(sl.projects.find(p => p.id === pid), list.map(f => new File([Uint8Array.from(atob(f.b64), c => c.charCodeAt(0))], f.name, { type: f.type })));
+}, [pid, name, list]);
+const b64 = s => Buffer.from(s, 'binary').toString('base64');
+// The last toast adding showed once it is done reading (the one after 'Reading <name>…').
+const finalToast = () => until(async () => { const t = (await toastsSeen()).pop(); return t && !/^Reading /.test(t) ? t : null; }, 'the toast after reading');
+test('a damaged file says it could not be read; a file without text says so, and a PDF without text that it is a scan', async () => {
+  await page.waitForFunction(() => !!window.JSZip, null, { timeout: 20000 });
+  await watchToasts();
+  await addBytes('p-words', 'Words', [{ name: 'letter.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', b64: b64('PK\u0003\u0004 not a whole zip') }]);
+  assert.equal(await finalToast(), 'letter.docx could not be read: the file is damaged or protected with a password.');
+  await watchToasts();
+  await addBytes('p-words', 'Words', [{ name: 'x.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', b64: await emptyDocx() }]);
+  assert.equal(await finalToast(), 'x.docx: no text found in it.');
+  await watchToasts();
+  await addBytes('p-words', 'Words', [{ name: 'scan.pdf', type: 'application/pdf', b64: b64(EMPTY_PDF) }]);
+  assert.equal(await finalToast(), 'scan.pdf: no text found in it (a scan without text cannot be searched).');
+  assert.deepEqual(await ui.sl(() => window.__sl.projects.find(p => p.id === 'p-words').kb.map(d => d.name)), [], 'none of them was added');
+});
+
+// What a refusal of the server says (IMPROVE4, errors-5 and errors-4): a file too large for the server, or over what it
+// keeps for one person, says what to do and not that trying again helps; a page of nginx in the server's place is said in
+// the words of the Sleutel server (core/server.js serverWords), and Sleutel tries again. Seen failing before: 'it is too
+// large for the server' and the quota were followed by 'Sleutel tries again later', and nginx's 502 was 'the server
+// refused it, error 502'.
+test('a file the server refuses says why in the words of the Sleutel server, and that trying again helps only where it can', async () => {
+  for (const [name, answer, words] of [
+    ['too-big.txt', { status: 413, contentType: 'application/json', body: JSON.stringify({ error: 'too large' }) },
+      '“too-big.txt” was added to Refused, but only on this device: it could not be sent to the server. It is too large for the server. Split the file, or take a smaller one.'],
+    ['over.txt', { status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'quota' }) },
+      '“over.txt” was added to Refused, but only on this device: it could not be sent to the server. Your project files have reached what the server keeps for one person. Settings › Storage shows what they take; remove files you no longer need from your projects.'],
+    ['proxy.txt', { status: 502, contentType: 'text/html', body: '<html><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>' },
+      '“proxy.txt” was added to Refused, but only on this device: it could not be sent to the server. The Sleutel server did not answer properly (error 502). Sleutel tries again later.'],
+  ]) {
+    const r = route => (route.request().method() === 'PUT' ? route.fulfill(answer) : route.fallback());
+    await page.route(KB, r);
+    await watchToasts();
+    await add('p-refused', 'Refused', [{ name, text: 'Some notes for the project.' }]);
+    await page.unroute(KB, r);
+    assert.equal(await finalToast(), words, name);
+  }
+  // Two files, of which one only is on this device: the why of that one, as before.
+  let n = 0;
+  const one = route => (route.request().method() === 'PUT' && ++n === 2 ? route.fulfill({ status: 413, contentType: 'application/json', body: '{"error":"too large"}' }) : route.fallback());
+  await page.route(KB, one);
+  await watchToasts();
+  await add('p-refused', 'Refused', [{ name: 'a.txt', text: 'The first page.' }, { name: 'b.txt', text: 'The second page.' }]);
+  await page.unroute(KB, one);
+  assert.equal(await finalToast(), '2 files added to Refused. “b.txt” is only on this device: it could not be sent to the server. It is too large for the server. Split the file, or take a smaller one.');
+});
+
 test('the page logged no errors', () => {
-  // The refusals the tests make on purpose: no connection, a full server, and a Sleutel server that fails (502).
-  assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of (507 \(Insufficient Storage\)|502 \(Bad Gateway\)))$/.test(e)), []);
+  // The refusals the tests make on purpose: no connection, a full server, a file too large for it, and a Sleutel server that
+  // fails (502).
+  assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of (507 \(Insufficient Storage\)|502 \(Bad Gateway\)|413 \(Payload Too Large\)))$/.test(e)), []);
 });
