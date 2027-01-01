@@ -51,6 +51,8 @@ const NEVER_REACHED = [521, 523, 525, 526];
 // The runner's own 401 ('no': the API and the runner do not agree on RUNNER_TOKEN), which the API passes on, is a
 // refusal of the server, not a sign-in.
 const signedOut = () => Object.assign(new Error(SIGNED_OUT_ELSEWHERE), { auth: true });
+// Whether the answer res (with its JSON j, when it had any) is such a sign-in that ran out.
+const signInRanOut = (res, j) => res.type === 'opaqueredirect' || (res.status === 401 && !(j && j.error && typeof j.error === 'object' && j.error.type) && !(j && j.error === 'no'));
 export async function sbxCall(route, body, signal) {
   let res;
   try {
@@ -62,7 +64,7 @@ export async function sbxCall(route, body, signal) {
   if (res.type === 'opaqueredirect') throw signedOut();
   let notJson = false;
   const j = await res.json().catch(() => { notJson = true; return { error: `HTTP ${res.status}` }; });
-  if (res.status === 401 && !(j && j.error && typeof j.error === 'object' && j.error.type) && !(j && j.error === 'no')) throw signedOut();
+  if (signInRanOut(res, j)) throw signedOut();
   // lost: the server says the command may have run although it could not give its answer (api/lib/sandbox.js). A 5xx
   // that is no JSON is not an answer of the API (its own failures are JSON, api/lib/http.js listener) but a page of what
   // stands in front of it: nginx's 502, 503 or 504 (the API restarted while the command ran, say), or Cloudflare's 520 to
@@ -78,6 +80,16 @@ export async function sbxCall(route, body, signal) {
   const said = notJson ? { page: true } : j && typeof j.error === 'string' ? { said: j.error } : {};
   if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status, ...said, ...(j.lost === true ? { lost: true } : gateway ? { lost: true, why: `the Sleutel server answered ${res.status} instead` } : {}) });
   return j;
+}
+// The error a failed answer res of the sandbox part of the server stands for, read as sbxCall reads one, for a request
+// whose good answer is no JSON (sandbox/tool.js sandboxDownload: the bytes of a file): a sign-in to this site that ran
+// out (auth), else its status with the server's own words (said) or, for an answer that is no JSON, page.
+export async function sbxFailure(res) {
+  let page = false;
+  const j = res.type === 'opaqueredirect' ? null : await res.json().catch(() => { page = true; return null; });
+  if (signInRanOut(res, j)) return signedOut();
+  const said = j && typeof j.error === 'string' ? j.error : '';
+  return Object.assign(new Error(said || `HTTP ${res.status}`), { status: res.status, ...(page ? { page: true } : said ? { said } : {}) });
 }
 // Whether the failed request err of a command (a run) may have reached the sandbox, and why its answer was lost: a
 // request that got no answer while the browser was online (online: read before it went) may have, as the connection

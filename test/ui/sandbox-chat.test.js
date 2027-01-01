@@ -1722,8 +1722,10 @@ test('a command whose answer was a page of nginx or Cloudflare in front of the S
     await page.route('**/api/sandbox/run', route => route.fulfill({ status: 403, contentType: 'text/html', body: '<!DOCTYPE html><html><head><title>Forbidden</title></head><body><h1>Forbidden</h1></body></html>' }));
     await ask('run: echo refused-by-a-page');
     [s] = await steps();
-    assert.deepEqual([await head(), s.label, s.exit], ['Could not run 1 command', 'Command failed', 'The sandbox could not run it: HTTP 403']);
-    assert.deepEqual(results(), ['The sandbox could not run the command: HTTP 403']);
+    // Changed on purpose by IMPROVE4 (note 18, recent-5): the words of the Sleutel server, not 'HTTP 403'.
+    const page403 = 'The Sleutel server did not answer properly (error 403). Try again in a moment.';
+    assert.deepEqual([await head(), s.label, s.exit], ['Could not run 1 command', 'Command failed', 'The sandbox could not run it: ' + page403]);
+    assert.deepEqual(results(), ['The sandbox could not run the command: ' + page403]);
     assert.equal(await retryName(), null);
     await page.unroute('**/api/sandbox/run');
     await page.route('**/api/sandbox/run', async route => { await route.fetch(); await route.fulfill({ status: 502, contentType: 'application/json',
@@ -1758,8 +1760,11 @@ test('a Cloudflare page that says the Sleutel server was never reached says the 
       await page.route('**/api/sandbox/run', route => route.fulfill({ status, contentType: 'text/html', body: CLOUDFLARE(status, what) }));
       await ask(`run: echo never-reached-${status}`);
       const [s] = await steps();
-      assert.deepEqual([await head(), s.label, s.exit], ['Could not run 1 command', 'Command failed', `The sandbox could not run it: HTTP ${status}`], String(status));
-      assert.deepEqual(results(), [`The sandbox could not run the command: HTTP ${status}`]);
+      // Changed on purpose by IMPROVE4 (note 18, recent-5): a page in the place of the Sleutel server is said in the words
+      // of the sandbox's places (sandbox/api.js sbxWords), not as 'HTTP 521'.
+      const words = `The Sleutel server did not answer properly (error ${status}). Try again in a moment.`;
+      assert.deepEqual([await head(), s.label, s.exit], ['Could not run 1 command', 'Command failed', `The sandbox could not run it: ${words}`], String(status));
+      assert.deepEqual(results(), [`The sandbox could not run the command: ${words}`]);
       assert.equal(await retryName(), null);
     }
     await page.unroute('**/api/sandbox/run');
@@ -2037,7 +2042,8 @@ test('what the server says of a sandbox in trouble reaches the model, and in sho
     assert.deepEqual(await offered().allInnerTexts(), ['made-up.bin (2.5 MB)']);
     await page.route('**/api/sandbox/file', route => route.fulfill({ status: 403, contentType: 'application/json', body: '{}' }));
     await offered().click();
-    await toast(/^The file could not be downloaded\.$/);
+    // Changed on purpose by IMPROVE4 (note 18, recent-2): it says why, in the words of the Sleutel server.
+    await toast(/^The file could not be downloaded\. The Sleutel server refused this \(error 403\)\.$/);
   } finally { await page.unroute('**/api/sandbox/run'); await page.unroute('**/api/sandbox/file'); }
 });
 
@@ -2905,4 +2911,67 @@ for (const [what, answer, title, why, right, words] of STATUS_DOWN) test(`with $
     assert.equal(await ui.sl(() => { const c = window.__sl.current(); return c && c.private ? c.id : null; }), id, 'the private chat is still open');
     assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await stop(); }
+});
+
+/* ---------------- the words of the Sleutel server under a reply (IMPROVE4 note 18) ---------------- */
+// The Download of a file under a reply, and a command the server refused in no words of its own, say what went wrong in
+// the words of the sandbox's places (sandbox/api.js sbxWords), as the terminal and Settings › Computer do: a sign-in to
+// this site that ran out (a redirect to the sign-in page, or the API's own 401), a page of nginx in the API's place, a
+// device that is offline, the API's bare 'Server error'. Only the runner's bare 'not found' is a file that is gone; a
+// sentence of the runner is shown as it is. Seen failing before the cure: every one of those said 'The file could not be
+// downloaded.' and the 500 that the file was cleaned up (the probe recent/sbx-download-words of the review of 0cd4726);
+// the step said 'The sandbox could not run it: Server error', and so was the model told (verify1/v4-sandbox r5).
+test('the Download of a file and a command the server refused say what went wrong in the words of the Sleutel server', { skip }, async () => {
+  await stop();
+  await start();
+  const NGINX = '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>';
+  const json = (status, error) => ({ status, contentType: 'application/json', body: JSON.stringify({ error }) });
+  const SIGNED_OUT = 'You are signed out of this site. Open this site in another tab to sign in again.';
+  const NOT_RUNNING = 'This sandbox is not running, so its files cannot be fetched. A command in its chat starts it again.';
+  const TOO_LARGE = 'This file is 60 MB, more than the 50 MB that can be fetched from the sandbox. Make it smaller in the sandbox, or split it into parts.';
+  const NOT_DOWNLOADED = 'The file could not be downloaded. ';
+  try {
+    await page.click('#newChat');
+    await pick('Default');
+    await ask('run: echo words > /workspace/out/report.txt');
+    const file = offered().filter({ hasText: 'report.txt' }).last();
+    await file.waitFor();
+    const says = async () => {
+      await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+      await file.click();
+      await page.waitForFunction(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && t.textContent; }, null, { timeout: 15000, polling: 50 });
+      return page.evaluate(() => document.getElementById('toast').textContent);
+    };
+    for (const [what, answer, want] of [
+      ['a redirect to the sign-in page', { status: 302, headers: { location: 'https://signin.example.test/cdn-cgi/access/login' }, body: '' }, NOT_DOWNLOADED + SIGNED_OUT],
+      ['the API\'s own 401', json(401, 'Not signed in through Cloudflare Access'), NOT_DOWNLOADED + SIGNED_OUT],
+      ['nginx\'s 502 page', { status: 502, contentType: 'text/html', body: NGINX }, NOT_DOWNLOADED + 'The Sleutel server did not answer properly (error 502). Try again in a moment.'],
+      ['the API\'s bare 500', json(500, 'Server error'), NOT_DOWNLOADED + 'The Sleutel server did not answer properly (error 500). Try again in a moment.'],
+      ['the runner\'s not found', json(404, 'not found'), 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.'],
+      ['a sandbox that is not running', json(404, NOT_RUNNING), NOT_RUNNING],
+      ['a file too large', json(413, TOO_LARGE), TOO_LARGE]]) {
+      await page.route('**/api/sandbox/file', r => r.fulfill(answer));
+      try { assert.equal(await says(), want, what); } finally { await page.unroute('**/api/sandbox/file'); }
+    }
+    await ui.ctx.setOffline(true);
+    try { assert.equal(await says(), NOT_DOWNLOADED + 'This device is offline. Try again once it is back online.', 'offline'); } finally { await ui.ctx.setOffline(false); }
+    // With the server there again, it downloads.
+    const download = page.waitForEvent('download', { timeout: 20000 });
+    await file.click();
+    assert.equal(fs.readFileSync(await (await download).path(), 'utf8'), 'words\n');
+
+    // A command the API refused with its bare 'Server error': the step and the model get the words of the Sleutel server;
+    // one it refused in a sentence of its own keeps that sentence.
+    for (const [answer, words] of [[json(500, 'Server error'), 'The Sleutel server did not answer properly (error 500). Try again in a moment.'],
+      [json(400, 'The command is too long for the sandbox.'), 'The command is too long for the sandbox.']]) {
+      await page.route('**/api/sandbox/run', r => r.fulfill(answer));
+      try {
+        await ask('run: echo refused');
+        const [s] = await steps();
+        assert.deepEqual([await head(), s.exit], ['Could not run 1 command', 'The sandbox could not run it: ' + words], String(answer.status));
+        assert.deepEqual(results(), ['The sandbox could not run the command: ' + words], String(answer.status));
+      } finally { await page.unroute('**/api/sandbox/run'); }
+    }
+    assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await ui.ctx.setOffline(false).catch(() => {}); await stop(); }
 });

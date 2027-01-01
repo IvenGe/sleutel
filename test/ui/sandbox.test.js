@@ -62,9 +62,10 @@ test('the terminal says the answer of the sandbox was lost, or that the Sleutel 
     await page.route('**/api/sandbox/run', r => r.fulfill({ status: 502, contentType: 'text/html', body: NGINX }));
     assert.equal(await typeIn('touch /workspace/two'), '[Sleutel lost the answer of the sandbox (the Sleutel server answered 502 instead), so this command may have run]\n');
     await page.unroute('**/api/sandbox/run');
-    // Offline when it went: nothing left the device.
+    // Offline when it went: nothing left the device. Changed on purpose by IMPROVE4 (note 18, recent-5): in the words of
+    // the sandbox's places (sandbox/api.js sbxWords), which say the device is offline.
     await ui.ctx.setOffline(true);
-    assert.equal(await typeIn('touch /workspace/three'), '[the Sleutel server could not be reached]\n');
+    assert.equal(await typeIn('touch /workspace/three'), '[This device is offline. Try again once it is back online.]\n');
     await ui.ctx.setOffline(false);
     assert.doesNotMatch(await page.textContent('#pnBody .term-out'), /Failed to fetch|HTTP \d+/);
     // And with the server there again, it runs.
@@ -185,10 +186,12 @@ test('Ask about this says I tried to run this for a command that was not sent or
   await ui.say('say: a chat to ask about a command that did not run'); await ui.reply();
   await chatTerminal();
   try {
+    // Changed on purpose by IMPROVE4 (note 18, recent-5): the offline line in the words of sandbox/api.js sbxWords.
+    const OFFLINE = '[This device is offline. Try again once it is back online.]\n';
     await ui.ctx.setOffline(true);
-    assert.equal(await typeIn('touch /workspace/offline'), '[the Sleutel server could not be reached]\n');
+    assert.equal(await typeIn('touch /workspace/offline'), OFFLINE);
     await ui.ctx.setOffline(false);
-    assert.equal(await askAboutIt(), 'I tried to run this in the terminal of this chat:\n\n```console\n$ touch /workspace/offline\n[the Sleutel server could not be reached]\n```\n\n');
+    assert.equal(await askAboutIt(), 'I tried to run this in the terminal of this chat:\n\n```console\n$ touch /workspace/offline\n' + OFFLINE + '```\n\n');
     await page.fill('#input', '');
     // The setup script of the environment stopped: the command was not run.
     await page.route('**/api/sandbox/run', r => r.fulfill({ json: { setup: 'failed', step: 'setup', code: 2, log: 'npm ERR! missing script\n' } }));
@@ -250,4 +253,25 @@ test('Esc in + › Computer goes back to the + menu, also the first time after a
       await page.waitForFunction(() => !document.querySelector('.menu'), null, { timeout: 5000 });
     }
   } finally { await tab.close(); await own.stop(); }
+});
+
+// IMPROVE4 note 18 (recent-5): a command of the terminal of a chat that the API refused with its bare 'Server error' (or
+// a page in its place) prints the words of the Sleutel server (sandbox/api.js sbxWords), as the steps of a reply do; a
+// refusal in a sentence of its own keeps that sentence. Seen failing before the cure: '[Server error]' (the probe
+// verify1/v4-sandbox r5 of the review of 0cd4726).
+test('a command of the terminal that the server refused in no words of its own prints what went wrong in the words of the Sleutel server', { skip }, async () => {
+  const page = ui.page;
+  await closePanel();
+  await page.click('#newChat');
+  await ui.say('say: a chat for a terminal the server refuses'); await ui.reply();
+  await chatTerminal();
+  try {
+    await page.route('**/api/sandbox/run', r => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }));
+    assert.equal(await typeIn('touch /workspace/bare'), '[The Sleutel server did not answer properly (error 500). Try again in a moment.]\n');
+    await page.unroute('**/api/sandbox/run');
+    await page.route('**/api/sandbox/run', r => r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'The command is too long for the sandbox.' }) }));
+    assert.equal(await typeIn('touch /workspace/said'), '[The command is too long for the sandbox.]\n');
+    await page.unroute('**/api/sandbox/run');
+    assert.equal(await typeIn('echo back'), 'back\n');
+  } finally { await page.unroute('**/api/sandbox/run').catch(() => {}); await closePanel(); }
 });
