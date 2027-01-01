@@ -1308,6 +1308,45 @@ test('the chats stand under the day they were last used: Today, Previous 7 days 
   assert.deepEqual((await sidebar())['Previous 7 days'], ['Medlar three days ago'], 'the date groups again with the box empty');
 });
 
+// The check of improve2-5 (person) read the list with a screen reader: each heading (Today, Yesterday, a month) was loose
+// text between the chat buttons, and the date of a chat is said by its heading alone. The headings of the list are
+// headings of the second level (the page's first is its greeting), as a search, a label and Pinned have them too.
+test('the headings of the list are headings for a screen reader, the date groups and the rest', async () => {
+  const day = 864e5, now = Date.now();
+  const one = (id, title, t, extra = {}) => ({ id, title, updatedAt: t, createdAt: t, messages: [{ role: 'user', content: [{ type: 'text', text: title }] }], ...extra });
+  const file = { app: 'sleutel', version: 2, chats: [one('head-1', 'Rowan today', now), one('head-2', 'Rowan yesterday', now - day), one('head-3', 'Rowan pinned', now - 9 * day, { pinned: true })] };
+  await ui.page.setInputFiles('#importFile', { name: 'heads.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+  await toast(/^3 chats imported$/);
+  const heads = () => ui.page.evaluate(() => [...document.querySelectorAll('#chatList > .list-head')].map(h => [h.textContent, h.getAttribute('role'), h.getAttribute('aria-level')]));
+  await listDrawn();
+  for (const [name, role, level] of await heads()) assert.deepEqual([name, role, level], [name, 'heading', '2'], `the heading ${name}`);
+  const list = ui.page.locator('#chatList');
+  for (const name of ['Pinned', 'Today']) assert.equal(await list.getByRole('heading', { name, level: 2, exact: true }).count(), 1, name);
+  assert.ok((await heads()).some(([n]) => n === 'Yesterday') || (await heads()).some(([n]) => n === 'Previous 7 days'), 'the chat of a day ago has a date heading');
+  await search('Rowan');
+  assert.equal(await list.getByRole('heading', { name: '3 results', level: 2 }).count(), 1, 'a search');
+  await search('');
+});
+
+// The same check left the page open past midnight (Playwright's clock) and saw the chats of the day before stay under
+// Today until something drew the list again. The list follows the clock: once midnight has passed, with nothing done,
+// the chat of a moment ago is under Yesterday.
+test('once midnight has passed, the chat of a moment ago stands under Yesterday, with nothing done', async () => {
+  const u = await tab();
+  try {
+    await u.page.clock.install();                              // the clock of the page, which this test moves on (time also runs by itself)
+    await u.reload();
+    await u.sl(() => { const sl = window.__sl, at = Date.now(); sl.chats.push({ id: 'night-1', title: 'Sloe before midnight', titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'Sloe' }] }] }); sl.saveChats(); sl.renderAll(); });
+    const under = async name => Object.entries(await sidebar(u)).find(([, names]) => names.includes(name))?.[0];
+    assert.equal(await under('Sloe before midnight'), 'Today');
+    const toMidnight = await u.page.evaluate(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1) - d; });
+    await u.page.clock.fastForward(toMidnight + 2000);
+    await seen(u, 'the list drawn again after midnight', () => [...document.querySelectorAll('#chatList > .list-head')].some(h => h.textContent === 'Yesterday'));
+    assert.equal(await under('Sloe before midnight'), 'Yesterday');
+    assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await u.close(); }
+});
+
 test('the page logged no errors', () => {
   for (const u of [ui, other, phone]) if (u) assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });
