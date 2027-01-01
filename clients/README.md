@@ -760,10 +760,60 @@ and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.
 ## Android
 
 The Android app, **Sleutel client** (`io.github.ivenge.sleutel`, the same name as the Linux app id), is being built in
-steps (DESIGN device-control §6.5, step P10). **This checkout holds its first step: the Gradle project and the core**,
-every decision of the app in plain Kotlin with no Android class on its classpath, tested here on the JVM against the
-same vectors as the Go clients. The screens, the connection, the accessibility service, the notifications and Termux
-come in the next steps; until then the APK installs but does nothing of its own.
+steps (DESIGN device-control §6.5, step P10). **This checkout holds its first two steps: the core, and the app around it
+without the accessibility service.** A phone can pair, keep its connection, and run commands in Termux when the person
+allows them. **See the screen** and **Tap and type** come with the accessibility service in the next step; until then
+the phone refuses them with `the Sleutel client accessibility service is not on`, after its terms decided, and Setup
+checks says the service is missing. None of the app has run on a phone yet (there is none here): every decision it
+takes is in the core and tested on the JVM, and what only a phone shows is in the owner's checklist below.
+
+What the app does now (`android/app`, package `io.github.ivenge.sleutel`):
+
+- **Its screens**, each with `FLAG_SECURE` (black in any screenshot, Sleutel's own included): What this app is (the first
+  start; Go on or Quit), Pair, Terms, Setup checks, What Sleutel did, About, the question screen and the app's own
+  confirmation. They are plain Android views made in code; the app carries no library.
+- **Pairing** in the app's own screen first: the address and code from **Settings › Computer › Paired devices › Pair a
+  device…**, or the pairing link as the address. The app asks in its own confirmation, makes a new key in the Android
+  Keystore (EC P-256; it signs there and never leaves it), posts the pairing with its proof, shows the check code of that
+  key to compare with the page, and waits for the confirm there. A new pairing starts with everything off.
+- **The connection**: a foreground service of type `specialUse` (its property says `Keeps the connection to the user's
+  own Sleutel server, which asks to use this phone.`), holding the long-poll of PROTOCOL.md with HttpURLConnection and
+  signed headers. Its persistent notification is the indicator: its line says what Sleutel does here, its actions are
+  **Stop** (ends what runs, pauses) and **Pause**, and closing it (Android 14 and later let you) pauses and says
+  so in the design's words. **Stay connected to Sleutel** starts it again after a restart.
+- **The Terms screen** with the phone words of §1.9. A narrowing works at once, also from a notification; a widening
+  (Resume included) only in the app's own confirmation, by a real touch, never while Sleutel works here or within 30
+  seconds after. **Allow without asking until…** is offered for Run commands only, at most 24 hours; for the screen and
+  tapping it waits for the frame of the next step. The terms live in the app's private storage with an HMAC whose key
+  the Keystore holds; a file changed by another program, or one the key no longer opens, leaves everything off and
+  paused, and the app says so.
+- **Questions**: a heads-up notification on the channel **Questions from Sleutel**, whose only action is **Don't allow**
+  and whose lock-screen version says only `Sleutel asks something on this phone`. Tapping it opens the question screen,
+  which needs an unlocked phone and holds the whole question (§1.6) with **Allow once**, **Allow this chat for 15
+  minutes** and **Don't allow**. Its buttons act only on a real touch they saw themselves (never `performClick`, never
+  while covered, never in their first second; hidden from other accessibility services on Android 14 and later). No
+  answer in time is a No; the page's Stop closes the question.
+- **Commands** through Termux's RUN_COMMAND intent with the core's extras and wrapper; the result comes back through a
+  PendingIntent to the app's own receiver (stdout and stderr up to Termux's 100 KB, the exit code), then the output limits
+  of the desktop client. The time limit and Stop send the second intent that ends the command's group. No Termux, or no
+  permission to send it commands, refuses the job with `no-termux` and the design's words; an error of Termux that is no
+  refusal fails the job with Termux's own words.
+- **What Sleutel did**: the log on this phone only, newest first, with **Leave typed text out of this log** and **Clear
+  the log** (asked first). **Unpair this phone…** (asked first) tells the server, deletes the Keystore key, and says to
+  unpair it in Sleutel too when the server could not be reached.
+- **Setup checks**: Termux and its permission, **Allow restricted settings** (Android 13 and later), the accessibility
+  service, notifications and the battery, each done or not with a button to the right place. What Android asks itself
+  (the Termux permission, notifications on Android 13 and later, the battery) is asked in Android's own dialog; the app
+  never goes around it.
+- **The manifest asks for no more than the design names**: `INTERNET`, `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`
+  and `com.termux.permission.RUN_COMMAND`, and it may see one package, Termux. Only the launcher screen is open to other
+  apps; no screen shows over the lock screen. `ManifestTest` checks all of this, and that no notification can say Allow.
+
+Not yet on the phone: the accessibility service (See the screen, Tap and type, the frame, blanked apps: the next step);
+**Make a new key** and the rotation every 90 days (§3.4), so the key lasts until the phone is unpaired; and a Sleutel
+reached over `http://`: Android lets an app reach only `https://` servers unless it asks for more, which this app does
+not, so Pair says `Android lets this app reach Sleutel only over https. Use the https address of your Sleutel.`
 
 What the core holds (`android/core`, package `io.github.ivenge.sleutel.core`):
 
@@ -812,8 +862,10 @@ The design's steps (§1.2): install the APK (Android asks to allow **Install unk
 commands**, install Termux (F-Droid or GitHub), set `allow-external-apps=true` in `~/.termux/termux.properties` and
 allow **App info › Permissions › Additional permissions › Run commands in Termux environment** for Sleutel client; for
 **See the screen** and **Tap and type**, first **App info › ⋮ › Allow restricted settings** (Android 13 and later), then
-**Settings › Accessibility › Sleutel client**; allow notifications; and leave the app out of battery optimisation. The
-app's setup screens, which come with the next step, show which of these are done.
+**Settings › Accessibility › Sleutel client** (with the next step); allow notifications; and leave the app out of battery
+optimisation. **Setup checks** in the app shows which of these are done and opens the right place for each. Then
+**Pair** with the address and code from Sleutel, compare the check code, confirm in Sleutel, and turn on in **Terms**
+what Sleutel may do.
 
 ### Building
 
@@ -832,7 +884,7 @@ differs when the key is made per build.
 Its dependencies, all named here with their versions: the build's Gradle 8.14.3 (the wrapper, pinned with its
 sha256), the Android Gradle Plugin 8.13.2 (`com.android.application`, and `com.android.lint` for the core), Kotlin
 2.4.21 (`org.jetbrains.kotlin.android`, `org.jetbrains.kotlin.jvm`, and its standard library in the app), and for the
-tests JUnit 4.13.2. Nothing else: no Google services, no AndroidX library yet, no JSON library (the core reads and
+tests JUnit 4.13.2. Nothing else, in the app as in the core: no Google services, no AndroidX library, no JSON library (the core reads and
 writes JSON itself, so the tests run exactly the phone's code; Android's `org.json` is a stub in JVM tests).
 
 ### The owner's checklist (P10)
@@ -851,10 +903,34 @@ The checklist of the design's step P10, word for word; none of it can run here (
   - the connection survives Doze for an hour with the battery exemption;
   - a reboot with Stay connected.
 
-What else only a phone shows, for the same run: the names of Termux's extras and result keys as Termux reads them
-(`Termux.kt`); that `~/.sleutel` exists before the first command (the core gives `Termux.prepare()` for the setup screen to send); that
-Termux keeps the end of an output past 100 KB; and that the question screen's rule drops a touch another accessibility
-service sent (`QuestionGate`, MotionEvent flag 0x800).
+What else only a phone shows, for the same run:
+
+- the names of Termux's extras and result keys as Termux reads them (`Termux.kt`); that the folder `~/.sleutel`, which
+  the app makes before the first command of each start, is there; that Termux keeps the end of an output past 100 KB;
+- that Android lets the connection start Termux's service from the background, and what the app says when it does not
+  (`Android did not let Sleutel client start Termux: …`);
+- that the question screen drops a touch another accessibility service sent (`QuestionGate`, MotionEvent flag 0x800)
+  and one through a window over it, and does nothing on a key or an accessibility click;
+- that every screen is black in a screenshot and in the list of recent apps;
+- the question's heads-up notification and its lock-screen text, Don't allow from the notification, and that no answer
+  in time is a No;
+- that the key is made in the Keystore (and in its secure hardware where the phone has it), that pairing shows its check
+  code as the page does, and that Unpair deletes it;
+- that the terms file changed by hand (`adb` on a debug build) leaves everything off and paused;
+- that after a reboot with Stay connected off the connection stays off.
+
+The texts the app says where the design gives no words of its own, in `android/core/.../Texts.kt`, `TermsChange.kt`,
+`Agent.kt` and `Client.kt`, for the owner to change in one place: the channels **Connection to Sleutel** and **What
+Sleutel did**; `Pair this phone with your Sleutel`, its labels (`Address of your Sleutel`, `Pairing code`, `Name of
+this phone`), `Or paste the pairing link as the address.` and `In Sleutel: Settings › Computer › Paired devices › Pair a
+device…`; `This phone is not paired with a Sleutel.`; the https sentence above; `Change what Sleutel may do on this phone?` with **Allow** and
+**Cancel**; `The terms were not changed.`; `Widen the terms in the app.`; `Wait until Sleutel is done here (or stop it
+in its notification), then change this.`; `Sleutel cannot show here when it acts, so it does not see the screen without
+asking.` (and `… tap and type …`); `Sleutel ran “…” for “…” (allowed until …).`; `Unpair this phone from …?`; `Clear the
+log of what Sleutel did on this phone?`; `Leave typed text out of this log`; `Nothing yet.`; the Setup words **Done**,
+**Not set up** and **Set up**; `Android did not let Sleutel client start Termux: …`; and the desktop's error texts said
+of the phone (`Sleutel at … refused this phone's request. If this goes on, unpair it and pair it again.` and the others
+of `Answers.text`).
 
 ## The command line
 
