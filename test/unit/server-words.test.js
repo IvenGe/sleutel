@@ -120,3 +120,34 @@ test('api() puts the server\'s words of a failure on the error as said, and keep
     e = await fail(); assert.deepEqual([e.status, e.said, e.page], [404, undefined, undefined], 'JSON without a string error says nothing either, and is no page');
   } finally { globalThis.fetch = had; }
 });
+
+// The other calls of the page to the Sleutel server carry its words the same way (IMPROVE3 note 9): paired/api.js
+// pairedCall, the routes of Settings › Paired devices, and the post of paired/run.js, which sends a job to a device. Both
+// keep the message they had; said is the server's own text, and an answer that is no JSON (a page of nginx or
+// Cloudflare) is a page, so that serverWords can tell the two apart there too.
+const PAIRED_API = path.join(__dirname, '..', '..', 'web', 'app', 'paired', 'api.js');
+const PAIRED_RUN = path.join(__dirname, '..', '..', 'web', 'app', 'paired', 'run.js');
+test('pairedCall and the post of paired/run.js put the server\'s words of a failure on the error as said', async () => {
+  const { pairedCall } = await import(pathToFileURL(PAIRED_API).href), { actOnDevice } = await import(pathToFileURL(PAIRED_RUN).href);
+  const { serverWords } = await load();
+  const had = globalThis.fetch, json = (status, o) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
+  const PAUSED = 'You paused every device. Resume them in Settings › Paired devices first.';
+  const answers = [json(409, { error: PAUSED }), json(500, { error: 'Server error' }), new Response('<h1>429 Too Many Requests</h1>', { status: 429, headers: { 'content-type': 'text/html' } }),
+    json(409, { error: PAUSED }), new Response('<h1>429 Too Many Requests</h1>', { status: 429, headers: { 'content-type': 'text/html' } })];
+  globalThis.fetch = async () => answers.shift();
+  try {
+    let e = await pairedCall('rename', { device: 'pd-0000000000000000', name: 'Desk' }).then(() => null, x => x);
+    assert.deepEqual([e.message, e.status, e.said, e.page], [PAUSED, 409, PAUSED, undefined], 'pairedCall: a refusal in words');
+    assert.equal(serverWords(e), PAUSED);
+    e = await pairedCall('rename', {}).then(() => null, x => x);
+    assert.deepEqual([e.status, e.said], [500, 'Server error']);
+    assert.equal(serverWords(e), 'The Sleutel server did not answer properly (error 500). Try again in a moment.');
+    e = await pairedCall('rename', {}).then(() => null, x => x);
+    assert.deepEqual([e.status, e.said, e.page], [429, undefined, true], 'pairedCall: a page of nginx');
+    const act = () => actOnDevice({ id: 'pd-0000000000000000' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'uptime', timeout: 10 } }, new AbortController().signal).then(() => null, x => x);
+    e = await act();
+    assert.deepEqual([e.message, e.said], [PAUSED, PAUSED], 'the act: a refusal in words');
+    e = await act();
+    assert.deepEqual([e.notOurs, e.status, e.said, e.page], [true, 429, undefined, true], 'the act: a page of nginx before the API');
+  } finally { globalThis.fetch = had; }
+});

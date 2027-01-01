@@ -11,7 +11,8 @@ const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Who
 
 // A route of the page. Gives the answer, or throws with the server's own words (they are written for people: 'You made
 // 10 pairing codes in the last hour…') and the status; a sign-in that ran out counts as a failure like any other here.
-// A full disk has words of the page's own.
+// A full disk has words of the page's own. The server's own text goes along as said, and an answer that is no JSON (a
+// page of nginx or Cloudflare) is a page, as core/server.js api() has them, for serverWords to read.
 export async function pairedCall(route, body = {}) {
   let res;
   try {
@@ -19,7 +20,10 @@ export async function pairedCall(route, body = {}) {
       headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) });
   } catch { throw failed(0); }
   const j = await res.json().catch(() => null);
-  if (!res.ok || !j || typeof j !== 'object') throw Object.assign(failed(res.status), res.status === 507 ? { message: NO_ROOM } : j && typeof j.error === 'string' ? { message: j.error } : {});
+  if (!res.ok || !j || typeof j !== 'object') {
+    const said = j && typeof j === 'object' && typeof j.error === 'string' ? { said: j.error } : j ? {} : { page: true };
+    throw Object.assign(failed(res.status), said, res.status === 507 ? { message: NO_ROOM } : said.said ? { message: said.said } : {});
+  }
   return j;
 }
 

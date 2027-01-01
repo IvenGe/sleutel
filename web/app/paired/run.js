@@ -21,9 +21,10 @@ async function post(route, body, signal) {
   try { j = await res.json(); } catch {
     if (signal && signal.aborted) throw Object.assign(aborted(), { inBody: true });
     if (res.ok) throw Object.assign(new Error('its answer came back cut off'), { cut: true });
-    throw Object.assign(new Error(`the Sleutel server answered ${res.status}`), { notOurs: true, status: res.status });
+    throw Object.assign(new Error(`the Sleutel server answered ${res.status}`), { notOurs: true, page: true, status: res.status });
   }
-  if (!res.ok || !j || typeof j !== 'object') throw new Error(j && typeof j.error === 'string' ? j.error : `the Sleutel server answered ${res.status}`);
+  // said: the server's own text of a refusal, as core/server.js api() gives it, for serverWords to read.
+  if (!res.ok || !j || typeof j !== 'object') throw Object.assign(new Error(j && typeof j.error === 'string' ? j.error : `the Sleutel server answered ${res.status}`), j && typeof j.error === 'string' ? { said: j.error } : {});
   return j;
 }
 // A reference of one act, 24 hex characters, made by the page (design device-control 1.10): a Stop names the job by it
