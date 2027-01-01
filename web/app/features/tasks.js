@@ -278,9 +278,13 @@ function lastRun(t) {
   return r ? `Last run${when}: ${r}` : '';
 }
 
+// Open chat: the chat of the task, once a run made it. A task that ran and whose chat is not here (deleted here or on
+// another device) says so, and where it can be had back; its next run starts it again (api/lib/tasks.js adds to the
+// chat of its id). A run shows in the task as its chat, its last result or its history.
+const hasRun = t => !!t.chatId || runsOf(t).length > 0 || /^(ok$|error: )/.test(String(t.lastResult || ''));
 const openTaskChat = t => {
   const c = app.chats.find(x => x.id === t.chatId);
-  if (!c) { toast('The chat appears after the first run.'); return; }
+  if (!c) { toast(hasRun(t) ? 'The chat of this task was deleted. Its next run starts it again; until then you can restore it from Settings › Data controls › Deleted chats.' : 'The chat appears after the first run.'); return; }
   openChat(c.id); closeTo($('settings'), $('input'));            // the focus goes to its message box
 };
 // Pause and Resume do what the row said, whatever another device did with the task since the row was drawn.
@@ -302,15 +306,35 @@ async function deleteTask(t) {
   toast('Task deleted'); again(next);
   return 'deleted';
 }
+// Why Run now did not start a run, when the server did not say it started: a task another device deleted (404), a
+// press the page cannot tell reached the server (no answer: the connection, or a page of nginx or Cloudflare of 500 or
+// more in the place of the server's, which may come after the server started it), a sign-in to this site that ran out,
+// or the server's refusal. Offline, nothing left this device.
+const GONE_TASK = 'This task was deleted on another device.';
+function notStarted(e) {
+  const status = e && Number.isInteger(e.status) ? e.status : 0, offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (status === 404) return GONE_TASK;
+  if (e && e.auth) return serverWords(e);
+  if ((!status && !(e && e.noApi)) || (e && e.page && status >= 500)) {
+    if (!status && offline) return serverWords(e);
+    return `${!status ? 'The Sleutel server could not be reached' : `The Sleutel server did not answer properly (error ${status})`}, so it is not known whether the task started. Its row shows the last run once the server answers.`;
+  }
+  return 'The task did not start. ' + serverWords(e);
+}
 // The server runs it in the background; its row says Running… until the run has ended, and a toast says how it went.
+// Once the server said it started, a poll of the list that fails leaves it running there: the toast says so.
 async function runNow(t, b) {
   if (isRunning(t)) return;
   running.add(t.id);
   if (b) markRunning(b, t);
+  let started = false, told = false, next = runId(t.id);
   try {
-    const r = await SYNC.api('POST', `/tasks/${t.id}/run`, {});
+    let r;
+    try { r = await SYNC.api('POST', `/tasks/${t.id}/run`, {}); }
+    catch (e) { if (e && e.status === 404) next = nextTo(t.id); throw e; }
     if (r && r.started === false) toast('The task did not run: encryption is on.');
     else {
+      started = true;
       let x = null;
       for (let k = 0; k < 60; k++) {
         await new Promise(ok => setTimeout(ok, k < 5 ? 1000 : 4000));
@@ -321,11 +345,12 @@ async function runNow(t, b) {
       toast(!x || goingOn(x) ? 'Still running. The result will appear in the chat of the task.'
         : x.lastResult === 'ok' ? 'Done. The result is in the chat of the task.'
         : Number.isFinite(x.retryAt) ? `The task failed: ${ended(why)} It tries again ${atText(x.retryAt)}.` : `The task failed: ${why}`);
+      told = true;
       await SYNC.pull();
     }
-  } catch { toast('The server could not be reached.'); }
+  } catch (e) { if (!told) toast(started ? 'Still running. The result will appear in the chat of the task.' : notStarted(e)); }
   running.delete(t.id);
-  again(runId(t.id));
+  again(next);
 }
 
 /* ---- the editor ---- */

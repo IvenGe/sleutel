@@ -1213,3 +1213,78 @@ test('a save of the list the server has no room for says so, and the editor keep
   } finally { await page.unroute(TASKS, full); }
   assert.deepEqual((await tasks()).map(t => [t.title, t.enabled]), [['Full disk', true]]);
 });
+
+/* ================= IMPROVE3 note 15: Run now and Open chat say what happened (c2, errors-7, errors-8) ================= */
+
+// Once the server answered that the run started, a poll of the list that fails (the network went for a moment) does not
+// make it a run that could not start: the run goes on at the server, and the toast says so. Before IMPROVE3 it said
+// 'The server could not be reached.'.
+test('Run now whose poll of the list fails once the run started says it is still running', async () => {
+  await list([task('task-polled', 'Polled', { prompt: 'say: Polled well.', web: false })]);
+  door.shut();
+  try {
+    await page.route(TASKS, r => (r.request().method() === 'GET' ? r.abort() : r.fallback()), { times: 1 });
+    await page.click('#taskRun-task-polled');
+    await until(() => door.waiting.length === 1, 'the request of the task for the model');
+    await toast(/^Still running\. The result will appear in the chat of the task\.$/);
+  } finally { door.open(); }
+  await until(async () => (await tasks())[0].lastResult === 'ok', 'the run to end at the server');
+});
+
+// A task another device deleted: Run now says so, and the list is drawn again without it. Before IMPROVE3 it said 'The
+// server could not be reached.' and the row stayed.
+test('Run now of a task deleted on another device says so, and its row goes', async () => {
+  await list([task('task-gone', 'Gone check', { web: false }), task('task-stays', 'Stays', { web: false })]);
+  await api('PUT', '/tasks', { tasks: [task('task-stays', 'Stays', { web: false })] });      // another device deletes it
+  await page.click('#taskRun-task-gone');
+  await toast(/^This task was deleted on another device\.$/);
+  await seen('the row gone', () => !document.getElementById('taskRun-task-gone') && !!document.getElementById('taskRun-task-stays'));
+  assert.deepEqual((await rows()).map(r => r.name), ['Stays']);
+});
+
+// The press of Run now whose request got no answer: the page cannot tell whether the server had it, so it says so, and
+// where the person sees how it went. Offline, nothing left this device, and it says so.
+test('Run now whose request got no answer says it is not known whether the task started; offline, that the device is offline', async () => {
+  await list([task('task-unknown', 'Unknown', { web: false })]);
+  const RUN = /\/api\/tasks\/task-unknown\/run$/;
+  await page.route(RUN, r => r.abort('connectionreset'), { times: 1 });
+  await page.click('#taskRun-task-unknown');
+  await toast(/^The Sleutel server could not be reached, so it is not known whether the task started\. Its row shows the last run once the server answers\.$/);
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-unknown'); return !!b && !b.hasAttribute('aria-disabled'); });
+  await ui.ctx.setOffline(true);
+  try {
+    await page.click('#taskRun-task-unknown');
+    await toast(/^This device is offline\. Try again once it is back online\.$/);
+  } finally { await ui.ctx.setOffline(false); }
+  await list();                                          // offline, the list could not be drawn again after the press
+  await page.route(RUN, r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' }), { times: 1 });
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-unknown'); return !!b && !b.hasAttribute('aria-disabled'); });
+  await page.click('#taskRun-task-unknown');
+  await toast(/^You are signed out of this site\. Reload the page to sign in again\.$/);
+  await page.route(RUN, r => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }), { times: 1 });
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-unknown'); return !!b && !b.hasAttribute('aria-disabled'); });
+  await page.click('#taskRun-task-unknown');
+  await toast(/^The task did not start\. The Sleutel server did not answer properly \(error 500\)\. Try again in a moment\.$/);
+});
+
+// The chat of a task that ran was deleted: Open chat says so, and where to get it back; a task that never ran keeps its
+// words. Before IMPROVE3 it said 'The chat appears after the first run.' of a task that had run.
+test('Open chat of a task whose chat was deleted says so and where to restore it; one that never ran keeps its words', async () => {
+  await list([task('task-daily', 'Daily notes', { prompt: 'say: Notes of the day.', web: false }), task('task-new', 'Never ran', { web: false })]);
+  await page.click('#taskRun-task-daily');
+  await toast(/^Done\. The result is in the chat of the task\.$/);
+  const id = (await tasks()).find(t => t.id === 'task-daily').chatId;
+  await until(() => page.evaluate(i => window.__sl.app.chats.some(c => c.id === i), id), 'the chat of the task here');
+  await page.evaluate(() => document.getElementById('settings').close());
+  // ⋯ › Delete, as the person does it, and the Undo runs out.
+  await page.evaluate(async i => { const m = await import('/app/ui/chat-menu.js'); m.deleteEntry(window.__sl.app.chats.find(c => c.id === i)).run(); }, id);
+  await sleep(300);
+  if (await page.evaluate(() => document.getElementById('confirm').open)) await page.click('#cfYes');
+  await page.evaluate(async () => (await import('/app/ui/toast.js')).endUndo(true));
+  await until(() => page.evaluate(i => !window.__sl.app.chats.some(c => c.id === i), id), 'the chat gone here');
+  await list();
+  await menu('task-daily', 'Open chat');
+  await toast(/^The chat of this task was deleted\. Its next run starts it again; until then you can restore it from Settings › Data controls › Deleted chats\.$/);
+  await menu('task-new', 'Open chat');
+  await toast(/^The chat appears after the first run\.$/);
+});
