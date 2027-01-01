@@ -6,9 +6,11 @@
 //	sleutel-sign manifest <version> <released> <manifest> <file…> writes manifest.json with the sha256 of each file
 //	sleutel-sign sign <private key file> <manifest>               writes <manifest>.sig
 //	sleutel-sign verify <public key> <manifest> [--files]         checks <manifest>.sig, and with --files each file's sum
+//	                                                              and that each archive holds what Update takes out of it
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -61,6 +63,11 @@ func check(b []byte) (Manifest, error) {
 		if !name.MatchString(f) || !sum.MatchString(s) {
 			return m, fmt.Errorf("%q: a file of the release is a plain name with the sha256 of its bytes in hex", f)
 		}
+	}
+	// What is signed is what sleutel-sign manifest writes, byte for byte: a key twice, a key of another case, another
+	// field or other white space would let the list a person reads differ from the list a client reads.
+	if canon, err := json.MarshalIndent(m, "", "  "); err != nil || !bytes.Equal(append(canon, '\n'), b) {
+		return m, errors.New("the manifest is not as sleutel-sign manifest writes it: write it anew with sleutel-sign manifest over your own files")
 	}
 	return m, nil
 }
@@ -123,10 +130,11 @@ func runArgs(args []string, out io.Writer) error {
 			m.Files[filepath.Base(p)] = s
 		}
 		b, _ := json.MarshalIndent(m, "", "  ")
+		b = append(b, '\n')
 		if _, err := check(b); err != nil {
 			return err
 		}
-		return os.WriteFile(args[3], append(b, '\n'), 0o644)
+		return os.WriteFile(args[3], b, 0o644)
 	case args[0] == "sign" && len(args) == 3:
 		priv, err := readKey(args[1])
 		if err != nil {
@@ -174,9 +182,13 @@ func runArgs(args []string, out io.Writer) error {
 			}
 			sort.Strings(names)
 			for _, f := range names {
-				got, err := fileSum(filepath.Join(filepath.Dir(args[2]), f))
+				p := filepath.Join(filepath.Dir(args[2]), f)
+				got, err := fileSum(p)
 				if err != nil || got != m.Files[f] {
 					return fmt.Errorf("%s does not match the manifest", f)
+				}
+				if err := checkArchive(f, p); err != nil {
+					return err
 				}
 			}
 			fmt.Fprintf(out, "%d files match.\n", len(names))
