@@ -1992,15 +1992,15 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 @media (forced-colors:active){.pasted-fold > summary:focus-visible{outline-color:Highlight}}
 /* An empty Send (ui/composer.js syncSend) is marked aria-disabled and keeps the focus: it looks as the disabled Send
    looked (its colours at 30 % over the box; an opacity would fade its focus ring as well), and does not press in; in
-   forced colours its arrow is GrayText. Many attachments scroll within a strip of their own, at most 30 % of the window and
-   168 px (88 px, two rows, in a window no higher than 500 px: a phone held sideways, the keyboard up), so the message
-   box, Send and the conversation stay in sight; 3 px of padding around them (outside those heights) keeps the focus
-   ring of a chip's button whole. */
+   forced colours its arrow is GrayText. Many attachments scroll within a strip of their own, at most 30 % of the window
+   and 168 px (66 px in a window no higher than 500 px: a phone held sideways, the keyboard up; one row and the top of
+   the next, so that it is seen that there are more), so the message box, Send and the conversation stay in sight; 3 px
+   of padding around them (outside those heights) keeps the focus ring of a chip's button whole. */
 #send[aria-disabled="true"]{cursor:default;background:color-mix(in srgb,var(--accent) 30%,var(--surface));color:color-mix(in srgb,var(--accent-ink) 30%,var(--surface))}
 @media (forced-colors:active){#send[aria-disabled="true"]{color:GrayText}}
 #send[aria-disabled="true"]:active{transform:none}
 .chips{max-height:calc(min(30dvh,168px) + 6px);overflow-y:auto;overscroll-behavior:contain;padding:3px;margin:-3px -3px 7px}
-@media (max-height:500px){.chips{max-height:calc(88px + 6px)}}
+@media (max-height:500px){.chips{max-height:calc(66px + 6px)}}
 </style>
 </head>
 <body>

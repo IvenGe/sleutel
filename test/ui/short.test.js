@@ -184,10 +184,12 @@ test('the button to the latest message follows a window that gets short and tall
 });
 
 // IMPROVE4 note 20 (gui-2 of the review of 0cd4726): many attachments no longer push the message box out of the window.
-// The chips scroll within a strip of their own (at most 30 % of the window and 168 px, 88 px in a window no higher than
+// The chips scroll within a strip of their own (at most 30 % of the window and 168 px, 66 px in a window no higher than
 // 500 px), so the conversation keeps its room, the box and Send stay in sight, and Tab still reaches every Remove, which
 // scrolls into view. Seen failing at 5a0c459: ten chips took 472 px, the conversation had 0 px at 390x450, and the box
-// and Send were out of the window (probe z20 of the review).
+// and Send were out of the window (probe z20 of the review). In the fix round of the step the strip of a short window
+// shows one row and the top of the next, so that it is seen that there are more: with two whole rows (88 px) nothing
+// showed that eight more files were there (probe p2 of the check of the step: {wholeChips:2, chipsCutAtBottom:0}).
 test('ten attachments scroll within their strip: the conversation keeps its room and the box and Send stay in sight', async () => {
   for (const vp of [{ width: 390, height: 450 }, { width: 844, height: 390 }]) {
     const ui = await open(app, { viewport: vp, context: TOUCH }), page = ui.page;
@@ -198,6 +200,10 @@ test('ten attachments scroll within their strip: the conversation keeps its room
       await page.focus('#input'); await sleep(200);
       const m = await page.evaluate(() => { const c = document.getElementById('chips'); return { scrolls: c.scrollHeight > c.clientHeight, chips: c.clientHeight, thread: document.getElementById('scroll').clientHeight }; });
       assert.ok(m.scrolls, `${vp.width}x${vp.height}: the chips scroll within themselves ${JSON.stringify(m)}`);
+      // A chip shows in part at the foot of the strip: there are more below it.
+      const cut = await page.evaluate(() => { const c = document.getElementById('chips'), b = c.getBoundingClientRect().bottom - c.clientTop;
+        return [...c.querySelectorAll('.chip')].filter(x => { const r = x.getBoundingClientRect(); return r.top < b - 4 && r.bottom > b + 1; }).length; });
+      assert.ok(cut > 0, `${vp.width}x${vp.height}: a chip shows in part at the foot of the strip, so it is seen that there are more`);
       assert.ok(m.thread >= 80, `${vp.width}x${vp.height}: the conversation has ${m.thread} px`);
       assert.ok(await inWindow(page, '#input') && await inWindow(page, '#send'), `${vp.width}x${vp.height}: the message box and Send are in the window`);
       // Tab from the first Remove reaches each of them, and each comes into view in the strip as it gets the focus.
