@@ -1,0 +1,4 @@
+[
+ {"from":"IMPROVE4 step 5 recheck-2 (nit)","what":"web/app/sandbox/agents.js: after a Look for agent programs that could not ask the sandbox computer, the heading still reads 'Agent programs (0)'. Before any look the count is left out (null); a failed look knows no more, so leave the count out (or null) after a failed look too."},
+ {"from":"IMPROVE4 step 5 notDone","what":"core/sync.js restoreJob maps any non-200 answer of the batch to 'offline', so a 502 while restoring a deleted chat reads as 'could not be reached'. Give the status through so features/trash.js WHY says serverWords of it."}
+]
