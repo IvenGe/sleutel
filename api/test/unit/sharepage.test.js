@@ -87,6 +87,23 @@ test('a copy with an end says in its footer until when it works', () => {
   assert.ok(html.includes('<footer>A read-only copy of a chat with AI. Answers can contain mistakes. This link works until 22 January 2026.</footer>'), html.slice(-300));
 });
 
+// The server can run in any time zone: the API in Docker and in the tests runs in UTC, one started by hand in the zone
+// of its machine. The page writes its days on the calendar of UTC all the same: 12:00 UTC is already the next day at
+// +12 and further east, and 23:30 UTC is in Brussels.
+test('the days on the page do not hang on the time zone the server runs in', () => {
+  const was = process.env.TZ;
+  try {
+    for (const tz of ['UTC', 'Europe/Brussels', 'America/Los_Angeles', 'Pacific/Pago_Pago', 'Asia/Tokyo', 'Pacific/Auckland', 'Pacific/Kiritimati']) {
+      process.env.TZ = tz;
+      for (const [at, day] of [[Date.UTC(2026, 0, 15, 12), '15 January 2026'], [Date.UTC(2026, 0, 15, 23, 30), '15 January 2026'], [Date.UTC(2026, 0, 15, 0, 30), '15 January 2026']]) {
+        const html = sharePage({ ...share({ title: 'T', messages: [] }, at), endsAt: at + 7 * 864e5 });
+        assert.ok(html.includes(`<span>Shared with Sleutel · ${day}</span>`), `${tz}, ${new Date(at).toISOString()}: ${html.slice(html.indexOf('<header>'), html.indexOf('</header>'))}`);
+        assert.ok(html.includes('This link works until 22 January 2026'), `${tz}, ${new Date(at).toISOString()}: ${html.slice(html.indexOf('<footer>'))}`);
+      }
+    }
+  } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
+});
+
 test('a copy without one keeps the footer of today', () => {
   const html = sharePage(share({ title: 'T', messages: [] }));
   assert.ok(html.includes('<footer>A read-only copy of a chat with AI. Answers can contain mistakes.</footer>'));
