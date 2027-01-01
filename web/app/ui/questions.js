@@ -18,7 +18,9 @@ function startOf(m) {
   const t = plainText(m).replace(/\s+/g, ' ').trim() || files.join(', ') || 'A question without text';
   return t.length > SHOWN ? t.slice(0, SHOWN).trimEnd() + '…' : t;
 }
-export const questionsEntry = c => (c && c.id === app.currentId ? { label: 'Questions in this chat', icon: I.list, dialog: true, run: openQuestions } : null);
+// The list icon is drawn 17 px wide elsewhere; in the menu of a chat it takes the 16 px of the other lines.
+const ICON = I.list.replace('width="17" height="17"', 'width="16" height="16"');
+export const questionsEntry = c => (c && c.id === app.currentId ? { label: 'Questions in this chat', icon: ICON, dialog: true, run: openQuestions } : null);
 function openQuestions() {
   const c = current();
   if (!c) return;

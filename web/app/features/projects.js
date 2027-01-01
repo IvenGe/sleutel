@@ -163,10 +163,12 @@ export function openProjectMenu() {
 // a check, Remove from project takes it out, and New project… makes one and puts the chat in it. Each acts on the chat by
 // its id. Esc closes it and gives the focus back to where the chat's menu was opened from, as Project files of a project's
 // row does. A private chat is kept nowhere, so it has no such line.
+// The folder is drawn 17 px wide elsewhere; in the menu of a chat it takes the 16 px of the other lines (ui/chat-menu.js).
+const MENU_FOLDER = I.folder.replace('width="17" height="17"', 'width="16" height="16"');
 export function moveEntry(c) {
   if (!c || c.private) return null;
   const now = () => app.chats.find(x => x.id === c.id) || c, pr = projectById(now().projectId);
-  return { label: 'Move to project', sub: pr ? pr.name : '', icon: I.folder, menu: true, run: () => openMoveMenu(c.id) };
+  return { label: 'Move to project', sub: pr ? pr.name : '', icon: MENU_FOLDER, menu: true, run: () => openMoveMenu(c.id) };
 }
 function openMoveMenu(chatId) {
   const pk = heldPick(), title = $('topTitleBtn'), at = pk && pk.anchor && pk.anchor.isConnected ? pk.anchor : title;
