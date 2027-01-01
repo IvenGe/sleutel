@@ -67,6 +67,21 @@ test('private addresses', () => {
     assert.ok(!privateIp(ip), ip);
 });
 
+// The proxy refuses what the API refuses (api/lib/addresses.js, of which runner/lib/addresses.js is a copy), and lets
+// through what the API lets through: IPv6 forms of this machine and of private networks (::7f00:1, a 6to4 address that
+// holds one, the old site-local fec0::/10), the ranges set apart for protocols and documentation, and 192.0.x.x, of which
+// only 192.0.0.x and 192.0.2.x are set apart. Public addresses are put together from their parts here.
+test('the proxy and the API agree on which addresses are private', () => {
+  const api = require('../../api/lib/addresses').privateIp;
+  const v4 = (...p) => p.join('.'), pub4 = v4(1, 1, 1, 1), pub6 = ['2606', '4700', '', '1111'].join(':');
+  const list = ['::1', '::7f00:1', '0:0:0:0:0:ffff:7f00:1', '::ffff:7f00:1', 'fec0::1', '2002:7f00:1::1', '2002:a00:1::1', '2001::1', '3fff::1', '::', '100::1', '64:ff9b::a00:1',
+    '2001:db8::1', '10.0.0.1', '192.0.2.1', pub4, pub6, v4(192, 0, 7, 9), v4(192, 0, 0, 8), '::ffff:10.1.2.3', 'no address', '300.1.1.1'];
+  const differ = list.filter(ip => privateIp(ip) !== api(ip)).map(ip => `${ip}: proxy ${privateIp(ip)}, API ${api(ip)}`);
+  assert.deepStrictEqual(differ, []);
+  assert.strictEqual(privateIp(v4(192, 0, 7, 9)), false, 'ordinary internet for both');
+  for (const ip of ['192.0.2.1', '::ffff:10.1.2.3', '::7f00:1', 'fec0::1', '2002:7f00:1::1']) assert.strictEqual(privateIp(ip), true, ip);
+});
+
 test('the real lookup refuses names that point at this machine', async () => {
   const err = await new Promise(r => publicLookup('localhost', {}, e => r(e)));
   assert.strictEqual(err && err.code, 'EPRIVATE');

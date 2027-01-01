@@ -21,19 +21,10 @@ const path = require('path');
 const { REGISTRIES, parseRule, matcher } = require('./lib/hosts');
 
 /* ---------------- only public addresses ---------------- */
-// The same check as in api/lib/addresses.js: nothing on this server, in Docker or on a private network.
-function privateIp(ip) {
-  if (net.isIPv6(ip)) {
-    const v = ip.toLowerCase();
-    if (v.startsWith('::ffff:')) return privateIp(v.slice(7));
-    return v === '::' || v === '::1' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || /^ff/.test(v) || v.startsWith('64:ff9b:') || v.startsWith('2001:db8') || v.startsWith('100::');
-  }
-  const p = ip.split('.').map(Number);
-  if (p.length !== 4 || p.some(n => !(n >= 0 && n <= 255))) return true;
-  const [a, b] = p;
-  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19)) || (a === 192 && b === 88 && p[2] === 99);
-}
+// The check of the API itself: lib/addresses.js is a copy of api/lib/addresses.js (this image holds runner/ only, and
+// test/unit/addresses.test.js keeps the two the same), so the proxy refuses what the API refuses: nothing on this
+// server, in Docker or on a private network, in whatever form it is written.
+const { privateIp } = require('./lib/addresses');
 // The address is checked at the moment of connecting, so a name that changes its answer (DNS rebinding) cannot slip through.
 function publicLookup(host, opts, cb) {
   if (typeof opts === 'function') { cb = opts; opts = {}; }
