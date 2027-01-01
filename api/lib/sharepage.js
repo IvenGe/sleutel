@@ -31,9 +31,11 @@ function mdHtml(md) {
 // The days on the page are those of UTC, the calendar the server keeps its moments on, whatever time zone the server
 // runs in: the page looks the same from every server, and says nothing of where the person who shared it lives.
 const dayUtc = t => new Date(t).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' });
-// A link with an end says on its page until when it works, so that whoever keeps the address knows; one until stopped
-// says nothing about it.
-const until = sh => (Number.isFinite(sh.endsAt) ? ` This link works until ${esc(dayUtc(sh.endsAt))}.` : '');
+const hourUtc = t => { const d = new Date(t), two = n => String(n).padStart(2, '0'); return `${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`; };
+// A link with an end says on its page until when it works, so that whoever keeps the address knows: the day and the
+// hour, with its zone, as a link ends at a moment and not with its day (one made at 00:30 in Brussels for a day ends at
+// 23:30 UTC the next day, which is 00:30 the day after that there). One until stopped says nothing about it.
+const until = sh => (Number.isFinite(sh.endsAt) ? ` This link works until ${esc(dayUtc(sh.endsAt))} at ${hourUtc(sh.endsAt)}.` : '');
 // A copy that left out the first messages of a long chat (shares.js cleanOf: left, a whole number above 0) says how many,
 // above the first message; a copy of before, or a left that is anything else, says nothing.
 const leftOut = sh => {

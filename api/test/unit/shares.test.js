@@ -486,7 +486,7 @@ test('PUT /share/:id puts a new copy under the same address and keeps its first 
   // The same address shows the chat as it is now, and not the answer that is gone; its first day and its end stay.
   const page = await serve(shares, r.url);
   assert.equal(page.status, 200); assert.ok(page.text.includes('Try Sorbillo.')); assert.ok(page.text.includes('Try Roscioli.')); assert.equal(page.text.includes('Da Enzo'), false);
-  assert.ok(page.text.includes('Shared with Sleutel · 15 January 2026')); assert.ok(page.text.includes('This link works until 22 January 2026.'));
+  assert.ok(page.text.includes('Shared with Sleutel · 15 January 2026')); assert.ok(page.text.includes('This link works until 22 January 2026 at 12:00 UTC.'));
   const line = { id: r.id, title: 'Trip to Rome and Naples', chatId: 'chat-1', at: AT, endsAt: AT + WEEK, updatedAt: AT + DAY };
   assert.deepEqual(files.disk.get('/users/ann/shares.json').list, [line]);
   assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares, [{ ...line, lastOpened: AT + DAY }]);      // opened just now
