@@ -1990,6 +1990,15 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 @media (pointer:coarse){.pasted-fold > summary{padding:10px 14px}}
 @media (max-height:500px){.pasted-text{max-height:max(4em,min(24em,45dvh,100dvh - 190px))}}
 @media (forced-colors:active){.pasted-fold > summary:focus-visible{outline-color:Highlight}}
+/* An empty Send (ui/composer.js syncSend) is marked aria-disabled and keeps the focus: it looks as the disabled Send
+   looked, and does not press in. Many attachments scroll within a strip of their own, at most 30 % of the window and
+   168 px (88 px, two rows, in a window no higher than 500 px: a phone held sideways, the keyboard up), so the message
+   box, Send and the conversation stay in sight; 3 px of padding around them (outside those heights) keeps the focus
+   ring of a chip's button whole. */
+#send[aria-disabled="true"]{opacity:.3;cursor:default}
+#send[aria-disabled="true"]:active{transform:none}
+.chips{max-height:calc(min(30dvh,168px) + 6px);overflow-y:auto;overscroll-behavior:contain;padding:3px;margin:-3px -3px 7px}
+@media (max-height:500px){.chips{max-height:calc(88px + 6px)}}
 </style>
 </head>
 <body>
@@ -2042,7 +2051,7 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
             <button class="icon-btn" id="mic" type="button" aria-label="Speak instead of typing" title="Speak instead of typing"></button>
             <span class="spacer"></span>
             <button class="model-btn" id="modelBtn" aria-haspopup="menu"><span id="modelName"></span><span class="effort" id="effortName"></span></button>
-            <button class="send" id="send" aria-label="Send message" disabled></button>
+            <button class="send" id="send" aria-label="Send message" aria-disabled="true"></button>
           </div>
         </div>
         <input type="file" id="file" multiple hidden>

@@ -16,7 +16,7 @@ import { searchSoon } from './sidebar.js';
 import { paintJump } from './thread.js';
 import { newChat, renderAll } from './navigation.js';
 import { addFiles } from './attachments.js';
-import { autosize, linesOf, readingHere } from './composer.js';
+import { autosize, linesOf, readingHere, sendOff } from './composer.js';
 import { draftCount } from './drafts.js';
 import { openPlusMenu } from './plusmenu.js';
 import { exportChats, importChats } from './backup.js';
@@ -171,7 +171,9 @@ function wireComposer() {
   // Ctrl+Shift+V (Cmd+Shift+V on a Mac) pastes as plain text: the paste that follows it goes into the box, however long.
   input.addEventListener('keydown', e => { plainPaste = (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v' ? Date.now() : 0; });
   input.addEventListener('paste', pasted);
-  $('send').addEventListener('click', submit);
+  // An empty Send (ui/composer.js syncSend marks it aria-disabled) keeps the focus, and a click on it sends nothing,
+  // nor while a file of the message is being read. While a reply is written it is Stop.
+  $('send').addEventListener('click', () => { if (!app.streaming && (sendOff() || readingHere())) return; submit(); });
   $('attach').addEventListener('click', openPlusMenu);
   $('file').addEventListener('change', e => { addFiles([...e.target.files]); e.target.value = ''; });
 }

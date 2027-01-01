@@ -133,7 +133,7 @@ test('the / list: the saved prompts first, then the commands in their order', as
 // is closed without them.
 test('picking a line of the / list: a command, the start of a request, a saved prompt with words to fill in', async () => {
   const box = () => page.evaluate(() => { const i = document.querySelector('#input');
-    return { text: i.value, focus: document.activeElement === i, caretAtEnd: i.selectionStart === i.value.length && i.selectionEnd === i.value.length, send: !document.querySelector('#send').disabled }; });
+    return { text: i.value, focus: document.activeElement === i, caretAtEnd: i.selectionStart === i.value.length && i.selectionEnd === i.value.length, send: document.querySelector('#send').getAttribute('aria-disabled') !== 'true' }; });      // an empty Send is marked aria-disabled, not disabled, since IMPROVE4 note 20 (on purpose)
   const form = () => page.evaluate(() => ({ title: document.querySelector('#edTitle').textContent, save: document.querySelector('#edSave').textContent,
     fields: [...document.querySelectorAll('#edBody .field')].map(f => `${f.querySelector('label').textContent}: ${f.querySelector('input, textarea').tagName.toLowerCase()}`) }));
   try {

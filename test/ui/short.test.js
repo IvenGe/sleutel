@@ -182,3 +182,36 @@ test('the button to the latest message follows a window that gets short and tall
     noErrors(ui);
   } finally { await ui.close(); }
 });
+
+// IMPROVE4 note 20 (gui-2 of the review of 0cd4726): many attachments no longer push the message box out of the window.
+// The chips scroll within a strip of their own (at most 30 % of the window and 168 px, 88 px in a window no higher than
+// 500 px), so the conversation keeps its room, the box and Send stay in sight, and Tab still reaches every Remove, which
+// scrolls into view. Seen failing at 5a0c459: ten chips took 472 px, the conversation had 0 px at 390x450, and the box
+// and Send were out of the window (probe z20 of the review).
+test('ten attachments scroll within their strip: the conversation keeps its room and the box and Send stay in sight', async () => {
+  for (const vp of [{ width: 390, height: 450 }, { width: 844, height: 390 }]) {
+    const ui = await open(app, { viewport: vp, context: TOUCH }), page = ui.page;
+    try {
+      await chatWith(ui, 2);
+      await page.setInputFiles('#file', Array.from({ length: 10 }, (_, i) => ({ name: `attached-file-${i + 1}.txt`, mimeType: 'text/plain', buffer: Buffer.from(`File ${i + 1}.`) })));
+      await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 10);
+      await page.focus('#input'); await sleep(200);
+      const m = await page.evaluate(() => { const c = document.getElementById('chips'); return { scrolls: c.scrollHeight > c.clientHeight, chips: c.clientHeight, thread: document.getElementById('scroll').clientHeight }; });
+      assert.ok(m.scrolls, `${vp.width}x${vp.height}: the chips scroll within themselves ${JSON.stringify(m)}`);
+      assert.ok(m.thread >= 80, `${vp.width}x${vp.height}: the conversation has ${m.thread} px`);
+      assert.ok(await inWindow(page, '#input') && await inWindow(page, '#send'), `${vp.width}x${vp.height}: the message box and Send are in the window`);
+      // Tab from the first Remove reaches each of them, and each comes into view in the strip as it gets the focus.
+      await page.focus('#chips .chip button[aria-label^="Remove "]');
+      const seen = [];
+      for (let i = 0; i < 10; i++) {
+        const at = await page.evaluate(() => { const a = document.activeElement, c = document.getElementById('chips').getBoundingClientRect(), r = a.getBoundingClientRect();
+          return { name: a.getAttribute('aria-label'), shown: r.top >= c.top - 1 && r.bottom <= c.bottom + 1 && r.top >= 0 && r.bottom <= innerHeight }; });
+        seen.push(at.name);
+        assert.ok(at.shown, `${vp.width}x${vp.height}: ${at.name} is in view when it has the focus`);
+        await page.keyboard.press('Tab');
+      }
+      assert.deepEqual(seen, Array.from({ length: 10 }, (_, i) => `Remove attached-file-${i + 1}.txt`));
+      noErrors(ui);
+    } finally { await ui.close(); }
+  }
+});

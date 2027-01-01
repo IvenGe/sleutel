@@ -503,6 +503,79 @@ test('the shortcuts list Go to the previous or next of your questions, with Alt+
   await page.waitForFunction(() => !document.getElementById('settings').open, null, { timeout: 5000 });
 });
 
+// IMPROVE4 note 20 (gui-3 of the review of 0cd4726): Send keeps the keyboard focus. An empty Send is marked
+// aria-disabled="true" and stays focusable (never disabled), so the focus it had when its message went is still there
+// once the reply ends: with a click, with Tab and Enter, and after a tap on a phone. Seen failing at 5a0c459: Send was
+// disabled at the end of each reply and the focus fell to <body> (probe z19 of the review).
+const onSend = (u = ui) => u.page.evaluate(() => { const a = document.activeElement; return a && (a.id === 'send' || a.id === 'input') ? a.id : a ? a.tagName : 'none'; });
+test('Send keeps the keyboard focus once the reply is done: clicked, with Tab and Enter, and tapped on a phone', async () => {
+  await page.click('#newChat');
+  await page.fill('#input', 'say: hi');
+  await page.click('#send');
+  await ui.reply(/hi/);
+  await sleep(300);
+  assert.notEqual(await onSend(), 'BODY', 'after a click the focus stays on Send or the box');
+  assert.match(await onSend(), /^(send|input)$/);
+  await page.fill('#input', 'say: hello again');
+  await page.focus('#input');
+  let tabs = 0;
+  while ((await focused()) !== 'send' && tabs++ < 12) await page.keyboard.press('Tab');
+  assert.equal(await focused(), 'send', 'Tab reaches Send');
+  await page.keyboard.press('Enter');
+  await ui.reply(/hello again/);
+  await sleep(300);
+  assert.match(await onSend(), /^(send|input)$/, 'after Tab and Enter the focus stays on Send or the box');
+  // Tab goes on from there, not from the top of the page.
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
+  try {
+    await phone.page.fill('#input', 'say: from the phone');
+    await phone.page.tap('#send');
+    await phone.reply(/from the phone/);
+    await sleep(300);
+    assert.equal(await onSend(phone), 'send', 'after a tap the focus is still on Send');
+  } finally { await phone.close(); }
+});
+
+test('an empty Send is marked aria-disabled and stays focusable; a click on it sends nothing, nor while files are read', async () => {
+  await page.click('#newChat');
+  await page.fill('#input', '');
+  const send = page.locator('#send');
+  const marks = () => send.evaluate(b => ({ aria: b.getAttribute('aria-disabled'), disabled: b.disabled, label: b.getAttribute('aria-label') }));
+  assert.deepEqual(await marks(), { aria: 'true', disabled: false, label: 'Send message' });
+  await send.focus();
+  assert.equal(await focused(), 'send', 'an empty Send can have the focus');
+  const before = app.model.requests.length;
+  await send.click({ force: true });
+  await page.keyboard.press('Enter');
+  await sleep(500);
+  assert.equal(app.model.requests.length, before, 'nothing was sent');
+  assert.equal(await page.locator('#thread .msg').count(), 0, 'no message in the chat');
+  // Typed, it is Send again; emptied, it is marked again.
+  await page.fill('#input', 'say: x');
+  assert.deepEqual(await marks(), { aria: null, disabled: false, label: 'Send message' });
+  await page.fill('#input', '');
+  assert.equal((await marks()).aria, 'true');
+  // While a file is read Send is marked as well, and a click sends nothing until it is there.
+  await page.evaluate(() => {
+    const real = FileReader.prototype.readAsText; window.__heldReads = [];
+    FileReader.prototype.readAsText = function (...a) { window.__heldReads.push(() => real.apply(this, a)); };
+    window.__letReads = () => { FileReader.prototype.readAsText = real; window.__heldReads.splice(0).forEach(f => f()); };
+  });
+  try {
+    await page.setInputFiles('#file', { name: 'slow.txt', mimeType: 'text/plain', buffer: Buffer.from('Read slowly.') });
+    await page.locator('#chips .chip-wait').waitFor({ timeout: 3000 });
+    await page.fill('#input', 'say: with the file');
+    assert.deepEqual(await marks(), { aria: 'true', disabled: false, label: 'Send message' });
+    await send.click({ force: true });
+    await sleep(500);
+    assert.equal(app.model.requests.length, before, 'nothing went while the file was read');
+  } finally { await page.evaluate(() => window.__letReads()); }
+  await page.locator('#chips .chip', { hasText: 'slow.txt' }).waitFor();
+  assert.equal((await marks()).aria, null);
+  await page.click('#send');
+  await ui.reply(/with the file/);
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

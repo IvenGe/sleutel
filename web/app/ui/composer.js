@@ -10,11 +10,27 @@ export function autosize() { const t = $('input'); t.style.height = 'auto'; t.st
 // Whether a file of this box is still being read (ui/attachments.js addFiles): Send and Enter wait for it, so that the
 // message never goes without it. Nothing is sent by itself once it is there.
 export const readingHere = () => app.reading.some(e => e.list === app.pendingFiles && !e.gone);
+// A Send with nothing to send (an empty box, or a file still being read) is marked aria-disabled, never disabled: a
+// disabled button lets go of the focus, which then fell to the page each time a reply ended (Send is Stop while it is
+// written). It keeps the focus and Tab's place; a click on it sends nothing (ui/events.js sendOff), and it looks as the
+// disabled Send looked (index.html, improve4).
+export const sendOff = () => $('send').getAttribute('aria-disabled') === 'true';
 export function syncSend() {
   const b = $('send'), busy = !!app.streaming, reading = !busy && readingHere();
   b.innerHTML = busy ? I.stop : I.up;
   b.setAttribute('aria-label', busy ? 'Stop reply' : 'Send message'); b.title = busy ? 'Stop reply' : reading ? 'The files are still being read' : 'Send message';
-  b.disabled = !busy && (reading || (!$('input').value.trim() && !app.pendingFiles.length));
+  b.disabled = false;
+  if (!busy && (reading || (!$('input').value.trim() && !app.pendingFiles.length))) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled');
+}
+// A pointer that is a finger: a phone or a tablet, where a focus in the message box opens the keyboard.
+export const coarse = () => matchMedia('(pointer: coarse)').matches;
+// After a Remove (the × of a chip, or of a chip still being read), once the chips are drawn again: the focus goes to the
+// Remove of the chip now in its place, else of the one before, else to the message box, or on a phone to the + button,
+// where no keyboard opens by itself. at: the place of the Remove that was pressed among the Removes of the box.
+const removesOf = () => [...$('chips').querySelectorAll('.chip-x')];
+function removed(at) {
+  const rm = removesOf(), to = rm[at] || rm[at - 1];
+  if (to) to.focus(); else (coarse() ? $('attach') : $('input')).focus();
 }
 // The lines of a text, as a person counts them: a line break at its very end starts no line of its own.
 export const linesOf = text => String(text || '').replace(/(?:\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/).length;
@@ -58,8 +74,8 @@ export function renderChips() {
       put.setAttribute('aria-label', 'Put the pasted text back in the message box');
       put.addEventListener('click', () => putBack(f)); c.appendChild(put);
     }
-    const x = el('button', '', I.x); x.setAttribute('aria-label', `Remove ${f.name || 'attachment'}`);
-    x.addEventListener('click', () => { const [off] = app.pendingFiles.splice(i, 1); if (off) letGo(off.block); renderChips(); syncSend(); });
+    const x = el('button', 'chip-x', I.x); x.setAttribute('aria-label', `Remove ${f.name || 'attachment'}`);
+    x.addEventListener('click', () => { const at = removesOf().indexOf(x), [off] = app.pendingFiles.splice(i, 1); if (off) letGo(off.block); renderChips(); syncSend(); removed(at); });
     c.appendChild(x); box.appendChild(c);
   });
   // A file still being read: a chip of its own after the files that are there, not a .chip (that is a file that is read).
@@ -69,8 +85,8 @@ export function renderChips() {
     const c = el('div', 'chip-wait'); c.setAttribute('aria-busy', 'true');
     c.insertAdjacentHTML('beforeend', `<span class="chip-ico">${I.doc}</span>`);
     const s = el('span', 'chip-name'), n = el('span', 'chip-note'); s.textContent = e.name; n.textContent = 'Reading…';
-    const x = el('button', '', I.x); x.setAttribute('aria-label', `Remove ${e.name}`);
-    x.addEventListener('click', () => { e.gone = true; renderChips(); syncSend(); });
+    const x = el('button', 'chip-x', I.x); x.setAttribute('aria-label', `Remove ${e.name}`);
+    x.addEventListener('click', () => { const at = removesOf().indexOf(x); e.gone = true; renderChips(); syncSend(); removed(at); });
     c.append(s, n, x); box.appendChild(c);
   }
   // The chips are drawn again as each file is read: a Remove button that had the focus keeps it.
