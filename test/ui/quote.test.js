@@ -75,6 +75,11 @@ const wholeReply = () => selectBy(() => { const q = [...document.querySelectorAl
 // as the conversation moves and brings it back 300 ms later, so a look at the button after the scroll could miss it.
 const watchHide = (p = page) => p.evaluate(() => { window.__quoteHid = false; const b = document.querySelector('.quote-btn'); new MutationObserver((rs, o) => { if (b.hidden) { window.__quoteHid = true; o.disconnect(); } }).observe(b, { attributes: true, attributeFilter: ['hidden'] }); });
 const hid = (p = page) => p.waitForFunction(() => window.__quoteHid === true, null, { timeout: 3000 });
+// The next scroll event of the conversation is noted in the page from now on: scrolled waits for it. quote.js hears that
+// event before this listener, so the button is away by then (to come back 300 ms later). A scroll comes as an event of a
+// later frame: a look at the button before it could see it as it stood before the scroll.
+const watchScroll = (p = page) => p.evaluate(() => { window.__quoteScrolled = false; document.getElementById('scroll').addEventListener('scroll', () => { window.__quoteScrolled = true; }, { once: true, passive: true }); });
+const scrolled = (p = page) => p.waitForFunction(() => window.__quoteScrolled === true, null, { timeout: 3000 });
 const boxNow = (p = page) => p.evaluate(() => { const b = document.getElementById('input'); return { value: b.value, focus: document.activeElement === b, at: [b.selectionStart, b.selectionEnd], page: getSelection().toString() }; });
 const asked = () => app.model.requests.length;
 
@@ -320,14 +325,22 @@ test('after a scroll the button comes back by a selection still in sight, and no
   const long = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} about beans and their poles.`).join('\n\n');
   await chatWith(long);
   await replyDrawn(/Paragraph 40/);
-  await selectBy(() => { const p = [...document.querySelectorAll('#thread .msg-assistant .prose p')][20]; p.scrollIntoView({ block: 'center' }); return [p.firstChild, 0, p.firstChild, 9]; });
+  // The paragraph is scrolled into sight before it is selected, and the selection waits for that scroll's event: made in
+  // the same step, the event could come after the selection and put away the button that had just shown for it.
+  await watchScroll();
+  await page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant .prose p')][20].scrollIntoView({ block: 'center' }));
+  await scrolled();
+  await selectBy(() => { const p = [...document.querySelectorAll('#thread .msg-assistant .prose p')][20]; return [p.firstChild, 0, p.firstChild, 9]; });
   await shown();
   const at = (await button()).y;
   await page.mouse.move(640, 400);
   await watchHide();
   await page.mouse.wheel(0, 200);
   await hid();
+  // Back up: the button is looked for once this scroll has put it away, not where it may stand after the one down.
+  await watchScroll();
   await page.mouse.wheel(0, -200);
+  await scrolled();
   await shown();
   const b = await button();
   assert.ok(Math.abs(b.y - at) < 40, `by the selection again: ${b.y} (it was at ${at})`);
