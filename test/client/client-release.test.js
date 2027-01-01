@@ -128,7 +128,12 @@ test('the release job writes manifest.json with sleutel-sign manifest over every
   for (const a of assets.filter(a => !a.endsWith('.apk'))) assert.ok(manifest.includes(a), `the manifest lists ${a}, the file update.json names`);
   assert.ok(manifest.includes('sleutel-client-android*.apk'), 'and the APK, signed or left for the owner to sign');
   assert.match(manifest, /git log -1 --format=%ct/, 'released: the date of the commit, as build.sh writes it, so the owner\'s own build gives the same manifest');
-  assert.match(all, /cp mac\/sleutel-client-macos\.zip dist\/sleutel-client-macos\.zip/, 'the bundle the Mac job signed is the one released');
+  // Without a Developer ID the release holds the very Mac zip clients/build.sh made, which the owner's own build of the
+  // tag makes too; only a bundle signed with the owner's Developer ID takes its place, and the job says so by its flag.
+  const replace = r.steps.find(s => /cp mac\/sleutel-client-macos\.zip dist\/sleutel-client-macos\.zip/.test(s));
+  assert.ok(replace && ifOf(replace) === "env.HAS_APPLE_CERT == 'true'", 'the Mac job\'s bundle replaces the build\'s only when it was signed with the Developer ID');
+  const fetchMac = r.steps.find(s => /name: mac\b/.test(s));
+  assert.ok(fetchMac && ifOf(fetchMac) === "env.HAS_APPLE_CERT == 'true'", 'and only then is it downloaded');
   const create = r.steps.find(s => /gh release create/.test(s));
   assert.ok(create && /--draft/.test(create), 'a draft, which the owner checks, signs and publishes');
   assert.match(create, /--verify-tag/);
@@ -136,20 +141,46 @@ test('the release job writes manifest.json with sleutel-sign manifest over every
   assert.doesNotMatch(all, /--latest|--draft=false|gh release edit/, 'the workflow never publishes');
 });
 
-test('the Mac job checks and launches the bundle, signs it ad hoc without a Developer ID, and with one signs, notarizes and staples it', () => {
+test('the Mac job checks and launches the very bundle the build made and signed ad hoc, and with a Developer ID signs, notarizes and staples a copy', () => {
   const m = jobs(code(read(FILE))).macos;
   const all = m.steps.join('');
   assert.match(all, /codesign --verify --deep --strict/);
   assert.match(all, /spctl --assess --type execute/);
   assert.match(all, /"\$exe" run > /, 'it starts the app');
   assert.match(all, /check-release\.sh "\$app\/Contents\/MacOS\/sleutel-client"/);
-  const adhoc = m.steps.find(s => /codesign --force --deep --sign - /.test(s));
-  assert.ok(adhoc && ifOf(adhoc) === "env.HAS_APPLE_CERT != 'true'", 'ad hoc only where no Developer ID is set up');
+  // The build's bundle is released as it is, signed ad hoc by clients/build.sh with the pinned rcodesign: nothing here
+  // signs it again or zips it anew, so the owner's own build of the tag gives the same bytes.
+  assert.doesNotMatch(all, /--sign - /, 'no second ad hoc signature');
+  for (const s of m.steps.filter(s => /codesign --force|ditto -c/.test(s))) {
+    assert.match(ifOf(s), /^env\.HAS_APPLE_(CERT|NOTARY) == 'true'$/, `only with the Developer ID:\n${s}`);
+    assert.match(s, /mac-signed/, `on a copy of the bundle, never the build's own:\n${s}`);
+  }
   const sign = m.steps.find(s => /--options runtime/.test(s));
   assert.ok(sign && ifOf(sign) === "env.HAS_APPLE_CERT == 'true'", 'the Developer ID with the hardened runtime');
   const notary = m.steps.find(s => /notarytool submit/.test(s));
   assert.ok(notary && ifOf(notary) === "env.HAS_APPLE_NOTARY == 'true'" && /stapler staple/.test(notary));
-  assert.match(all, /ditto -c -k --norsrc --keepParent "Sleutel client\.app"/, 'the signed bundle is zipped whole, with no resource forks');
+  const zip = m.steps.find(s => /ditto -c -k --norsrc --keepParent "Sleutel client\.app" "\$GITHUB_WORKSPACE\/mac/.test(s));
+  assert.ok(zip && ifOf(zip) === "env.HAS_APPLE_CERT == 'true'", 'the signed copy is zipped whole, with no resource forks, for the release job');
+  const upload = m.steps.find(s => /upload-artifact/.test(s));
+  assert.ok(upload && ifOf(upload) === "env.HAS_APPLE_CERT == 'true'");
+});
+
+// The tools a release is built with are named once each (clients/build.sh, clients/desktop/.go-version), and the
+// workflow takes them from there, so that a build on GitHub and the owner's own build of the tag make the same bytes.
+test('the workflow builds with the Go of clients/desktop/.go-version, and the rcodesign and build-tools clients/build.sh names', () => {
+  const c = code(read(FILE)), j = jobs(c);
+  const setups = c.match(/uses: actions\/setup-go@v\d+\n(?: {8}.*\n)+/g) || [];
+  assert.ok(setups.length >= 4, 'each job that builds Go sets it up');
+  for (const s of setups) assert.match(s, /go-version-file: clients\/desktop\/\.go-version\n/, `the one pinned Go version:\n${s}`);
+  assert.doesNotMatch(c, /go-version:/, 'no version written in the workflow itself');
+  const b = j.build;
+  const rc = b.steps.find(s => /cargo install/.test(s));
+  assert.ok(rc, 'the build job installs rcodesign, with which clients/build.sh signs the Mac bundle ad hoc');
+  assert.match(rc, /cargo install --locked --version "\$\(sed -n 's\/\^RCODESIGN_VERSION=\/\/p' clients\/build\.sh\)" apple-codesign/, 'the version build.sh names, with its locked dependencies');
+  assert.ok(b.steps.indexOf(rc) < b.steps.findIndex(s => /sh clients\/build\.sh/.test(s)), 'before the build');
+  const sdk = b.steps.find(s => /sdkmanager/.test(s));
+  assert.match(sdk, /build-tools;\$\(sed -n 's\/\^ANDROID_BUILD_TOOLS=\/\/p' clients\/build\.sh\)/, 'the build-tools build.sh names');
+  assert.match(fs.readFileSync(path.join(CLIENTS, 'desktop', '.go-version'), 'utf8'), /^\d+\.\d+\.\d+\n$/);
 });
 
 // The shared lists every client is built with: the Go client's copies (internal/protocol), the ones build.sh compares
