@@ -486,7 +486,14 @@ function boxText(box) {
   return text;
 }
 // The text of a selection as a copy of it reads, a formula as its TeX: Quote (ui/quote.js) puts it in the message box.
-export const selectionText = sel => sel && sel.rangeCount ? boxText(selectionBox(sel).box) : '';
+// Without the head of a code block (its language and its buttons: Run, Copy, Download, Canvas), whose words are the
+// page's, as the bar above a table is: the code itself is quoted. A copy is read as before (copyFormulas).
+export function selectionText(sel) {
+  if (!sel || !sel.rangeCount) return '';
+  const { box } = selectionBox(sel);
+  box.querySelectorAll('.code-head').forEach(x => x.remove());
+  return boxText(box);
+}
 function copyFormulas(e) {
   const sel = document.getSelection();
   if (!e.clipboardData || !sel || sel.isCollapsed || inField(document.activeElement) || inField(e.target)) return;

@@ -11,9 +11,12 @@ import { autosize } from './composer.js';
 import { selectionText } from './markdown.js';
 
 // A quote holds 4,000 characters at most; on a touch screen the button waits until the selection stopped changing for
-// 400 ms (the handles of the selection are still being dragged before that); it stays 8 px inside the screen.
-const MAX = 4000, TOUCH_WAIT = 400, EDGE = 8, GAP = 6;
-let btn = null, held = null, wait = 0, lastField = null;
+// 400 ms (the handles of the selection are still being dragged before that); it stays 8 px inside the screen. After a
+// scroll of the conversation it comes back once the conversation was still for STILL ms.
+const MAX = 4000, TOUCH_WAIT = 400, EDGE = 8, GAP = 6, STILL = 300;
+// still: the wait after a scroll; dismissed: Esc or a click elsewhere put the button away for this selection, so that a
+// scroll after it does not bring it back (a new selection does).
+let btn = null, held = null, wait = 0, still = 0, dismissed = false, lastField = null;
 
 const elOf = n => (n && n.nodeType === Node.ELEMENT_NODE ? n : n && n.parentElement) || null;
 const isField = e => !!e && !!e.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
@@ -37,7 +40,18 @@ function inReply(r) {
   const gap = document.createRange(), c = r.cloneRange();
   if (a) { gap.setStart(p, p.childNodes.length); gap.setEnd(r.endContainer, r.endOffset); c.setEnd(p, p.childNodes.length); }
   else { gap.setStart(r.startContainer, r.startOffset); gap.setEnd(p, 0); c.setStart(p, 0); }
-  return gap.toString().trim() ? null : c;
+  return wordsIn(gap) ? null : c;
+}
+// Whether range r holds words of its own: the labels of buttons do not count (the row under a reply: Download reply,
+// Retry), so that a drag which ends a little below the last line of a reply still quotes it. Past the labels of a row of
+// buttons there is no need to look closer.
+function wordsIn(r) {
+  const text = r.toString();
+  if (!text.trim()) return false;
+  if (text.length > 2000) return true;
+  const bits = r.cloneContents();
+  bits.querySelectorAll('button, .msg-actions').forEach(x => x.remove());
+  return !!bits.textContent.trim();
 }
 // The selection as a range that can be quoted (not collapsed, in the text of one reply), or null.
 function quotable() {
@@ -59,7 +73,7 @@ function make() {
   document.body.appendChild(btn);
   return btn;
 }
-function hideQuote() { clearTimeout(wait); wait = 0; held = null; if (btn) btn.hidden = true; }
+function hideQuote() { clearTimeout(wait); clearTimeout(still); wait = still = 0; held = null; if (btn) btn.hidden = true; }
 // The button under the last line of the selection, by its end, kept inside the screen; above that line when there is no
 // room under it. On a touch screen under it too: the menu of the system (Copy, Select all) stands above a selection.
 function show(r) {
@@ -102,23 +116,49 @@ function quote() {
   sel.removeAllRanges();
   if (!words.trim()) return;
   const inp = $('input'), v = inp.value, at = lastField === inp && Number.isInteger(inp.selectionEnd) ? inp.selectionEnd : v.length;
-  const before = v.slice(0, at).replace(/\s+$/, ''), after = v.slice(at).replace(/^\s*\n/, ''), head = (before ? before + '\n\n' : '') + quoteOf(words);
-  inp.value = head + after;
-  autosize(); inp.focus(); inp.setSelectionRange(head.length, head.length);
+  // The space before the place and the empty lines after it give way to the quote, after a blank line when text
+  // comes before it. It goes in as typing does (insertText), so that the browser's Undo of the box takes it out again
+  // and keeps what was typed before; setRangeText where a browser has no such command.
+  const from = v.slice(0, at).replace(/\s+$/, '').length, to = at + (/^\s*\n/.exec(v.slice(at)) || [''])[0].length;
+  const text = (from ? '\n\n' : '') + quoteOf(words);
+  inp.focus(); inp.setSelectionRange(from, to);
+  let typed = false;
+  try { typed = document.execCommand('insertText', false, text); } catch {}
+  if (!typed) inp.setRangeText(text, from, to, 'end');
+  autosize();
+}
+
+// Whether the end of range r is in sight in the conversation.
+function inSight(r) {
+  const z = [...r.getClientRects()].filter(x => x.width || x.height).pop(), box = $('scroll').getBoundingClientRect();
+  return !!z && z.bottom > box.top && z.top < box.bottom;
+}
+// The conversation scrolled: the button goes, as it would stand beside the words it was shown for, and it comes back by
+// them once the conversation is still again and they are still selected and in sight (on a phone there is no key to
+// quote with). Not after Esc or a click elsewhere, which put it away on purpose.
+function scrolled() {
+  hideQuote();
+  if (dismissed) return;
+  still = setTimeout(() => { still = 0; const r = !dismissed && quotable(); if (r && inSight(r)) changed(); }, STILL);
 }
 
 // The selection is followed as it changes; Esc, a click elsewhere, a scroll of the conversation and another chat that
 // opens put the button away. The last field that had the focus is kept, to know whether the cursor of the box counts.
+// A press with a finger or on the scroll bar is no click elsewhere: the conversation is being scrolled.
 export function wireQuote() {
-  document.addEventListener('selectionchange', changed);
+  document.addEventListener('selectionchange', () => { dismissed = false; changed(); });
   document.addEventListener('focusin', e => { if (isField(e.target)) lastField = e.target; });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { if ((btn && !btn.hidden) || wait) hideQuote(); return; }
+    if (e.key === 'Escape') { if ((btn && !btn.hidden) || wait || still) { hideQuote(); dismissed = true; } return; }
     if (!(e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (e.code === 'KeyQ' || String(e.key).toLowerCase() === 'q'))) return;
     if (!quotable() || document.querySelector('dialog[open]')) return;
     e.preventDefault(); quote();
   });
-  document.addEventListener('pointerdown', e => { if (!btn || !btn.contains(e.target)) hideQuote(); }, true);
-  $('scroll').addEventListener('scroll', hideQuote, { passive: true });
+  document.addEventListener('pointerdown', e => {
+    if (btn && btn.contains(e.target)) return;
+    hideQuote();
+    if (e.pointerType === 'mouse' && e.target !== $('scroll')) dismissed = true;
+  }, true);
+  $('scroll').addEventListener('scroll', scrolled, { passive: true });
   on('chat-opened', hideQuote);
 }

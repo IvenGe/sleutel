@@ -71,6 +71,10 @@ const selectBy = (fn, arg, p = page) => p.evaluate(([src, arg]) => {
 }, [fn.toString(), arg]);
 // The whole text of the last reply's paragraphs from the first to the last.
 const wholeReply = () => selectBy(() => { const q = [...document.querySelectorAll('#thread .msg-assistant .prose')].pop(), ps = q.querySelectorAll('p'), z = ps[ps.length - 1]; return [ps[0], 0, z, z.childNodes.length]; });
+// The button is put away from now on: watchHide notes it in the page, hid waits for it. A scroll puts it away for as long
+// as the conversation moves and brings it back 300 ms later, so a look at the button after the scroll could miss it.
+const watchHide = (p = page) => p.evaluate(() => { window.__quoteHid = false; const b = document.querySelector('.quote-btn'); new MutationObserver((rs, o) => { if (b.hidden) { window.__quoteHid = true; o.disconnect(); } }).observe(b, { attributes: true, attributeFilter: ['hidden'] }); });
+const hid = (p = page) => p.waitForFunction(() => window.__quoteHid === true, null, { timeout: 3000 });
 const boxNow = (p = page) => p.evaluate(() => { const b = document.getElementById('input'); return { value: b.value, focus: document.activeElement === b, at: [b.selectionStart, b.selectionEnd], page: getSelection().toString() }; });
 const asked = () => app.model.requests.length;
 
@@ -194,9 +198,9 @@ test('Esc, a click elsewhere, a scroll of the conversation and another chat hide
   await page.mouse.click(q.x + 4, q.y + q.height / 2);
   assert.equal(await button(), null, 'a click elsewhere');
   await pickWord('Start'); await shown();
+  await watchHide();
   await page.evaluate(() => { document.getElementById('scroll').scrollTop += 80; });
-  await page.waitForFunction(() => document.querySelector('.quote-btn').hidden, null, { timeout: 3000 });
-  assert.equal(await button(), null, 'a scroll of the conversation');
+  await hid();                                                          // a scroll of the conversation (it comes back once still: below)
   await pickWord('Start'); await shown();
   await ui.sl(id => window.__sl.openChat(id), other);
   assert.equal(await button(), null, 'another chat');
@@ -249,6 +253,96 @@ test('in a private chat the quote goes in its box, and no draft of it is kept', 
   assert.equal(asked(), before, 'nothing was sent');
   await page.fill('#input', '');
   await page.click('#newChat');
+});
+
+// The checks of improve2-5 (person, server-and-privacy): a selection from a paragraph before a code block to one after
+// it quoted the head of the block too, its name and the labels of its buttons (python, Run, Copy, Download, Canvas), as
+// lines of the quote that went to the service with the message. Those are the page's words, as the bar above a table
+// is; the code itself is quoted. A copy of such a selection stays as it was (it is the browser's own).
+test('a selection over a code block quotes its code, and none of the words of its head', async () => {
+  await chatWith('Before the code.\n\n```python\nprint("hello")\nx = 1\n```\n\n| Name | Kind |\n|---|---|\n| alpha | tool |\n\nAfter the code.');
+  await replyDrawn(/After the code/);
+  await page.waitForSelector('#thread .msg-assistant .code-head');
+  assert.match(await page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant .code-head')].pop().textContent), /python/, 'the head names the language');
+  await wholeReply(); await shown();
+  await page.click('.quote-btn');
+  const v = (await boxNow()).value;
+  assert.equal(v, '> Before the code.\n>\n> print("hello")\n> x = 1\n> Name\tKind\n> alpha\ttool\n>\n> After the code.\n\n');
+  for (const word of ['python', 'Run', 'Copy', 'Download', 'Canvas', 'Excel']) assert.doesNotMatch(v, new RegExp(`^> ${word}\\b`, 'm'), word);
+});
+
+// Quote wrote the box with inp.value = ..., which empties the browser's Undo of the field: Ctrl+Z then took out neither
+// the quote nor anything typed before it. The quote goes in as typing does, so that Undo takes it out again.
+test('Ctrl+Z in the box takes a quote out again, and what was typed before it stays', async () => {
+  await chatWith('Worms turn the soil over.');
+  await replyDrawn(/Worms turn/);
+  await page.click('#input'); await page.keyboard.type('My words');
+  await pickWord('soil'); await shown();
+  await page.click('.quote-btn');
+  assert.deepEqual(await boxNow(), { value: 'My words\n\n> soil\n\n', focus: true, at: [18, 18], page: '' });
+  await page.keyboard.press('Control+z');
+  assert.equal((await boxNow()).value, 'My words', 'the quote is out again, the words typed before it are kept');
+  await page.keyboard.press('Control+Shift+z');
+  assert.equal((await boxNow()).value, 'My words\n\n> soil\n\n', 'and back with Redo');
+  // The draft follows the box as it follows typing (ui/drafts.js): what Undo left is what is kept.
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction(() => Object.keys(localStorage).some(k => /drafts/.test(k) && /"text":"My words"/.test(localStorage.getItem(k))), null, { timeout: 5000 });
+});
+
+// A drag from the last paragraph of a reply to a little below it takes the selection into the row of buttons under the
+// reply (Download reply, Retry). The labels of those buttons are no words of the reply: the button shows, and the quote
+// holds the words of the paragraph alone.
+test('a drag that ends a little below the last line of a reply shows Quote, and quotes the paragraph alone', async () => {
+  await chatWith('Leaves rot into a fine mould over two winters.');
+  await replyDrawn(/fine mould/);
+  const p = await page.locator('#thread .msg-assistant .prose p').last().boundingBox();
+  const from = await page.evaluate(() => { const t = [...document.querySelectorAll('#thread .msg-assistant .prose p')].pop().firstChild, r = document.createRange(); r.setStart(t, 0); r.setEnd(t, 1); const b = r.getBoundingClientRect(); return { x: b.left + 1, y: b.top + b.height / 2 }; });
+  for (const dy of [12, 30]) {
+    await page.mouse.move(from.x, from.y); await page.mouse.down();
+    await page.mouse.move(p.x + p.width - 5, p.y + p.height + dy, { steps: 8 }); await page.mouse.up();
+    assert.match(await page.evaluate(() => getSelection().toString()), /Retry/, `the selection reaches into the row of buttons (${dy} px below)`);
+    await shown();
+    await page.click('.quote-btn');
+    assert.equal((await boxNow()).value, '> Leaves rot into a fine mould over two winters.\n\n', `${dy} px below`);
+    await page.fill('#input', '');
+  }
+  // Past words that are no buttons (the question after it) the selection is not one of a reply, as before.
+  await put([user('One question.'), reply('A first answer here.'), user('A second question.'), reply('A second answer.')]);
+  await replyDrawn(/second answer/);
+  await selectBy(() => { const t = document.querySelector('#thread .msg-assistant .prose p').firstChild, q = [...document.querySelectorAll('#thread .msg-user .bubble')][1]; return [t, 0, q.firstChild.firstChild || q.firstChild, 4]; });
+  await none('into the next question');
+});
+
+// A scroll of the conversation put the button away for good: a person who scrolled to read around the selection and
+// came back had to select again (on a phone there is no Ctrl+Shift+Q). Once the conversation is still, the button comes
+// back by a selection still in sight; not after Esc, which put it away on purpose.
+test('after a scroll the button comes back by a selection still in sight, and not after Esc', async () => {
+  const long = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} about beans and their poles.`).join('\n\n');
+  await chatWith(long);
+  await replyDrawn(/Paragraph 40/);
+  await selectBy(() => { const p = [...document.querySelectorAll('#thread .msg-assistant .prose p')][20]; p.scrollIntoView({ block: 'center' }); return [p.firstChild, 0, p.firstChild, 9]; });
+  await shown();
+  const at = (await button()).y;
+  await page.mouse.move(640, 400);
+  await watchHide();
+  await page.mouse.wheel(0, 200);
+  await hid();
+  await page.mouse.wheel(0, -200);
+  await shown();
+  const b = await button();
+  assert.ok(Math.abs(b.y - at) < 40, `by the selection again: ${b.y} (it was at ${at})`);
+  assert.equal(await page.evaluate(() => getSelection().toString()), 'Paragraph');
+  // Scrolled far away the selection is out of sight: no button until it is back in sight.
+  await page.evaluate(() => { document.getElementById('scroll').scrollTop = 0; });
+  await none('the selection out of sight');
+  await page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant .prose p')][20].scrollIntoView({ block: 'center' }));
+  await shown();
+  // Esc puts it away, and a scroll after that does not bring it back.
+  await page.keyboard.press('Escape');
+  assert.equal(await button(), null, 'Esc');
+  await page.mouse.wheel(0, 60);
+  await none('a scroll after Esc');
+  await page.click('#thread .msg-assistant .prose p');                   // the selection goes: nothing is left to quote
 });
 
 test('the page logged no errors', () => {
