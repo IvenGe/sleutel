@@ -24,6 +24,11 @@ const titleOf = t => isText(t) && t.trim() ? t.trim() : 'Imported chat';
 const fromSeconds = s => Number.isFinite(s) && s > 0 ? Math.round(s * 1000) : null;
 const fromIso = s => { const t = isText(s) ? Date.parse(s) : NaN; return Number.isFinite(t) && t > 0 ? t : null; };
 const message = (role, text) => ({ role, content: [{ type: 'text', text }] });
+// What an import made of a message before artifacts and canvases came in, where that is not what it makes now: the text
+// of an answer without its artifacts, or '' for a message it left out (a canvas, an answer that was an artifact alone).
+// againstHere reads it, so that a chat imported then is still the same conversation: the same file again adds nothing,
+// and a newer one adds what was said since. Kept beside the message, never in it (nothing of it is stored or sent).
+const BEFORE = new WeakMap();
 // The last line of a message with attached files: their names, else how many pictures it held (when it held nothing else).
 const attached = (names, pictures) => names.length ? 'Attached: ' + names.join(', ') : pictures ? `Attached: ${pictures === 1 ? 'a picture' : pictures + ' pictures'}` : '';
 // The line a conversation starts with when its first question could not be read (a kind of message that is not imported):
@@ -120,7 +125,7 @@ function fromChatGPT(conv, seen) {
   for (const n of branchOf(conv.mapping, conv.current_node)) {
     const role = isObj(n.message) && isObj(n.message.author) ? n.message.author.role : '', t = gptText(n.message, seen, doc);
     if (t === null) unread++;
-    else if (t.trim()) messages.push(message(role, t));
+    else if (t.trim()) { const got = message(role, t); if (role === 'assistant' && CANVAS.has(n.message.recipient)) BEFORE.set(got, ''); messages.push(got); }
   }
   const raw = isText(conv.id) && conv.id ? conv.id : isText(conv.conversation_id) && conv.conversation_id ? conv.conversation_id
     : JSON.stringify([conv.title ?? null, conv.create_time ?? null, conv.update_time ?? null]);
@@ -150,7 +155,14 @@ function claudeMessage(m, seen) {
   seen.pictures += files.filter(f => f.file_kind === 'image').length;
   const names = [...new Set(files.map(f => f.file_name.trim()))];
   const all = [text.trim() ? text : '', attached(names, 0)].filter(Boolean).join('\n\n');
-  return all ? message(m.sender === 'human' ? 'user' : 'assistant', all) : '';
+  if (!all) return '';
+  const got = message(m.sender === 'human' ? 'user' : 'assistant', all);
+  // As an import made it before artifacts came in: of the text blocks alone (BEFORE).
+  const plain = Array.isArray(m.content) ? m.content.filter(b => isObj(b) && b.type === 'text' && isText(b.text) && b.text.trim()).map(b => b.text) : [];
+  const was0 = plain.length ? plain.join('\n\n') : isText(m.text) ? m.text : '';
+  const was = [was0.trim() ? was0 : '', attached(names, 0)].filter(Boolean).join('\n\n');
+  if (was !== all) BEFORE.set(got, was);
+  return got;
 }
 function fromClaude(conv, seen) {
   if (!isObj(conv) || !Array.isArray(conv.chat_messages)) return null;
@@ -203,14 +215,23 @@ export function readOtherExport(json) {
 // after, to add), { kind: 'same', more: [] } when the file holds nothing that is not here (the same file again, an older
 // one, or a chat gone on here after all the file has), and { kind: 'changed', more: [] } when both hold messages the
 // other lacks: changed here since its import (an edit, a question of its own), so it is left as it is. Messages are
-// compared by their role and the text of their text blocks.
+// compared by their role and the text of their text blocks. A chat imported before artifacts and canvases came in is
+// compared as that import made it (BEFORE): a message of the file is the same as one here when it is what that import
+// made of it, and one it left out is passed over where the chat here goes on without it. One it left out at the end
+// of the file comes in with what follows it, as it cannot be told from one said since.
 const textOf = m => !isObj(m) ? '' : isText(m.content) ? m.content
   : Array.isArray(m.content) ? m.content.filter(b => isObj(b) && b.type === 'text' && isText(b.text)).map(b => b.text).join('\n') : '';
 const sameMessage = (a, b) => isObj(a) && isObj(b) && a.role === b.role && textOf(a) === textOf(b);
 export function againstHere(here, there) {
   const mine = isObj(here) && Array.isArray(here.messages) ? here.messages : null, theirs = isObj(there) && Array.isArray(there.messages) ? there.messages : [];
   if (!mine) return { kind: 'changed', more: [] };
-  const n = Math.min(mine.length, theirs.length);
-  for (let i = 0; i < n; i++) if (!sameMessage(mine[i], theirs[i])) return { kind: 'changed', more: [] };
-  return theirs.length > mine.length ? { kind: 'more', more: theirs.slice(n) } : { kind: 'same', more: [] };
+  const asBefore = (a, b) => BEFORE.has(b) && isObj(a) && a.role === b.role && textOf(a) === BEFORE.get(b);
+  let j = 0;
+  for (const m of mine) {
+    while (j < theirs.length && BEFORE.get(theirs[j]) === '' && !sameMessage(m, theirs[j])) j++;
+    if (j >= theirs.length) return { kind: 'same', more: [] };
+    if (!sameMessage(m, theirs[j]) && !asBefore(m, theirs[j])) return { kind: 'changed', more: [] };
+    j++;
+  }
+  return j < theirs.length ? { kind: 'more', more: theirs.slice(j) } : { kind: 'same', more: [] };
 }

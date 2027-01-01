@@ -268,3 +268,52 @@ test('a ChatGPT canvas comes in as its name and a code block; a rewrite and a ch
   assert.deepStrictEqual(said(broken.chats[0]), [['user', 'Draft it'], ['assistant', `**Canvas** (changed part)\n\n${FENCE}\ny\n${FENCE}`], ['assistant', 'Done.']]);
   assert.deepStrictEqual(broken.skipped, { chats: 0, messages: 1 });
 });
+
+// A chat imported before artifacts and canvases came in holds the text of its answers without them, and no message for a
+// canvas. It is still the same conversation: the same file again adds nothing and does not say it was changed here, a
+// newer file adds what was said since, and a chat changed here since is still left as it is.
+test('againstHere: a chat imported before artifacts and canvases came in is the same conversation, and a newer file adds what came after', async () => {
+  const { readOtherExport, againstHere } = await load();
+  const m = (role, text) => ({ role, content: [{ type: 'text', text }] });
+  // Claude.ai: an answer with an artifact between its two texts, and one that was an artifact alone.
+  const claude = extra => [{ uuid: 'conv-before', name: 'Adder', created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:05:00Z', chat_messages: [
+    { sender: 'human', text: 'Write an add function', content: [{ type: 'text', text: 'Write an add function' }] },
+    { sender: 'assistant', text: 'x', content: [{ type: 'text', text: 'Here it is.' },
+      { type: 'tool_use', name: 'artifacts', input: { id: 'add', type: 'application/vnd.ant.code', language: 'python', title: 'add.py', command: 'create', content: 'def add(a, b):\n    return a + b' } },
+      { type: 'tool_result', name: 'artifacts', content: [{ type: 'text', text: 'OK' }] }, { type: 'text', text: 'Call add(1, 2).' }] },
+    { sender: 'human', text: 'Now subtract', content: [{ type: 'text', text: 'Now subtract' }] },
+    { sender: 'assistant', text: '', content: [{ type: 'tool_use', name: 'artifacts', input: { id: 'sub', command: 'create', type: 'application/vnd.ant.code', title: 'sub.py', content: 'def sub(a, b):\n    return a - b' } }] },
+    { sender: 'human', text: 'Thanks', content: [{ type: 'text', text: 'Thanks' }] },
+    { sender: 'assistant', text: 'Glad to help.', content: [{ type: 'text', text: 'Glad to help.' }] },
+    ...extra] }];
+  // As such an import made it: the answer without its artifact, and the answer that was an artifact alone left out.
+  const claudeThen = () => ({ messages: [m('user', 'Write an add function'), m('assistant', 'Here it is.\n\nCall add(1, 2).'), m('user', 'Now subtract'), m('user', 'Thanks'), m('assistant', 'Glad to help.')] });
+  const later = [{ sender: 'human', content: [{ type: 'text', text: 'And times?' }] }, { sender: 'assistant', content: [{ type: 'text', text: 'a * b' }] }];
+  assert.deepStrictEqual(againstHere(claudeThen(), readOtherExport(claude([])).chats[0]), { kind: 'same', more: [] }, 'the same Claude.ai file again');
+  const newer = readOtherExport(claude(later)).chats[0];
+  assert.deepStrictEqual(againstHere(claudeThen(), newer), { kind: 'more', more: newer.messages.slice(6) }, 'a newer Claude.ai file adds what was said since');
+  assert.deepStrictEqual(newer.messages.slice(6).map(x => x.content[0].text), ['And times?', 'a * b']);
+  // An answer of an artifact alone at the end of the file cannot be told from one said since: it comes in.
+  const last = readOtherExport(claude([{ sender: 'human', content: [{ type: 'text', text: 'And divide?' }] },
+    { sender: 'assistant', content: [{ type: 'tool_use', name: 'artifacts', input: { id: 'div', command: 'create', title: 'div.py', content: 'a / b' } }] }])).chats[0];
+  assert.deepStrictEqual(againstHere({ messages: [...claudeThen().messages, m('user', 'And divide?')] }, last), { kind: 'more', more: last.messages.slice(7) });
+  const edited = claudeThen(); edited.messages[1] = m('assistant', 'Here it is, changed here.');
+  assert.deepStrictEqual(againstHere(edited, newer).kind, 'changed', 'an answer edited here is still a change');
+  // ChatGPT: the canvases were left out, the rest came in.
+  const mapping = {}, list = [['user', 'all', 'Write a letter'], ['assistant', 'canmore.create_textdoc', JSON.stringify({ name: 'Letter', type: 'document', content: 'Dear neighbour' })],
+    ['tool', 'all', 'ok'], ['assistant', 'all', 'I drafted the letter in the canvas.'], ['user', 'all', 'Shorter'],
+    ['assistant', 'canmore.update_textdoc', JSON.stringify({ updates: [{ pattern: '.*', replacement: 'Dear you' }] })], ['assistant', 'all', 'Done.'], ['user', 'all', 'Thanks'], ['assistant', 'all', 'You are welcome.']];
+  list.forEach(([role, recipient, t], i) => { mapping['n' + i] = { id: 'n' + i, parent: i ? 'n' + (i - 1) : null, children: i < list.length - 1 ? ['n' + (i + 1)] : [], message: { author: { role }, recipient, content: { content_type: 'text', parts: [t] } } }; });
+  const gpt = last => [{ id: 'conv-gpt-before', title: 'Letter', create_time: 1764583200, update_time: 1764583300, mapping, current_node: 'n' + last }];
+  const gptThen = () => ({ messages: [m('user', 'Write a letter'), m('assistant', 'I drafted the letter in the canvas.'), m('user', 'Shorter'), m('assistant', 'Done.')] });
+  assert.deepStrictEqual(againstHere(gptThen(), readOtherExport(gpt(6)).chats[0]), { kind: 'same', more: [] }, 'the same ChatGPT file again');
+  const gptNewer = readOtherExport(gpt(8)).chats[0];
+  assert.deepStrictEqual(againstHere(gptThen(), gptNewer), { kind: 'more', more: gptNewer.messages.slice(6) }, 'a newer ChatGPT file adds what was said since');
+  assert.deepStrictEqual(gptNewer.messages.slice(6).map(x => x.content[0].text), ['Thanks', 'You are welcome.']);
+  const gone = gptThen(); gone.messages.push(m('user', 'A question of my own'));
+  assert.deepStrictEqual(againstHere(gone, gptNewer).kind, 'changed', 'a question asked here is still a change');
+  // A chat imported with the artifacts and canvases is compared as it is.
+  const now = readOtherExport(gpt(6)).chats[0];
+  assert.deepStrictEqual(againstHere({ messages: now.messages.slice() }, gptNewer), { kind: 'more', more: gptNewer.messages.slice(6) });
+  assert.deepStrictEqual(againstHere({ messages: now.messages.slice() }, readOtherExport(gpt(6)).chats[0]), { kind: 'same', more: [] });
+});

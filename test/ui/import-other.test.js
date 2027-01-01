@@ -601,3 +601,31 @@ test('an artifact of Claude.ai and a canvas of ChatGPT come in as code blocks of
   assert.match(await page.evaluate(() => document.getElementById('thread').innerText), /Letter[\s\S]*Dear neighbour[\s\S]*I drafted the letter in the canvas\./);
   assert.equal(app.model.requests.length, models, 'nothing of it went to a model');
 });
+
+// A chat imported before artifacts and canvases came in holds its answers without them. The same file again, after this
+// change, finds nothing new and does not say the chat was changed here; a newer file adds what was said since.
+test('a chat imported before artifacts came in: the same file adds nothing, and a newer one adds what was said since', async () => {
+  const UUID = 'abababab-0000-4000-8000-000000000003', ID = 'claude-' + UUID;
+  await ui.sl(id => { const sl = window.__sl, at = Date.parse('2026-12-06T10:05:00Z');
+    sl.chats.push({ id, title: 'Adder', titled: true, pinned: false, createdAt: at, updatedAt: at, labels: ['claude-ai'],
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Write an add function' }] }, { role: 'assistant', content: [{ type: 'text', text: 'Here it is.\n\nCall add(1, 2).' }] }] });
+    sl.saveChats([id]); }, ID);
+  const file = (extra, at) => fileOf([{ uuid: UUID, name: 'Adder', created_at: '2026-12-06T10:00:00Z', updated_at: at, chat_messages: [
+    { sender: 'human', text: 'Write an add function', content: [{ type: 'text', text: 'Write an add function' }] },
+    { sender: 'assistant', text: 'x', content: [{ type: 'text', text: 'Here it is.' },
+      { type: 'tool_use', name: 'artifacts', input: { id: 'add', type: 'application/vnd.ant.code', language: 'python', title: 'add.py', command: 'create', content: 'def add(a, b):\n    return a + b' } },
+      { type: 'tool_result', name: 'artifacts', content: [{ type: 'text', text: 'OK' }] }, { type: 'text', text: 'Call add(1, 2).' }] },
+    ...extra] }]);
+  await pick('conversations.json', 'application/json', file([], '2026-12-06T10:05:00Z'));
+  assert.equal(await toast(), 'Nothing new to import: this conversation is here already.');
+  assert.equal(await page.locator('#confirm[open]').count(), 0);
+  await pick('conversations.json', 'application/json', file([{ sender: 'human', content: [{ type: 'text', text: 'And subtract?' }] }, { sender: 'assistant', content: [{ type: 'text', text: 'a - b' }] }], '2026-12-06T11:00:00Z'));
+  const [, said, button] = await question();
+  assert.match(said, /^Found 1 Claude\.ai conversation, already here\. It has newer messages in this file, which are added to it as text, with their artifacts;/);
+  assert.equal(button, 'Update 1 chat');
+  await page.click('#cfYes');
+  assert.equal(await toast(), '1 chat updated from Claude.ai.');
+  await closeSettings();
+  assert.deepEqual(await ui.sl(id => window.__sl.chats.find(c => c.id === id).messages.map(m => m.content[0].text), ID),
+    ['Write an add function', 'Here it is.\n\nCall add(1, 2).', 'And subtract?', 'a - b'], 'the messages here stay as they are, and the new ones follow');
+});
