@@ -61,6 +61,22 @@ type Actions struct {
 	// portal can restart (StopKeyOf "" while none is bound: StopKey then).
 	NotesOf   func() []string
 	StopKeyOf func() string
+	// Update is the notice of a newer client as the page shows it, nil while there is none; DoUpdate is its Update
+	// (the client asks its own window first, then downloads, checks and installs); NotNow hides it.
+	Update   func() *UpdateView
+	DoUpdate func(ctx context.Context) (string, error)
+	NotNow   func()
+}
+
+// An UpdateView is the notice of a newer client: its text, whether Update is offered, the release page, why there is
+// no Update where the client says (Why), and what an update under way says now (Line).
+type UpdateView struct {
+	Version string `json:"version"`
+	Text    string `json:"text"`
+	Link    string `json:"link"`
+	Update  bool   `json:"update"`
+	Why     string `json:"why,omitempty"`
+	Line    string `json:"line,omitempty"`
 }
 
 // A GrantView is one of the system's grants the page offers to have asked: what is missing, and its button.
@@ -290,6 +306,7 @@ type View struct {
 	Pairing string      `json:"pairing,omitempty"`
 	Grants  []GrantView `json:"grants,omitempty"`
 	StopKey string      `json:"stopKey"`
+	Update  *UpdateView `json:"update,omitempty"`
 }
 
 // View is the page's state now.
@@ -317,6 +334,9 @@ func (s *Server) View() View {
 	}
 	if v.StopKey == "" {
 		v.StopKey = "Ctrl+Alt+Shift+Esc"
+	}
+	if s.Do.Update != nil {
+		v.Update = s.Do.Update()
 	}
 	for _, k := range terms.Kinds {
 		g := st.Terms.Terms.Of(k)
@@ -440,6 +460,20 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		}
 		text, err := s.Do.Grant(ctx, body.ID)
 		answer(text, err)
+	case "/api/update":
+		// The client asks its own window before it downloads anything, so a program that holds the cookie can at most
+		// have that window asked; what it installs is only a newer version the release key signed.
+		if s.Do.DoUpdate == nil || s.Do.Update == nil || s.Do.Update() == nil {
+			answer("", errors.New("There is no update to install."))
+			return
+		}
+		text, err := s.Do.DoUpdate(ctx)
+		answer(text, err)
+	case "/api/update/not-now":
+		if s.Do.NotNow != nil {
+			s.Do.NotNow()
+		}
+		answer("", nil)
 	case "/api/rotate":
 		if s.Do.Rotate == nil || !s.A.Paired() {
 			answer("", errors.New("This computer is not paired."))

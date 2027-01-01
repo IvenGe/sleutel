@@ -25,10 +25,20 @@ import (
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/ui"
 	"sleutel/client/internal/ui/localui"
+	"sleutel/client/internal/update"
 )
 
-// run runs the client. A second start shows the first one's window and ends.
-func run() error { return runWith(nil) }
+// run runs the client. A second start shows the first one's window and ends. After an update it starts the new
+// version, once this run has let go of its lock, its socket and its windows.
+func run() error {
+	if err := runWith(nil); err != nil {
+		return err
+	}
+	if restartWith != "" {
+		return startAgain(restartWith)
+	}
+	return nil
+}
 
 // afterStart is set by the test hook of a test build only.
 var afterStart func(ctx context.Context, c *core)
@@ -53,6 +63,10 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 		return err
 	}
 	shell.HideMemory()
+	// What an update left beside the program: on Windows the old program, which ends a moment after the new one starts.
+	if t := target(); t != nil {
+		go update.RemoveLeftover(*t, 500*time.Millisecond)
+	}
 	d := newDesk(isTerminal())
 	defer d.close()
 	c := newCore(d)
@@ -96,7 +110,7 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	}
 	c.desktopFiles(c.a.State().Terms.Settings.StartAtSignIn)
 	c.page = localui.New(c.a, c.asker, localui.Actions{Pair: c.pairFromPage, PairingLine: c.pairingLine, Unpair: c.unpair, Remove: c.removeNow,
-		Rotate: c.rotate, Notes: c.notes(), NotesOf: c.notes, StopKey: stopKeyName})
+		Rotate: c.rotate, Notes: c.notes(), NotesOf: c.notes, StopKey: stopKeyName, Update: c.updateView, DoUpdate: c.updateNow, NotNow: c.notNow})
 	if d.stopKeyNow != nil {
 		c.page.Do.StopKeyOf = func() string { name, _ := d.stopKeyNow(); return name }
 	}
@@ -158,8 +172,12 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	case <-d.gone:
 	}
 	c.a.Quit()
+	restartWith = c.startAfter()
 	return nil
 }
+
+// restartWith is the program an update put in place, started by run once this run has let go of everything.
+var restartWith string
 
 // bindStopKey binds the stop key: an X key grab, a Windows or Mac hot key, or a shortcut the desktop binds after its
 // own dialog (Wayland's GlobalShortcuts). Where the desktop bound it, the tray line names the key again.
@@ -264,6 +282,7 @@ func (c *core) menu() []ui.MenuItem {
 	} else {
 		items = append(items, ui.MenuItem{Label: "Stop and pause", On: c.a.StopKey})
 	}
+	items = append(items, c.noticeItems()...)
 	items = append(items, ui.MenuItem{Label: "What Sleutel did", On: c.openTerms}, ui.MenuItem{Label: "Terms…", On: c.openTerms})
 	if st.Pairing != nil {
 		items = append(items, ui.MenuItem{Label: "Unpair…", On: func() {
@@ -424,6 +443,9 @@ func pairCommand(args []string) error {
 	case e := <-failed:
 		return e
 	default:
+	}
+	if err == nil && restartWith != "" {
+		return startAgain(restartWith)
 	}
 	return err
 }

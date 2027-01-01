@@ -52,6 +52,7 @@ type core struct {
 	stopKeyOK error
 	noTray    bool
 	endSocket func() // ends the socket of a run of the client
+	up        updater
 }
 
 func newCore(d *desk) *core {
@@ -180,7 +181,10 @@ func (c *core) loop(ctx context.Context) {
 }
 
 func (c *core) housekeeping(ctx context.Context, cl *proto.Client) {
-	checker := &update.Checker{Current: app.Version, ServerBase: cl.Base}
+	checker := &update.Checker{Current: app.Version, ServerBase: cl.Base, Target: target()}
+	c.up.mu.Lock()
+	c.up.checker = checker
+	c.up.mu.Unlock()
 	tick := time.NewTicker(time.Hour)
 	defer tick.Stop()
 	first := time.After(10 * time.Minute)
@@ -197,7 +201,12 @@ func (c *core) housekeeping(ctx context.Context, cl *proto.Client) {
 		if os.Getenv("SLEUTEL_CLIENT_NO_UPDATE_CHECK") == "" && checker.Due(time.Now()) {
 			checker.Checked(time.Now())
 			if n := checker.Check(ctx); n != nil {
-				c.notify.Notify(n.Text + " " + update.OpenText + ": " + n.Link)
+				c.setNotice(n)
+				if n.Update {
+					c.notify.Notify(n.Text + " Update it from " + menuName + " or the Terms page.")
+				} else {
+					c.notify.Notify(n.Text + " " + update.OpenText + ": " + n.Link)
+				}
 			}
 		}
 	}
