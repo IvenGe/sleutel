@@ -1,0 +1,286 @@
+# The release of the Sleutel client (DESIGN device-control §6.6, P12). Kept here until the owner copies it into
+# .github/workflows/ (clients/README.md, Making a release): a push under .github/workflows/ needs a token scope that the
+# sessions building this repository do not have. It runs when a tag client-vX.Y.Z is pushed, and nothing else starts it.
+#
+# - build (ubuntu): the tests of the client, the X11 tests, sleutel-sign's tests and the Android app's tests and lint;
+#   then every artefact with clients/build.sh at the tag's version, the same bytes as the owner's own build of that tag,
+#   and check-release.sh on every release program out of the archives (no test hook, no test release key).
+# - windows (windows-latest): the tests that need Windows. The runner runs elevated, which a release build refuses
+#   (§6.3), so the tests that start the client build it with the test hook, which alone may start elevated for a test.
+# - macos (macos-latest): the very bundle the build made, checked, signed (ad hoc, or with the owner's Developer ID and
+#   notarized when those secrets are set), verified and started.
+# - release: manifest.json with sleutel-sign manifest over every file, and a draft release with all of them.
+#
+# It never signs manifest.json and never sees the release key. The owner downloads manifest.json, compares its sums
+# with a build of their own (clients/build.sh makes the same bytes from the same tag), signs it with sleutel-sign sign on
+# their own computer, uploads manifest.json.sig and publishes the draft. The owner's Apple and Android keys are used
+# only where their secrets are set: each step that uses one has an if that skips it without them, and without the
+# Android key the APK is left unsigned for the owner to sign.
+name: Sleutel client release
+on:
+  push:
+    tags: ['client-v*']
+permissions:
+  contents: read
+concurrency:
+  group: client-release-${{ github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: '0'
+      GOFLAGS: -mod=readonly
+      GOTOOLCHAIN: local
+      HAS_ANDROID_KEY: ${{ secrets.SLEUTEL_ANDROID_KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag names a version x.y.z
+        run: |
+          v="${GITHUB_REF_NAME#client-v}"
+          if ! printf '%s' "$v" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$'; then
+            echo "The tag $GITHUB_REF_NAME names no version x.y.z (client-v0.5.0, say)" >&2
+            exit 1
+          fi
+          echo "SLEUTEL_VERSION=$v" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: clients/desktop/go.mod
+          cache-dependency-path: clients/desktop/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Vet on every system, and the pure tests
+        working-directory: clients/desktop
+        run: |
+          go vet ./...
+          GOOS=windows go vet ./...
+          GOOS=darwin GOARCH=arm64 go vet ./...
+          go test -count=1 ./...
+      - name: The tests of the screen, the mouse and keyboard under an X server
+        working-directory: clients/desktop
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q xvfb
+          xvfb-run -a -s '-screen 0 1920x1080x24' go test -count=1 -tags x11test ./...
+      - name: sleutel-sign's tests
+        working-directory: clients/sign
+        run: go test -count=1 ./...
+      - name: The Android SDK's platform and build tools the app is built with
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdk" --licenses > /dev/null
+          "$sdk" --install "platforms;android-36" "build-tools;36.1.0" > /dev/null
+      - name: The Android app's tests and lint
+        working-directory: clients/android
+        run: ./gradlew --max-workers=2 test lint
+      - name: The owner's Android key, from its secret
+        if: env.HAS_ANDROID_KEY == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SLEUTEL_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/sleutel-android.p12"
+          echo "SLEUTEL_ANDROID_KEYSTORE=$RUNNER_TEMP/sleutel-android.p12" >> "$GITHUB_ENV"
+      - name: Every artefact with clients/build.sh, the APK signed with the owner's key
+        if: env.HAS_ANDROID_KEY == 'true'
+        env:
+          SLEUTEL_APK: '1'
+          SLEUTEL_ANDROID_KEY_ALIAS: ${{ secrets.SLEUTEL_ANDROID_KEY_ALIAS }}
+          SLEUTEL_ANDROID_KS_PASS: SLEUTEL_ANDROID_PASSWORD
+          SLEUTEL_ANDROID_PASSWORD: ${{ secrets.SLEUTEL_ANDROID_KEY_PASSWORD }}
+        run: OUT="$GITHUB_WORKSPACE/dist" sh clients/build.sh
+      - name: Every artefact with clients/build.sh, the APK left unsigned for the owner to sign
+        if: env.HAS_ANDROID_KEY != 'true'
+        env:
+          SLEUTEL_APK: '1'
+          SLEUTEL_APK_UNSIGNED: '1'
+        run: OUT="$GITHUB_WORKSPACE/dist" sh clients/build.sh
+      - name: The owner's Android key goes with the job
+        if: always() && env.HAS_ANDROID_KEY == 'true'
+        run: rm -f "$RUNNER_TEMP/sleutel-android.p12"
+      - name: No release program holds the test hook or lets Update take a test's release key
+        run: |
+          set -eu
+          t="$RUNNER_TEMP/check"; rm -rf "$t"; mkdir -p "$t"
+          for a in amd64 arm64; do
+            mkdir -p "$t/linux-$a" "$t/windows-$a"
+            tar -xzf "dist/sleutel-client-linux-$a.tar.gz" -C "$t/linux-$a"
+            unzip -q "dist/sleutel-client-windows-$a.zip" -d "$t/windows-$a"
+            GO=go sh clients/check-release.sh "$t/linux-$a/sleutel-client-linux-$a/sleutel-client"
+            GO=go sh clients/check-release.sh "$t/windows-$a/sleutel-client.exe"
+          done
+          unzip -q dist/sleutel-client-macos.zip -d "$t/macos"
+          GO=go sh clients/check-release.sh "$t/macos/Sleutel client.app/Contents/MacOS/sleutel-client"
+          for apk in dist/*.apk; do
+            case "$apk" in
+              *-unsigned.apk) SLEUTEL_APK_UNSIGNED=1 sh clients/check-release.sh "$apk" ;;
+              *) sh clients/check-release.sh "$apk" ;;
+            esac
+          done
+          rm -f dist/sleutel-sign dist/*.sha256
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: clients/desktop/go.mod
+          cache-dependency-path: clients/desktop/go.sum
+      - name: The pure tests
+        run: go test -count=1 ./...
+      - name: The tests that need Windows; those that start the client build it with the test hook
+        run: go test -count=1 -p 1 -tags wintest ./...
+      - name: The test hook answers where no program's input does
+        run: go test -count=1 -tags "wintest sleutel_testhooks" ./internal/ui/win/
+  macos:
+    runs-on: macos-latest
+    needs: build
+    env:
+      CGO_ENABLED: '0'
+      GOFLAGS: -mod=readonly
+      HAS_APPLE_CERT: ${{ secrets.SLEUTEL_APPLE_CERTIFICATE_BASE64 != '' }}
+      HAS_APPLE_NOTARY: ${{ secrets.SLEUTEL_APPLE_CERTIFICATE_BASE64 != '' && secrets.SLEUTEL_APPLE_API_KEY_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: clients/desktop/go.mod
+          cache-dependency-path: clients/desktop/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: The bundle as clients/build.sh laid it out
+        run: |
+          set -eu
+          rm -rf "$RUNNER_TEMP/mac"; mkdir -p "$RUNNER_TEMP/mac"
+          unzip -q dist/sleutel-client-macos.zip -d "$RUNNER_TEMP/mac"
+          app="$RUNNER_TEMP/mac/Sleutel client.app"
+          lipo -info "$app/Contents/MacOS/sleutel-client"
+          plutil -lint "$app/Contents/Info.plist"
+          GO=go sh clients/check-release.sh "$app/Contents/MacOS/sleutel-client"
+      - name: Signed ad hoc, where no Developer ID is set up
+        if: env.HAS_APPLE_CERT != 'true'
+        run: codesign --force --deep --sign - "$RUNNER_TEMP/mac/Sleutel client.app"
+      - name: Signed with the owner's Developer ID, with the hardened runtime
+        if: env.HAS_APPLE_CERT == 'true'
+        env:
+          CERT_BASE64: ${{ secrets.SLEUTEL_APPLE_CERTIFICATE_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.SLEUTEL_APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.SLEUTEL_APPLE_IDENTITY }}
+        run: |
+          set -eu
+          umask 077
+          kc="$RUNNER_TEMP/sleutel.keychain-db"
+          kcpass=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          printf '%s' "$CERT_BASE64" | base64 -D > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpass" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          codesign --force --deep --options runtime --timestamp --keychain "$kc" --sign "$IDENTITY" "$RUNNER_TEMP/mac/Sleutel client.app"
+      - name: Notarized and stapled
+        if: env.HAS_APPLE_NOTARY == 'true'
+        env:
+          API_KEY_BASE64: ${{ secrets.SLEUTEL_APPLE_API_KEY_BASE64 }}
+          API_KEY_ID: ${{ secrets.SLEUTEL_APPLE_API_KEY_ID }}
+          API_ISSUER: ${{ secrets.SLEUTEL_APPLE_API_ISSUER }}
+        run: |
+          set -eu
+          umask 077
+          printf '%s' "$API_KEY_BASE64" | base64 -D > "$RUNNER_TEMP/notary.p8"
+          (cd "$RUNNER_TEMP/mac" && ditto -c -k --norsrc --keepParent "Sleutel client.app" "$RUNNER_TEMP/notarize.zip")
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --key "$RUNNER_TEMP/notary.p8" --key-id "$API_KEY_ID" --issuer "$API_ISSUER" --wait
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/notarize.zip"
+          xcrun stapler staple "$RUNNER_TEMP/mac/Sleutel client.app"
+      - name: The owner's Apple keys go with the job
+        if: always() && env.HAS_APPLE_CERT == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/sleutel.keychain-db" || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
+      - name: The signature checks, and Gatekeeper's verdict
+        run: |
+          set -eu
+          app="$RUNNER_TEMP/mac/Sleutel client.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d --verbose=2 "$app" 2>&1 | grep -E 'Identifier=|Format=|Signature=|TeamIdentifier='
+          # Only a notarized build passes; an ad hoc one is refused, which the README says (Open Anyway).
+          if [ "$HAS_APPLE_NOTARY" = true ]; then spctl --assess --type execute --verbose "$app"
+          else spctl --assess --type execute --verbose "$app" || echo "spctl refuses the ad hoc build, as it should without notarization"; fi
+      - name: The app starts as the person, and ends when it is told to
+        run: |
+          set -eu
+          exe="$RUNNER_TEMP/mac/Sleutel client.app/Contents/MacOS/sleutel-client"
+          "$exe" version
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME/Library/Application Support/Sleutel client"
+          date > "$HOME/Library/Application Support/Sleutel client/first-run-seen"
+          "$exe" run > "$RUNNER_TEMP/run.log" 2>&1 < /dev/null &
+          pid=$!
+          sleep 5
+          kill -0 "$pid"
+          kill -TERM "$pid"
+          wait "$pid"
+          cat "$RUNNER_TEMP/run.log"
+      - name: The bundle, zipped whole for the release
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/mac"
+          (cd "$RUNNER_TEMP/mac" && ditto -c -k --norsrc --keepParent "Sleutel client.app" "$GITHUB_WORKSPACE/mac/sleutel-client-macos.zip")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: mac/
+          if-no-files-found: error
+  release:
+    runs-on: ubuntu-latest
+    needs: [build, windows, macos]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: clients/sign/go.mod
+          cache-dependency-path: clients/sign/go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: mac
+      - name: The bundle the Mac job signed takes the place of the one the build laid out
+        run: cp mac/sleutel-client-macos.zip dist/sleutel-client-macos.zip
+      - name: manifest.json, with the sha256 of every file; only the owner signs it
+        run: |
+          set -eu
+          v="${GITHUB_REF_NAME#client-v}"
+          released=$(date -u -d "@$(git log -1 --format=%ct)" +%F)
+          (cd clients/sign && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/sleutel-sign" .)
+          cd dist
+          "$RUNNER_TEMP/sleutel-sign" manifest "$v" "$released" manifest.json sleutel-client-linux-amd64.tar.gz sleutel-client-linux-arm64.tar.gz \
+            sleutel-client-windows-amd64.zip sleutel-client-windows-arm64.zip sleutel-client-macos.zip sleutel-client-android*.apk
+          cat manifest.json
+      - name: A draft release, for the owner to check, sign and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd dist
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --title "Sleutel client ${GITHUB_REF_NAME#client-v}" \
+            --notes "A draft: before it is published, the owner compares manifest.json with a build of their own, signs it on their own computer and adds its signature (clients/README.md, Making a release)." \
+            manifest.json sleutel-client-linux-*.tar.gz sleutel-client-windows-*.zip sleutel-client-macos.zip sleutel-client-android*.apk
