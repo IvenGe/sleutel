@@ -18,13 +18,24 @@ const SESSION = /^[A-Za-z0-9_-]{4,64}$/, ENV_ID = /^[A-Za-z0-9_-]{1,40}$/;
 // being there now sends them again, as run.js asks for them when the gen it is given is not the one of the sandbox.
 const turnWait = b => Math.max(0, Math.min(20000, 90000 - commandSec(b) * 1000));
 const notYet = spec => ({ env: spec.id, setup: 'running', step: 'queue', gen: 'none', log: 'Another command is still running in this sandbox. This one runs when it is done.' });
+// Large bodies are read one at a time into one buffer that they share (http.js), so the next one is only read once the
+// route gives its turn back (bodyDone): from then on nothing may read the files of the one before. A command with files
+// whose sandbox has work would keep that turn for as long as it waits in its sandbox's line, and the commands with files
+// of every other sandbox would wait behind it. So such a command's files are copied out of the shared buffer into their
+// own (at most the 20 MB a command may carry), and the turn is given back before it waits. At most COPIED such commands
+// wait at once on the whole runner, so the copies never take more memory than that; one more gets notYet at once, and
+// the page asks again, files included, as it does for the step 'queue'.
+const COPIED = 2;
+const ownFiles = files => files.map(f => (f && Buffer.isBuffer(f.b64) ? { ...f, b64: Buffer.from(f.b64) } : f));
 
 // status, stop, readFile, bootLog: the parts behind the routes (status.js, boxes.js, files.js, setup.js).
 // normSpec(env, legacyInternet): checks the environment of a command (spec.js). run(b, spec, ctl): runs it
-// (run.js). queued(name, fn, how): one at a time per sandbox (queue.js). clock(): the time now.
+// (run.js). queued(name, fn, how): one at a time per sandbox (queue.js), and busy.has(name): whether a sandbox has work
+// (queue.js; without it, a sandbox is taken to have none). clock(): the time now.
 // Returns a Map of path -> route(b, answer). b: the body of the request, which names a valid owner.
 // answer: { json(code, obj), download(size), onLeave(fn), bodyDone() }, see http.js.
-module.exports = function createRoutes({ status, stop, readFile, bootLog, normSpec, run, queued, clock }) {
+module.exports = function createRoutes({ status, stop, readFile, bootLog, normSpec, run, queued, busy = { has: () => false }, clock }) {
+  let copied = 0;                                  // commands with files that wait in a line with copies of their files
   return new Map([
     ['/status', async (b, answer) => answer.json(200, await status(b))],
     ['/stop', async (b, answer) => {
@@ -49,7 +60,13 @@ module.exports = function createRoutes({ status, stop, readFile, bootLog, normSp
       // the sandbox, so that the next request with files can be read.
       const ctl = { gone: false, stop: null, filesIn: answer.bodyDone, came: clock() };
       answer.onLeave(() => { ctl.gone = true; if (ctl.stop) ctl.stop(); });
-      return answer.json(200, await queued(boxName(b.owner, spec, b.session), () => run(b, spec, ctl), { waitMs: turnWait(b), late: () => notYet(spec) }));
+      const name = boxName(b.owner, spec, b.session), wait = Array.isArray(b.files) && b.files.length > 0 && busy.has(name);
+      if (wait) {
+        if (copied >= COPIED) return answer.json(200, notYet(spec));
+        copied++; b.files = ownFiles(b.files); answer.bodyDone();
+      }
+      try { return answer.json(200, await queued(name, () => run(b, spec, ctl), { waitMs: turnWait(b), late: () => notYet(spec) })); }
+      finally { if (wait) copied--; }
     }],
   ]);
 };

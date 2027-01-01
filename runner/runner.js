@@ -100,7 +100,7 @@ const status = createStatus({ docker, images, memLimits, list, volumes, bootStat
 const reap = createCleanup({ docker, exec, list, volumes, removeBox, forget, armDisk, tidySoftware, egress, busy,
   lastUse, idleMin, disks, usage, making, replaced, IDLE_MIN, JOB_MAX_MIN, clock });
 // Everything that can be asked of the runner is an entry in this table.
-const routes = createRoutes({ status, stop, readFile, bootLog, normSpec, run, queued, clock });
+const routes = createRoutes({ status, stop, readFile, bootLog, normSpec, run, queued, busy, clock });
 const handle = createHttp({ TOKEN, routes, log });
 
 if (require.main === module) {

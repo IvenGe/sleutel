@@ -314,3 +314,64 @@ test('the whole layer: a caller who hangs up stops the command', async t => {
   assert.equal(stopped, 1);
   runs[0].end({});
 });
+
+// IMPROVE4 (server-2): large bodies are read one at a time into one shared buffer, so the turn can only be given back
+// once nothing reads that buffer. A command with files for a sandbox that has work used to keep the turn while it waited
+// in its sandbox's line (up to 20 s), so a command with files for a free sandbox of someone else waited behind it and
+// got a 503 after LARGE_WAIT. Now such a command's files are copied out of the shared buffer and the turn is given back
+// before it waits; at most two copied commands wait at once on the whole runner, and a third gets 'queue' at once (the
+// page asks again, files included). The real routes and the real queue (busy included); the run is a stand-in that keeps
+// run.js's order: the sandbox (a moment), then the files (read as bytes, then let go: filesIn), then the command, which
+// for the command 'hold' runs until the test ends it.
+test('the whole layer: a command with files for a free sandbox does not wait for the commands with files of busy sandboxes', { timeout: 30000 }, async t => {
+  const queue = createQueue({ sleep: endlessSleep() }), holds = [], ran = [], queuedFor = [];
+  const routes = createRoutes({
+    status: async () => ({}), stop: async () => ({}), readFile: async () => {}, bootLog: async () => ({}), clock: fakeClock(),
+    normSpec: async env => aSpec(env || {}), busy: queue.busy,
+    queued: (key, fn, how) => { queuedFor.push(key); return queue.queued(key, fn, how); },
+    run: async (b, spec, ctl) => {
+      await new Promise(done => setTimeout(done, 20));                                   // ensure
+      const files = (b.files || []).map(f => Buffer.from(f.b64));                        // putFiles
+      b.files = null; ctl.filesIn();
+      ran.push([b.session, b.command, files]);
+      if (b.command === 'hold') await new Promise(done => holds.push(done));
+      return { exit: 0, session: b.session, command: b.command };
+    },
+  });
+  const { port } = await serve(t, routes, { LARGE_WAIT: 3000 });
+  const post = b => { const t0 = Date.now(), r = sendBig(port, '/run', { bytes: Buffer.from(JSON.stringify(b)) }); r.then(x => { x.ms = Date.now() - t0; x.done = true; }, () => {}); return r; };
+  const waitFor = async (fn, ms = 5000) => { for (const end = Date.now() + ms; !fn() && Date.now() < end;) await new Promise(r => setTimeout(r, 10)); return fn(); };
+  const bytes = () => crypto.randomBytes(2e6), withFiles = (session, data) => ({ owner: ANN, session, command: 'cat /workspace/data/f', files: [{ name: 'f', b64: data.toString('base64') }] });
+  // Three chats whose sandbox runs a long command (no files: small bodies).
+  const busy = ['chat-a1', 'chat-a2', 'chat-a3'].map(session => post({ owner: ANN, session, command: 'hold' }));
+  assert.ok(await waitFor(() => holds.length === 3), 'the three long commands run');
+  // A command with files for each of them: the first two wait in their lines with their files, the third is told at once.
+  const a1 = bytes(), a2 = bytes(), a3 = bytes();
+  const one = post(withFiles('chat-a1', a1));
+  assert.ok(await waitFor(() => queuedFor.length === 4), 'the first waits in its line');
+  const two = post(withFiles('chat-a2', a2)), twoState = {};
+  two.then(r => Object.assign(twoState, r), () => {});
+  assert.ok(await waitFor(() => queuedFor.length === 5 || twoState.status), 'the second is read and waits in its line');
+  assert.equal(twoState.status, undefined, `the second command got ${twoState.status} ${JSON.stringify(twoState.body)} instead of waiting for its sandbox`);
+  const three = await post(withFiles('chat-a3', a3));
+  assert.deepEqual([three.status, three.body.step, three.body.gen], [200, 'queue', 'none'], 'a third command with files for a busy sandbox is told at once to ask again');
+  assert.ok(three.ms < 2000, `the third waited ${three.ms} ms`);
+  // Someone else's command with files, for a sandbox that has no work, runs at once.
+  const b1 = bytes(), his = await post({ owner: 'bbbbbbbb2222', session: 'chat-b1', command: 'cat /workspace/data/f', files: [{ name: 'f', b64: b1.toString('base64') }] });
+  assert.equal(his.status, 200, `the command for a free sandbox got ${his.status}: ${JSON.stringify(his.body)}`);
+  assert.ok(his.ms < 2000, `the command for a free sandbox waited ${his.ms} ms`);
+  assert.ok(ran.find(r => r[0] === 'chat-b1')[2][0].equals(b1), 'its file came byte for byte');
+  // A command without files for a busy sandbox waits as before.
+  const plain = post({ owner: ANN, session: 'chat-a1', command: 'ls' });
+  await new Promise(r => setTimeout(r, 200));
+  assert.equal(ran.some(r => r[1] === 'ls'), false, 'the command without files waits for its sandbox');
+  // The long commands end: the two that waited run with their own files, byte for byte as sent, though two more large
+  // bodies were read into the shared buffer meanwhile; then the command without files.
+  holds.forEach(done => done());
+  assert.deepEqual([(await one).status, (await two).status, (await plain).status], [200, 200, 200]);
+  await Promise.all(busy);
+  assert.ok(ran.find(r => r[0] === 'chat-a1' && r[1] !== 'hold' && r[1] !== 'ls')[2][0].equals(a1), 'the first waiting command ran with its own file');
+  assert.ok(ran.find(r => r[0] === 'chat-a2' && r[1] !== 'hold')[2][0].equals(a2), 'the second waiting command ran with its own file');
+  assert.equal(ran.some(r => r[0] === 'chat-a3' && r[1] !== 'hold'), false, 'the one that was told to ask again did not run');
+  assert.deepEqual(ran.filter(r => r[0] === 'chat-a1').map(r => r[1]), ['hold', 'cat /workspace/data/f', 'ls']);
+});
