@@ -185,4 +185,35 @@ test('the keys of Move to project: the arrows go round its lines, Esc goes back 
   await until('the focus back in the list', async () => /^chat(-more)?:/.test(await focused() || ''));
 });
 
+/* ================= the fix round of the checks of step 7 ================= */
+
+// Remove from project names the project the chat is in when the line is picked: while the submenu was open, a pull may
+// have put in a copy of the chat that another device moved to another project. Seen failing at f8beca7: the chat left
+// Beta and the toast said 'Removed from Alpha' (the check person of step 7, p4-move.test.js).
+test('Remove from project names the project the chat is in when the line is picked', async () => {
+  const alpha = await project('Alpha'), beta = await project('Beta');
+  const id = await put('Race chat', false);
+  await ui.sl(([id, alpha]) => { const sl = window.__sl, c = sl.chats.find(x => x.id === id); c.projectId = alpha; sl.saveChats(); sl.renderAll(); }, [id, alpha]);
+  await rowMenu(id);
+  await page.locator('.menu > button', { hasText: /^Move to project/ }).click();
+  await until('the submenu', async () => (await lines()).includes('Remove from project'));
+  // as a pull does when another device moved the chat to Beta: a new copy of the chat in its place
+  await ui.sl(([id, beta]) => { const sl = window.__sl, i = sl.chats.findIndex(x => x.id === id); sl.chats[i] = { ...sl.chats[i], projectId: beta }; }, [id, beta]);
+  await clearToasts();
+  await page.locator('.menu > button', { hasText: /^Remove from project$/ }).click();
+  assert.equal(await projectOf(id), null, 'out of its project');
+  await until('the toast', async () => (await lastToast()) === 'Removed from Beta');
+  // and one that another device took out of its project meanwhile says so
+  await ui.sl(([id, alpha]) => { const sl = window.__sl, c = sl.chats.find(x => x.id === id); c.projectId = alpha; sl.saveChats(); sl.renderAll(); }, [id, alpha]);
+  await rowMenu(id);
+  await page.locator('.menu > button', { hasText: /^Move to project/ }).click();
+  await until('the submenu', async () => (await lines()).includes('Remove from project'));
+  await ui.sl(id => { const sl = window.__sl, i = sl.chats.findIndex(x => x.id === id), c = { ...sl.chats[i] }; delete c.projectId; sl.chats[i] = c; }, id);
+  await clearToasts();
+  await page.locator('.menu > button', { hasText: /^Remove from project$/ }).click();
+  assert.equal(await projectOf(id), null);
+  await until('the toast', async () => (await lastToast()) === 'This chat was already out of its project');
+  await closeAll();
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

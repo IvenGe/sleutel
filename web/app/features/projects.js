@@ -170,13 +170,18 @@ export function moveEntry(c) {
   const now = () => app.chats.find(x => x.id === c.id) || c, pr = projectById(now().projectId);
   return { label: 'Move to project', sub: pr ? pr.name : '', icon: MENU_FOLDER, menu: true, run: () => openMoveMenu(c.id) };
 }
+// Remove from project names the project the chat is in when the line is picked: another device may have moved it
+// meanwhile, or taken it out already.
 function openMoveMenu(chatId) {
   const pk = heldPick(), title = $('topTitleBtn'), at = pk && pk.anchor && pk.anchor.isConnected ? pk.anchor : title;
   const chat = app.chats.find(x => x.id === chatId), inId = chat && projectById(chat.projectId) ? chat.projectId : null;
-  const name = inId ? projectById(inId).name : '';
+  const remove = () => {
+    const now = app.chats.find(x => x.id === chatId), was = now && projectById(now.projectId);
+    if (assign(chatId, null)) toast(was ? `Removed from ${was.name}` : 'This chat was already out of its project');
+  };
   openMenu(at, [
     ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === inId, run: () => { if (assign(chatId, pr.id, pr.name)) toast(`Moved to ${pr.name}`); } })),
-    ...(inId ? [{ label: 'Remove from project', icon: I.x, run: () => { if (assign(chatId, null)) toast(`Removed from ${name}`); } }] : []),
+    ...(inId ? [{ label: 'Remove from project', icon: I.x, run: remove }] : []),
     { label: 'New project…', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(chatId, pr.id, pr.name) && `Moved to ${pr.name}`) },
   ], { note: 'Chats in a project share the project’s instructions.', pick: true, returnTo: pk ? lastAnchor() || at : at });
 }
