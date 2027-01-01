@@ -1117,7 +1117,9 @@ test('the activity log that could not be loaded says why, with Try again, and as
     await button('Try again', page.locator('#pnBody')).click();
     assert.equal(await logNote('The log could not be loaded. The Sleutel server did not answer properly (error 502). Try again in a moment.'),
       'The log could not be loaded. This device is offline. Try again once it is back online.');
-    assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'sbxLogAgain', 'the focus on the Try again of the new failure');
+    // The focus on the line that says the new reason, so that a screen reader reads it (on the Try again below it, it
+    // heard only the button again: changed on purpose in the fix round of IMPROVE3 part 3).
+    assert.equal(await page.evaluate(() => !!document.activeElement && document.activeElement.matches('#pnBody > .pn-note')), true, 'the focus on the line of the new failure');
     await ui.ctx.setOffline(false);
     assert.doesNotMatch(await page.locator('#pnBody').innerText(), /install\.sh/);
     // An older server has no log: it answers 404, and only that asks for install.sh.

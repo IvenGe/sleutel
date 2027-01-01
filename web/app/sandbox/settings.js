@@ -431,8 +431,8 @@ async function openSandboxLog(again) {
   // Why the log is not there: a server without the log (older than it: 404, or an answer of another shape) needs install.sh
   // again; any other failure is said in the words of the Sleutel server (sandbox/api.js sbxWords: a page of nginx in
   // its place, a device that is offline, a sign-in that ran out), with Try again, which opens the log anew. again: opened
-  // by that Try again, whose button goes while the log loads: the focus goes to the Try again of a new failure, or to the
-  // line above the log, which a screen reader then reads.
+  // by that Try again, whose button goes while the log loads: the focus goes to the line above the log, which a screen
+  // reader then reads, with the reason of a new failure (which may differ from the last one) or what the log holds.
   const OLDER = 'The log could not be loaded. It needs a newer Sleutel server: run install.sh on the server again.';
   fill(null);
   let failed = null;
@@ -440,7 +440,7 @@ async function openSandboxLog(again) {
   if (!still()) return;
   const problem = !failed || failed.status === 404 ? OLDER : 'The log could not be loaded. ' + sbxWords(failed);
   try { fill(j, j ? '' : problem); } catch { fill(null, OLDER); }
-  if (again === true) { const to = $('sbxLogAgain') || $('pnBody').querySelector('.pn-note'); if (to) { if (!to.matches('button')) to.tabIndex = -1; to.focus(); } }
+  if (again === true) { const to = $('pnBody').querySelector('.pn-note'); if (to) { to.tabIndex = -1; to.focus(); } }
 }
 
 /* ---- Settings › Tools › Computer ---- */
