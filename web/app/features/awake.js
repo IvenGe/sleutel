@@ -1,13 +1,15 @@
 // The screen of this device stays on while Sleutel works (Settings › General › On this device): while a reply, its
 // commands, a work plan or a discussion of agents are being made (#thread has aria-busy="true": chat/send.js and
-// features/plan.js set it), the page is in view and the switch is on, the page holds a screen wake lock, so that a
-// phone that would dim and lock its screen does not stop the browser in the middle of the work. It lets go when the
-// thread is no longer busy, when the switch is turned off, and 10 minutes after the thread last changed (a reply that
+// features/plan.js set it; or app.streaming, while another chat is open and its thread is not busy), the page is in view
+// and the switch is on, the page holds a screen wake lock, so that a phone that would dim and lock its screen does not
+// stop the browser in the middle of the work. It lets go when the work is done, when the switch is turned off, and 10
+// minutes after the thread last changed (a reply that
 // waits for an OK of a command lets the screen turn off; the next change of the thread asks again). The browser lets go
 // of it by itself when the page is hidden: once the page is in view again and still busy, it is asked for again. A
 // browser that refuses, or has no wake lock at all, changes nothing and says nothing. The switch is kept in this browser
 // only ('on' or 'off'; without one, on where the pointer is a finger, off elsewhere), never synced; nothing is sent.
 import { $ } from '../core/dom.js';
+import { app } from '../core/app.js';
 import { LSK } from '../core/storage.js';
 import { coarse } from '../ui/composer.js';
 import { settingRow, switchEl } from '../ui/controls.js';
@@ -22,7 +24,9 @@ export function keepAwake() {
   return v === 'on' ? true : v === 'off' ? false : coarse();
 }
 let lock = null, asking = false, quiet = false, quietT = 0;
-const busy = () => !!$('thread') && $('thread').getAttribute('aria-busy') === 'true';
+// The end of a reply in a chat that is not open also reaches the observer: chat/send.js sets aria-busy of the thread
+// and draws it again once app.streaming is null.
+const busy = () => !!app.streaming || (!!$('thread') && $('thread').getAttribute('aria-busy') === 'true');
 const wanted = () => can() && keepAwake() && busy() && !quiet && document.visibilityState === 'visible';
 // Holds the lock while it is wanted, and lets go of it once it is not. A request that comes back when the lock is no
 // longer wanted is let go at once.

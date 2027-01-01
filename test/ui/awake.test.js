@@ -69,6 +69,32 @@ test('on a phone a reply keeps the screen on once, and lets it go when it is don
   } finally { await ui.close(); }
 });
 
+// Fix round of IMPROVE4 step 7: another chat opened while a reply is written shows a thread that is not busy, but the
+// reply goes on; the screen stays on until it is done. Seen failing before the fix: {asked:1, released:1} right after
+// the other chat was opened, while the reply was still being written (probe p1 B of the check of the step).
+test('another chat opened while a reply is written keeps the screen on until that reply is done', async () => {
+  const ui = await device(PHONE), page = ui.page;
+  try {
+    await ui.say('say: the other chat');
+    await ui.reply(/the other chat/);
+    const other = await ui.sl(() => window.__sl.app.currentId);
+    await ui.sl(() => window.__sl.newChat());
+    await page.evaluate(() => { window.__wake.asked = []; window.__wake.released = 0; });   // the first reply held it too
+    await ui.say('long run eight');
+    await busy(page);
+    await until(page, 'one request', () => window.__wake.asked.length === 1);
+    await ui.sl(id => window.__sl.openChat(id), other);
+    await until(page, 'the other chat on screen', () => document.getElementById('thread').getAttribute('aria-busy') === 'false');
+    await sleep(500);
+    const mid = await page.evaluate(() => ({ asked: window.__wake.asked.length, released: window.__wake.released, writing: !!window.__sl.app.streaming }));
+    assert.deepEqual(mid, { asked: 1, released: 0, writing: true }, 'still held while the reply in the first chat is written');
+    await page.waitForFunction(() => !window.__sl.app.streaming, null, { timeout: 60000 });
+    await until(page, 'the release once that reply is done', () => window.__wake.released === 1);
+    assert.deepEqual(await wake(page), { asked: 1, released: 1 });
+    assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await ui.close(); }
+});
+
 test('hidden and shown again while the reply goes on, the page asks again (the browser let go of it)', async () => {
   const ui = await device(PHONE), page = ui.page;
   try {
