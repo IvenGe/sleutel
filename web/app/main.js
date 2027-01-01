@@ -76,6 +76,7 @@ import { secretsSettings } from './sandbox/secrets.js';
 import { foundSettings, serviceListSettings, servicesSettings } from './features/services.js';
 import { glanceSettings } from './features/glance.js';
 import { notifyReplyDone, notifySettings, notifyTaskResults, wireNotify } from './features/notify.js';
+import { awakeRow, watchAwake } from './features/awake.js';
 import { archivedSettings } from './features/archived.js';
 import { asidesSettings } from './ui/asides.js';
 import { trashSettings } from './features/trash.js';
@@ -145,8 +146,9 @@ setSlashCommands([newCommand, promptsCommand, branchCommand, shortcutsCommand, p
 // The pages of Settings, in the rail under the headings of their groups, and what stands on each, section by section
 // (ui/settings-pages.js says how a page is given). Every change is saved as it is made.
 const APP = 'App', AI = 'AI', AUTO = 'Automation', DATA = 'Data & privacy';
-// General › On this device: what is kept in this browser only, never synced: what Enter does in the message box.
-const deviceSettings = { box: 'setDevice', holds: ['enterKey'], fill: box => { box.textContent = ''; box.append(enterRow()); } };
+// General › On this device: what is kept in this browser only, never synced: what Enter does in the message box, and
+// whether the screen stays on while Sleutel works.
+const deviceSettings = { box: 'setDevice', holds: ['enterKey', 'keepAwake'], fill: box => { box.textContent = ''; box.append(enterRow(), awakeRow()); } };
 setSettingsPages([
   { id: 'general', group: APP, label: 'General', icon: I.gear, desc: 'At a glance, replies, install',
     intro: 'What is set up at a glance, how replies are made, and this app.',
@@ -221,6 +223,7 @@ wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
 wirePage(); wireKeyFields(); wireModelButton(); wireShortcuts(slashOpen);
 wireNotify(); wireIdleLock();
 wireQuote();                                    // Quote by a selection in a reply, and Ctrl+Shift+Q (ui/quote.js)
+watchAwake();                                   // the screen stays on while the thread is busy (features/awake.js)
 // ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
 import { setCommandAsk, setCommandMore, startStepClock } from './ui/steps.js';
 import { setBranchFields } from './chat/versions.js';
