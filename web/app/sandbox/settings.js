@@ -224,8 +224,8 @@ function drawRunning(body, info, opened) {
 // is no JSON), of any status, or the server's own words: its refusals of 500 and more too, which say what is wrong (the
 // sandbox service that cannot be reached, the sandbox that is not installed and what to do about it, api/lib/sandbox.js).
 // The API's listener answers a failure it has no words for with 500 'Server error' (api/lib/http.js), which says no
-// more than such a page. The Setup log says the same (openSetupLog). Those are the words of core/server.js serverWords,
-// which sbxCall gives the server's own sentence (said) to read.
+// more than such a page. The Setup log says the same (openSetupLog), apart from a sandbox that is gone by then. Those
+// are the words of core/server.js serverWords, which sbxCall gives the server's own sentence (said) to read.
 const actFailed = err => serverWords(err);
 async function act(body, what, done) {
   try { await sbxCall('stop', what); sbxState.clear(); toast(done); } catch (err) { toast(actFailed(err)); }
@@ -309,6 +309,9 @@ function serverFold(info, body, opened) {
 // A panel that waits for the server is filled with the answer only while it still shows its 'Loading…': closed in the
 // meantime, or showing something else by then (the terminal, say), it stays as the person left it.
 function stillShown() { const asked = $('pnBody').firstChild; return () => !!asked && asked.isConnected && $('panel').open; }
+// The runner answers the log of a sandbox it no longer has with 404 (runner/lib/inventory.js), which the API passes on:
+// the sandbox was stopped and removed since Running now was drawn, and the server refused nothing.
+const LOG_GONE = 'This sandbox is no longer there: it was stopped and removed in the meantime. Refresh shows the sandboxes that run now.';
 function openSetupLog(s) {
   const show = (text, state) => openPanel('Setup log', b => {
     const p = el('p', 'pn-note'); p.textContent = state; b.appendChild(p);
@@ -317,7 +320,7 @@ function openSetupLog(s) {
   show('', 'Loading…');
   const still = stillShown();
   sbxCall('log', { box: s.box }).then(j => still() && show(j.log || '', j.state === 'running' ? 'The scripts of this environment are running. This is the end of their output so far.' : j.state === 'failed' ? `A script stopped with exit code ${j.code}. This is the end of its output.` : j.state === 'stopped' ? 'This sandbox is not running.' : j.state === 'due' ? 'The scripts of this environment have not run since this sandbox started. They start with the next command Sleutel asks you about.' : j.log ? 'The scripts of this environment finished. This is the end of their output.' : 'This sandbox has no setup or start script, or they wrote nothing.'),
-    err => still() && show('', actFailed(err)));
+    err => still() && show('', serverWords(err, { gone: LOG_GONE })));
 }
 // The activity log, in the panel: what ran in the sandboxes and on the paired devices, newest first. A command longer
 // than the line it shows opens whole under it (the server keeps 2,000 characters of it). A line of a chat of this page

@@ -1018,18 +1018,23 @@ test('the refusals of the API of 500 and more keep their words in Stop all and t
     [r => r.fulfill({ status: 502, contentType: 'text/html', body: NGINX }), 'The Sleutel server did not answer properly (error 502). Try again in a moment.'],
     [r => r.fulfill({ status: 429, contentType: 'text/html', body: '<html><body>429 Too Many Requests</body></html>' }), 'The Sleutel server did not answer properly (error 429). Try again in a moment.'],
     [r => r.abort('internetdisconnected'), 'The Sleutel server could not be reached. Try again in a moment.'],
+    // The runner's answer for a sandbox that was removed since the list was drawn (its /log: 404 'not found', which the
+    // API passes on): the Setup log says the sandbox is gone, not that the server refused something.
+    [own(404, 'not found'), 'This sandbox is no longer there: it was stopped and removed in the meantime. Refresh shows the sandboxes that run now.', 'the Setup log only'],
   ];
   await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-own' })] });
   try {
-    for (const [answer, want] of ANSWERS) {
-      await page.route('**/api/sandbox/stop', answer);
-      await computer();
-      await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
-      await button('Stop all', running()).click();
-      await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
-      await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && document.getElementById('toast').textContent, null, { timeout: 10000, polling: 50 });
-      assert.equal(await page.evaluate(() => document.getElementById('toast').textContent), want, 'Stop all');
-      await page.unroute('**/api/sandbox/stop');
+    for (const [answer, want, logOnly] of ANSWERS) {
+      if (!logOnly) {
+        await page.route('**/api/sandbox/stop', answer);
+        await computer();
+        await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+        await button('Stop all', running()).click();
+        await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+        await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && document.getElementById('toast').textContent, null, { timeout: 10000, polling: 50 });
+        assert.equal(await page.evaluate(() => document.getElementById('toast').textContent), want, 'Stop all');
+        await page.unroute('**/api/sandbox/stop');
+      }
       await page.route('**/api/sandbox/log', answer);
       await computer();
       await option('Default · sandbox of one chat', 'Setup log');
