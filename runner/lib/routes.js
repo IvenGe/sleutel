@@ -82,7 +82,11 @@ module.exports = function createRoutes({ status, stop, readFile, bootLog, normSp
         }
         held = need; copied += held; b.files = ownFiles(b.files); answer.bodyDone();
       }
-      try { return answer.json(200, await queued(name, () => run(b, spec, ctl), { waitMs: turnWait(b), late: () => notYet(spec) })); }
+      // A command that gave up waiting never runs, but its place in the line, and with it what it would have run, stays
+      // until the command before it ends (queue.js): it lets its files go, so that the copies of a page that asks again
+      // and again do not pile up behind a long command.
+      const late = () => { b.files = null; return notYet(spec); };
+      try { return answer.json(200, await queued(name, () => run(b, spec, ctl), { waitMs: turnWait(b), late })); }
       finally { copied -= held; }
     }],
   ]);

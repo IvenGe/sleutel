@@ -294,3 +294,28 @@ test('/run: without knowing which sandboxes have work, a command with files wait
   r.runs[0].end({}); await settle();
   assert.equal(r.runs[1].b.files[0], sent, 'the files as they came');
 });
+
+// A command that gave up waiting never runs, but its place in its sandbox's line stays taken until the command before it
+// ends (queue.js), and with it what it would have run. The page asks again about every 21.5 seconds, each time with a
+// fresh copy of its files: a given-up command lets its files go, so that the copies of the tries before do not pile up
+// in memory behind a long command.
+test('/run: a command with files that gives up waiting lets its files go, so that tries again and again hold no copies', async () => {
+  const r = setup({ withBusy: true, copyMost: 2.5e6 }), b = { owner: ANN, session: 'chat-1' };
+  await r.ask('/run', { ...b, command: 'sleep 85' }); await settle();
+  for (const n of [1, 2, 3, 4]) {
+    const body = { ...b, command: 'cat f' + n, files: [fileOf(n)] }, attempt = await r.ask('/run', body); await settle();
+    assert.deepEqual([attempt.answer, attempt.bodyDone], [null, 1], 'try ' + n + ' waits with a copy of its files');
+    r.waits[r.waits.length - 1][1](); await attempt.done;
+    assert.deepEqual(attempt.answer, ['json', 200, NOT_YET]);
+    assert.ok(body.files === null, 'try ' + n + ' lets its copy go once it gave up');      // (no Buffer in a failing assert: it is printed whole)
+  }
+  // A small body that gives up lets its files go too.
+  const small = { ...b, command: 'cat small', files: [fileOf(9, 70000)] }, attempt = await r.ask('/run', small); await settle();
+  assert.equal(attempt.bodyDone, 0);
+  r.waits[r.waits.length - 1][1](); await attempt.done;
+  assert.deepEqual(attempt.answer, ['json', 200, NOT_YET]);
+  assert.ok(small.files === null, 'a small body that gave up lets its files go');
+  r.runs[0].end({ exit: 0 }); await settle();
+  assert.deepEqual(r.asked.filter(a => a[0] === 'run').map(a => a[1]), ['sleep 85'], 'none of the tries runs later');
+  assert.equal(r.busy.has(boxName(ANN, aSpec(), 'chat-1')), false);
+});
