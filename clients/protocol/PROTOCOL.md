@@ -208,15 +208,20 @@ take-over. A Wayland desktop with no such portal (Sway, Hyprland) refuses the ba
 
 On Android a batch may also hold `screen_text` (no input), decided as See the screen: the step's `text` is the screen
 as text, one line per node of the accessibility tree (its role, its text and where it is in the pixels of the last
-screenshot), at most 16,000 characters, without the nodes of blanked apps and of the app itself, a password field
-named and never read. A phone has no pointer, no middle button and no keys to hold: `middle_click`, `mouse_move`,
+screenshot), at most 16,000 characters, without the nodes of blanked apps and of the app itself and without what the
+picture paints black, a password field named and never read. A phone has no pointer, no middle button and no keys to hold: `middle_click`, `mouse_move`,
 `cursor_position`, a click or scroll with `text`, and a key other than Back, Home, Recents, Notifications and Return
 refuse the batch as `bad-job` with `words`. Commands there run in Termux, whose programs are files other commands can
 change, so a phone reads every command as `changeable` (a prefix never holds a standing grant there). On a phone the
-app's own windows (its screens, its frame, its Stop Sleutel button) are black in every picture, and while any app is
-blanked so is a window whose app Android does not name; while a question or a confirmation of the app is open the phone
-sends no touch, key or text, and such a step is `refused` with `own` and `words`; its Stop Sleutel button, like the stop
-key of a computer, stops a batch as `takeover`, and a phone that locks while a step acts refuses that step as `locked`.
+app's own windows (its screens, its Stop Sleutel button) are black in every picture, and so is a border of 4 pixels
+along the screen's edges, where the frame's red strips are (Android lists no window that takes no touch); no touch
+lands within 5 pixels of an edge. While any app is blanked a window whose app Android does not name is black too, and
+the soft keyboard is as black as the app it types into. A step is decided by every window its finger meets: for a
+scroll also the one where its swipe starts, and for a touch on the soft keyboard also the app that has the input focus,
+as typing into it (Termux `terminal`, a blanked app `blanked`, the app itself `own`). While a question or a
+confirmation of the app is open the phone sends no touch, key or text, and such a step is `refused` with `own` and
+`words`; its Stop Sleutel button, like the stop key of a computer, stops a batch as `takeover`, and a phone that locks
+while a step acts refuses that step as `locked`.
 
 A chat grant chosen at the question holds for each kind the question covered. The device posts its state with `step` (from
 0) every 10 seconds while the batch runs, and `asking` without a step while its question is open; it stops it when an
