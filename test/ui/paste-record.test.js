@@ -203,6 +203,110 @@ test('an attached file stays a file: its name in the downloads and the shared li
   assert.deepEqual([q.text, q.files], ['Read my notes.', ['notes.txt']]);
 });
 
+// A file attached as a file whose name is that of a paste ('Pasted text 2.txt', the name the chip of a pasted text
+// downloads it as) stays a file: its block says it was not pasted (pasted: false, ui/attachments.js addFiles), so only a
+// question sent before the block said pasted is known by the name. Its contents are in neither the downloads, the search
+// nor a shared link, and it gets no fold. Seen failing before the repair (the probe p4-named-file of the server-and-
+// privacy check of IMPROVE4 step 4): the block had no pasted key, the question showed a fold 'Pasted text 2 · 2 lines',
+// and the shared copy held the salary line with no file listed.
+test('a file attached with the name of a paste stays a file', async () => {
+  await page.click('#newChat');
+  await page.setInputFiles('#file', { name: 'Pasted text 2.txt', mimeType: 'text/plain', buffer: Buffer.from('budget of the team\nzqsalary-9921 for one person\n') });
+  await until('the chip of the file', async () => (await page.locator('#chips .chip').count()) === 1);
+  await page.fill('#input', 'Check my file.');
+  await page.click('#send');
+  await ui.reply();
+  const title = await ui.sl(() => window.__sl.current().title);
+  const block = await ui.sl(() => window.__sl.current().messages[0].content.find(b => b.fileName));
+  assert.deepEqual([block.fileName, block.pasted], ['Pasted text 2.txt', false]);
+  // What went to the model is as for any attached text.
+  const sent = chats().pop().body.messages.filter(m => m.role === 'user').pop().content;
+  assert.ok(sent.some(p => p.type === 'text' && p.text.includes('zqsalary-9921')), 'the model got the file');
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
+  assert.deepEqual(await folds(), []);
+  const md = (await download(() => chatMenu(title, 'Download as Markdown'))).bytes.toString('utf8');
+  assert.ok(md.includes('_Attached: Pasted text 2.txt_'), md.slice(0, 300));
+  assert.ok(!md.includes('zqsalary') && !md.includes('lines:_'), md.slice(0, 300));
+  assert.deepEqual(await found('zqsalary'), []);
+  await page.fill('#search', '');
+  const [q] = await shared(title);
+  assert.deepEqual([q.text, q.files], ['Check my file.', ['Pasted text 2.txt']]);
+});
+
+// A pasted text larger than what a chat keeps inline (INLINE_MAX, 256 KiB) but within what a paste may be (the draft's
+// 400,000 characters) goes to the Sleutel server after the send like any large attachment (core/stored.js), and its block
+// became a reference without the text: the fold, the downloads and the search lost it. It stays in the question with the
+// line of core/stored-rules.js this step hands over for the merge (linesForMerge of IMPROVE4 step 4, tried in a copy of
+// this tree); until it lands this is a todo. Seen failing (the probe p3-paste-stored of the server-and-privacy check):
+// after the move, no fold, '_Attached: Pasted text.txt_' without the text, and the search found nothing.
+const BIG = Array.from({ length: 4000 }, (_, i) => i === 2000 ? 'row 2001: the quokkaflight record is here' : `row ${i + 1}: ` + 'x'.repeat(60)).join('\n');
+test('a long pasted text larger than what a chat keeps inline stays in the question', { todo: 'needs the core/stored-rules.js line of the merge (IMPROVE4 step 4)' }, async () => {
+  await page.click('#newChat');
+  await page.evaluate(async () => { window.__uploads = []; (await import('/app/core/events.js')).on('uploads-changed', list => window.__uploads.push(list.length)); });
+  await paste(BIG);
+  await until('the chip of the pasted text', async () => (await page.locator('#chips .chip').allInnerTexts()).length === 1);
+  assert.match((await page.locator('#chips .chip').allInnerTexts())[0], /^Pasted text · 4,000 lines/);
+  await page.fill('#input', 'Read it.');
+  await page.click('#send');
+  await ui.reply();
+  const id = await ui.sl(() => window.__sl.app.currentId);
+  // The store's queue takes it up and lets it go again (or sends it, without the line of the merge).
+  await until('the store to be done with it', () => page.evaluate(() => window.__uploads.length > 0 && window.__uploads[window.__uploads.length - 1] === 0), 60000);
+  await sleep(3000);
+  const block = await ui.sl(id => { const b = window.__sl.chats.find(c => c.id === id).messages[0].content.find(b => b.fileName); return { pasted: b.pasted, stored: !!b.stored }; }, id);
+  assert.deepEqual(block, { pasted: true, stored: false });
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());
+  assert.deepEqual((await folds()).map(f => f.summary), ['Pasted text · 4,000 lines']);
+  const md = await ui.sl(async id => (await import('/app/files/save.js')).chatToMarkdown(window.__sl.chats.find(c => c.id === id)), id);
+  assert.ok(md.includes('row 2001: the quokkaflight record is here') && !md.includes('_Attached: Pasted text.txt_'));
+  assert.equal((await found('quokkaflight')).length, 1);
+  await page.fill('#search', '');
+});
+
+// An open pasted text scrolls within itself, and a swipe on it scrolls it, not the chat: in a short window (a phone held
+// sideways, the keyboard up, 400 % zoom) it leaves room above and below it to scroll the chat (index.html .pasted-text:
+// at most 55 % of the window's height, 45 % in a window no higher than 500 px). Seen failing before the repair (the
+// probe p6-private of the person's check): 300 px high in a window of 390 px, and of 256 px at 320x256.
+test('an open pasted text leaves room to scroll the chat in a short window', async () => {
+  assert.ok(pastedChat, 'the chat of the first test');
+  await ui.sl(title => window.__sl.openChat(window.__sl.chats.find(c => c.title === title).id), pastedChat);
+  const was = page.viewportSize();
+  try {
+    for (const [w, h, most] of [[1280, 800, 300], [844, 390, 0.45 * 390], [390, 450, 0.45 * 450], [320, 256, 0.45 * 256], [390, 844, 300]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.evaluate(() => { const d = document.querySelector('#thread > .msg-user details.pasted-fold'); d.open = true; });
+      const high = await page.evaluate(() => document.querySelector('#thread > .msg-user details.pasted-fold > pre.pasted-text').getBoundingClientRect().height);
+      assert.ok(high <= most + 1 && high > 40, `${w}x${h}: the open text is ${high} px high, at most ${most}`);
+    }
+  } finally {
+    await page.setViewportSize(was);
+    await page.evaluate(() => { const d = document.querySelector('#thread > .msg-user details.pasted-fold'); if (d) d.open = false; });
+  }
+});
+
+// Drawing a chat of many short questions reads each earlier message once for each question only where a fold needs its
+// key (ui/message.js foldKey, which counts the earlier questions with the same text): a long question or one with a
+// pasted text. Seen failing before the repair: the key was made for every question, so the reads grew with the square of
+// the questions (the probe p5-draw-cost of the server-and-privacy check timed it).
+test('drawing a long chat of short questions does not read every earlier message for each question', async () => {
+  const reads = n => ui.sl(async n => {
+    const sl = window.__sl, at = Date.now(), id = 'rd' + n + at.toString(36);
+    let count = 0;
+    const question = i => { const m = { content: [{ type: 'text', text: 'question ' + i }] }; Object.defineProperty(m, 'role', { enumerable: true, get() { count++; return 'user'; } }); return m; };
+    const messages = [];
+    for (let i = 0; i < n; i++) messages.push(question(i), { role: 'assistant', content: [{ type: 'text', text: 'answer ' + i }], provider: 'anthropic', model: 'claude-sonnet-5' });
+    const c = { id, title: 'Reads ' + n, titled: true, createdAt: at, updatedAt: at, messages };
+    sl.chats.push(c); sl.openChat(id);
+    const { renderThread } = await import('/app/ui/thread.js');
+    count = 0; renderThread();
+    const seen = count;
+    sl.chats.splice(sl.chats.indexOf(c), 1); sl.newChat();
+    return seen;
+  }, n);
+  const few = await reads(100), many = await reads(400);
+  assert.ok(many < few * 8, `the roles of the messages were read ${few} times for 100 questions and ${many} times for 400`);
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

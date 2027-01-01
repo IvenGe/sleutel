@@ -5,6 +5,7 @@ import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { binaryLine, INLINE_MAX, MAX_FILE as STORE_MAX, newFid, plainSize, sizeTxt } from '../core/stored-rules.js';
 import { holdFile, letGo } from '../core/stored.js';
+import { PASTED_NAME } from '../core/message.js';
 import { imageSize, imageType } from '../files/image-size.js';
 import { readOffice } from '../files/office-read.js';
 import { toast } from './toast.js';
@@ -157,6 +158,10 @@ export async function addFiles(fileList, { pasted = false } = {}) {
       const locked = !!S.lock && !app.vaultKey;
       if (got.item && got.item.block.fileRef && locked) KEPT.delete(got.item.block.fileRef);
       if (got.item && pasted) { const p = pastedOf({ ...got.item, pasted: true }); if (p) { Object.assign(got.item, { pasted: true, lines: p.lines }); got.item.block.pasted = true; } }
+      // A text attached as a file under the name of a paste ('Pasted text 2.txt', as the chip of a pasted text downloads
+      // it) says it was not pasted, so that it is never taken for a question sent before the block said pasted.
+      const b = got.item && got.item.block;
+      if (b && b.type === 'text' && b.pasted !== true && PASTED_NAME.test(b.fileName || '')) b.pasted = false;
       if (got.item) { e.list.push(got.item); filesChanged(e.list); }
       if (got.say && !locked) toast(got.say);
     }

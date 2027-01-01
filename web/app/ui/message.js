@@ -126,12 +126,15 @@ export function unfold(node) {
 function questionEl(chat, m, i) {
   const box = el('div', ['msg msg-user', ...questionClasses.map(cls => cls(m))].filter(Boolean).join(' '));
   const sent = filesPart({ chat, m, i }); if (sent) box.appendChild(sent);
-  const text = plainText(m), key = foldKey(chat, i, text);
+  // The key of what is folded here is made only for a question that has a fold: it reads the questions before this one.
+  const text = plainText(m);
+  let key = null;
+  const keyOf = () => (key === null ? (key = foldKey(chat, i, text)) : key);
   if (text) {
     const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b);
-    if (longText(text) && !box.classList.contains('is-step')) box.appendChild(foldEl(b, key));
+    if (longText(text) && !box.classList.contains('is-step')) box.appendChild(foldEl(b, keyOf()));
   }
-  (Array.isArray(m.content) ? m.content : []).forEach((b, k) => { const p = pastedText(b); if (p !== null) box.appendChild(pastedEl(b, p, `${key}:p${k}:${hashOf(p)}`)); });
+  (Array.isArray(m.content) ? m.content : []).forEach((b, k) => { const p = pastedText(b); if (p !== null) box.appendChild(pastedEl(b, p, `${keyOf()}:p${k}:${hashOf(p)}`)); });
   box._tailFrom = box.children.length; box._files = [];
   box.appendChild(actionsEl(actions.user, { chat, m, i, text, files: [], box, isLast: i === chat.messages.length - 1 }));
   return box;
