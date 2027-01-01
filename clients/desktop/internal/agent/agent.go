@@ -294,13 +294,17 @@ func (a *Agent) Report() any {
 	cloned := a.cloned
 	a.mu.Unlock()
 	rep := map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": a.Screen != nil && a.lockState() == screen.Locked,
-		"shell": shell.Family(a.Runner.ShellPath()), "workdir": tilde(a.Runner.Dir(), a.Store.P.Home, string(filepath.Separator)), "can": []string{terms.Commands}}
+		"shell": shell.Family(a.Runner.ShellPath()), "workdir": tilde(a.Runner.Dir(), a.Store.P.Home, string(filepath.Separator)), "can": []string{terms.Commands, terms.Files}}
 	if a.Screen != nil { // this client sees the screen: the page offers the model the screenshot, and the mouse and keyboard
 		b := a.Screen.Src.Bounds()
-		rep["can"], rep["screen"] = []string{terms.Commands, terms.Screen}, []int{b.Dx(), b.Dy()}
+		rep["can"], rep["screen"] = []string{terms.Commands, terms.Files, terms.Screen}, []int{b.Dx(), b.Dy()}
 		if a.Input != nil {
-			rep["can"] = []string{terms.Commands, terms.Input, terms.Screen}
+			rep["can"] = []string{terms.Commands, terms.Input, terms.Files, terms.Screen}
 		}
+	}
+	// The folders of Files by the names the client gave them, never their paths: the page names them to the AI.
+	if fs := st.Terms.Settings.Folders; len(fs) > 0 {
+		rep["folders"] = folderNames(fs)
 	}
 	return rep
 }
@@ -732,7 +736,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 		a.batch(ctx, j)
 		return
 	case "files":
-		a.refuse(ctx, j, "off")
+		a.filesJob(ctx, j)
 		return
 	default:
 		a.refuse(ctx, j, "bad-job")
@@ -929,7 +933,7 @@ func (a *Agent) activity() terms.Activity {
 // Can says whether this client can do a kind at all: commands everywhere, the screen where it sees one (an X server),
 // the mouse and keyboard where it can also tell which window is where.
 func (a *Agent) Can(kind string) bool {
-	return kind == terms.Commands || (kind == terms.Screen && a.Screen != nil) || (kind == terms.Input && a.Screen != nil && a.Input != nil)
+	return kind == terms.Commands || kind == terms.Files || (kind == terms.Screen && a.Screen != nil) || (kind == terms.Input && a.Screen != nil && a.Input != nil)
 }
 
 // Standing says whether "Allow without asking until…" is offered for a kind on this computer. For the screen and the
@@ -937,7 +941,7 @@ func (a *Agent) Can(kind string) bool {
 // (§1.8, §1.9, §6.2); where it cannot, it asks every time.
 func (a *Agent) Standing(kind string) bool {
 	switch kind {
-	case terms.Commands:
+	case terms.Commands, terms.Files:
 		return true
 	case terms.Screen, terms.Input:
 		return a.Can(kind) && a.Frame != nil && a.lockState() != screen.LockUnknown
@@ -997,6 +1001,11 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 	if err := terms.ValidateSettings(next.Settings); err != nil {
 		return err
 	}
+	// A folder of Files that is added is checked here whatever sent it: only a real folder, named as the client names it.
+	warnings, err := a.checkFolders(cur, next)
+	if err != nil {
+		return err
+	}
 	if terms.Widens(cur, next, now) {
 		// A standing grant this computer does not offer for its kind is refused, from every source: nothing else
 		// may make the client see the screen or use it without asking.
@@ -1012,7 +1021,7 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 		if err := terms.Validate(next, now); err != nil {
 			return err
 		}
-		c := ui.Confirmation{Title: "Change what Sleutel may do on this computer?", Lines: strings.Split(terms.Confirmation(cur, next, now), "\n"), Yes: "Allow", No: "Cancel"}
+		c := ui.Confirmation{Title: "Change what Sleutel may do on this computer?", Lines: append(strings.Split(terms.Confirmation(cur, next, now), "\n"), warnings...), Yes: "Allow", No: "Cancel"}
 		if cur.Terms.Paused && !next.Terms.Paused && len(changes) == 1 {
 			c = ui.Confirmation{Title: "Resume Sleutel on this computer?", Yes: "Resume", No: "Stay paused"}
 		}

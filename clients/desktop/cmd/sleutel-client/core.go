@@ -247,7 +247,7 @@ func (c *core) pair(ctx context.Context, args []string, line func(string)) (stri
 	if err != nil {
 		return "", err
 	}
-	got, err := proto.Pair(ctx, nil, origin, proto.Pairing{Code: code, Name: name, OS: osName, OSText: osText(), Client: app.Version, Can: []string{terms.Commands}}, key)
+	got, err := proto.Pair(ctx, nil, origin, proto.Pairing{Code: code, Name: name, OS: osName, OSText: osText(), Client: app.Version, Can: []string{terms.Commands, terms.Files}}, key)
 	if err != nil {
 		return "", errors.New(proto.Text(err, host))
 	}

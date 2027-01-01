@@ -1,0 +1,105 @@
+{
+ "about": "Where Files never writes (DESIGN device-control §2.2, P11; PROTOCOL.md, Files): a file that would run on its own, at the next sign-in or when a program starts, or a setting that makes one run. Read by the Go and Kotlin clients alike, checked against vectors/files.json. A write is checked against every rule of its OS (os: linux, macos, windows, android) over the real path of the file it would make, every part from the root of the disk, after the path was resolved on the device (symlinks and junctions followed, the chosen folder checked again): a rule of kind name meets a part of that path whose name is one of names (parts: any, or last for the name of the file itself); one of kind start meets a part that starts with one of starts; one of kind place meets the path when it lies in one of places, folders given from the home folder, and not in one of their except; one of kind ext meets a part whose name ends in one of exts (parts: last for files only, any for the folders that macOS opens as one program). Names are compared after fold, on every OS: the disks of Windows and macOS do not tell capital letters from small ones, and a Linux desktop reads the ending of a file in any case. fold reads A to Z as a to z, and the four letters that a disk folds to a plain one as that letter (U+0130 and U+0131 as i, U+017F as s, U+212A as k); on Windows a name also ends where Windows would end it, without dots and spaces at its end (a path with such a name is refused before, as bad-path). Writing is also never a way to make a file run: the executable bit is never set (a file is made with mode 0644 less the umask, folders with 0755 less the umask), a write replaces a file through a new one, so the old one's mode is not kept, and a write never follows or replaces a symlink, a junction or a reparse point. Reading has no rule here: the person chose the folders. Each rule says why in words that the device gives with its refusal (words).",
+ "fold": { "ascii": true, "more": { "\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k" } },
+ "rules": [
+  {
+   "id": "dot",
+   "os": ["linux", "macos", "windows", "android"],
+   "kind": "start",
+   "parts": "any",
+   "starts": ["."],
+   "by": "name",
+   "why": "Names that start with a dot are settings and hidden folders (.ssh, .git and its hooks, .config and its autostart folder, .bashrc, .profile, .zshrc and the rest), which programs read when they start, so a file there could run code."
+  },
+  {
+   "id": "windows-startup",
+   "os": ["windows"],
+   "kind": "name",
+   "parts": "any",
+   "names": ["appdata", "startup", "start menu", "programdata"],
+   "by": "name",
+   "why": "Windows keeps what starts at sign-in in its Startup folders and the settings of programs in AppData, so a file there could run at the next sign-in."
+  },
+  {
+   "id": "powershell-profile",
+   "os": ["windows"],
+   "kind": "name",
+   "parts": "any",
+   "names": ["windowspowershell", "powershell"],
+   "by": "name",
+   "why": "PowerShell runs the profile in these folders each time it starts."
+  },
+  {
+   "id": "windows-folder-settings",
+   "os": ["windows"],
+   "kind": "name",
+   "parts": "last",
+   "names": ["desktop.ini", "autorun.inf"],
+   "by": "name",
+   "why": "Windows reads these files to show a folder or a drive, and they can name programs to run."
+  },
+  {
+   "id": "windows-runs",
+   "os": ["windows"],
+   "kind": "ext",
+   "parts": "last",
+   "exts": [".exe", ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".ps1xml", ".psc1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".wsc", ".sct", ".msi", ".msp", ".mst", ".lnk", ".url", ".scr", ".com", ".pif", ".hta", ".cpl", ".reg", ".inf", ".scf", ".msc", ".jar", ".appref-ms", ".application", ".settingcontent-ms", ".library-ms", ".search-ms", ".chm", ".gadget", ".xll", ".dll", ".sys", ".appx", ".msix", ".appxbundle", ".msixbundle"],
+   "by": "what Windows does",
+   "why": "Windows runs a file of this kind when it is opened, or a program loads it as code."
+  },
+  {
+   "id": "macos-startup",
+   "os": ["macos"],
+   "kind": "name",
+   "parts": "any",
+   "names": ["launchagents", "launchdaemons", "startupitems"],
+   "by": "name",
+   "why": "macOS starts what these folders list at sign-in or when it starts."
+  },
+  {
+   "id": "macos-library",
+   "os": ["macos"],
+   "kind": "place",
+   "places": ["Library"],
+   "except": ["Library/Mobile Documents", "Library/CloudStorage"],
+   "by": "name",
+   "why": "The Library folder in your home folder holds the settings of macOS and its apps, the items that open at sign-in among them, so a file there could run code. iCloud Drive and the other cloud folders in it are not settings."
+  },
+  {
+   "id": "macos-runs",
+   "os": ["macos"],
+   "kind": "ext",
+   "parts": "any",
+   "exts": [".app", ".command", ".tool", ".terminal", ".workflow", ".pkg", ".mpkg", ".dmg", ".prefpane", ".kext", ".plugin", ".bundle", ".saver", ".action", ".osax", ".xpc", ".appex", ".framework", ".dylib", ".fileloc", ".webloc", ".inetloc"],
+   "by": "what macOS does",
+   "why": "macOS runs a file or a folder of this kind when it is opened, opens the place it points to, or installs or loads it as a program."
+  },
+  {
+   "id": "linux-runs",
+   "os": ["linux"],
+   "kind": "ext",
+   "parts": "last",
+   "exts": [".desktop"],
+   "by": "what the desktop does",
+   "why": "A desktop runs the program a .desktop file names when it is opened. A script such as a .sh file is written without the executable bit, so it is text until you make it a program yourself."
+  },
+  {
+   "id": "python-starts",
+   "os": ["linux", "macos", "windows", "android"],
+   "kind": "ext",
+   "parts": "last",
+   "exts": [".pth"],
+   "by": "what Python does",
+   "why": "Python runs the lines of a .pth file in its folders each time it starts."
+  },
+  {
+   "id": "python-customize",
+   "os": ["linux", "macos", "windows", "android"],
+   "kind": "name",
+   "parts": "last",
+   "names": ["sitecustomize.py", "usercustomize.py"],
+   "by": "what Python does",
+   "why": "Python runs these files each time it starts when they are in its folders."
+  }
+ ]
+}

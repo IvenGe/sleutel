@@ -248,7 +248,8 @@ const t = (name, fn) => test(name, { skip: can || false, timeout: 180000 }, fn);
 
 t('the device says it can see its screen, and how large it is', async () => {
   const d = await until(async () => ((await call(W.app, 'GET', '/api/paired')).json.devices || []).find(x => x.id === W.dev && x.report && x.report.screen), 'the report');
-  assert.deepEqual(d.report.can, ['commands', 'input', 'screen']);
+  // Files (P11) needs no screen, so a client that sees one says it can use files too, in the kinds' order.
+  assert.deepEqual(d.report.can, ['commands', 'input', 'files', 'screen']);
   assert.deepEqual(d.report.screen, [1920, 1080]);
   assert.equal(d.report.locked, false);
 });

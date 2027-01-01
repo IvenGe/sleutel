@@ -76,6 +76,7 @@ type Change struct {
 	Widens         bool
 	kind           string
 	pause          bool
+	folders        bool
 }
 
 // Line is the change as the local log writes it, with where it was made.
@@ -222,6 +223,11 @@ func Changes(a, b File, now int64) []Change {
 	if sa.LeaveTypedOut != sb.LeaveTypedOut {
 		out = append(out, Change{What: "Leave typed text out of this log", From: onOff(sa.LeaveTypedOut), To: onOff(sb.LeaveTypedOut), Widens: true})
 	}
+	if !slices.Equal(sa.Folders, sb.Folders) {
+		// A folder added widens Files, whatever Files allows now: it is there the next time Files is on.
+		added := slices.ContainsFunc(sb.Folders, func(f Folder) bool { return !slices.Contains(sa.Folders, f) })
+		out = append(out, Change{What: "Folders of Files", From: folderList(sa.Folders), To: folderList(sb.Folders), Widens: added, folders: true})
+	}
 	if !slices.Equal(sa.Blanked, sb.Blanked) {
 		gone := slices.ContainsFunc(sa.Blanked, func(x string) bool { return !slices.Contains(sb.Blanked, x) })
 		out = append(out, Change{What: "Blank these apps", From: listOr(sa.Blanked), To: listOr(sb.Blanked), Widens: gone})
@@ -242,6 +248,14 @@ func or(s, empty string) string {
 		return empty
 	}
 	return s
+}
+
+func folderList(fs []Folder) string {
+	var names []string
+	for _, f := range fs {
+		names = append(names, f.Name)
+	}
+	return listOr(names)
 }
 
 func listOr(xs []string) string {
@@ -269,6 +283,16 @@ func Confirmation(a, b File, now int64) string {
 		switch {
 		case c.pause:
 			lines = append(lines, "Resume Sleutel on this computer?")
+		case c.folders:
+			for _, f := range b.Settings.Folders {
+				if slices.Contains(a.Settings.Folders, f) {
+					continue
+				}
+				lines = append(lines, "Let Sleutel read and write files in the folder “"+f.Name+"” ("+f.Path+") when Files allows it?")
+			}
+			if b.Terms.Of(Files).Scope == Allow {
+				lines = append(lines, "Anyone who can use your Sleutel account can then read and write files there while you are away.")
+			}
 		case c.kind != "":
 			g := b.Terms.Of(c.kind)
 			switch {

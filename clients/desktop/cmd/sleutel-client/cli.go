@@ -17,7 +17,8 @@ import (
 )
 
 const termsUsage = `To narrow the terms here: sleutel-client terms <commands|input|files|screen> <off|ask>, terms <kind> until <HH:MM|now>,
-terms commands remove <prefix>, terms question <seconds>, terms chat <minutes>, terms hide on. Widen the terms in the client's window.`
+terms commands remove <prefix>, terms files remove <folder>, terms question <seconds>, terms chat <minutes>, terms hide on.
+Widen the terms in the client's window.`
 
 var kindWords = map[string]string{"commands": terms.Commands, "input": terms.Input, "mouse": terms.Input, "files": terms.Files, "screen": terms.Screen}
 
@@ -47,6 +48,15 @@ func termsChange(cur terms.File, args []string, now int64) (terms.File, error) {
 			g.Until = until
 		case "remove":
 			p := strings.Join(args[2:], " ")
+			if kind == terms.Files && p != "" {
+				// A folder goes by the name the client gave it, as the terms and the page name it, never by its path.
+				n := len(next.Settings.Folders)
+				next.Settings.Folders = slices.DeleteFunc(next.Settings.Folders, func(f terms.Folder) bool { return f.Name == p })
+				if len(next.Settings.Folders) == n {
+					return next, errors.New("“" + p + "” is not a folder of Files here.")
+				}
+				return next, nil
+			}
 			if kind != terms.Commands || !slices.Contains(g.Prefixes, p) {
 				return next, errors.New("“" + p + "” is not a prefix of Run commands here.")
 			}
@@ -110,6 +120,12 @@ func (c *core) termsText() string {
 	s := st.Terms.Settings
 	fmt.Fprintf(&b, "When nobody answers a question within %d seconds, the answer is No.\n“Allow this chat” lasts %d minutes.\n", s.QuestionSeconds, s.ChatMinutes)
 	fmt.Fprintf(&b, "Hide what looks like private keys and tokens in command output: %s\n", map[bool]string{true: "on", false: "off"}[s.HideSecrets])
+	if len(s.Folders) == 0 {
+		b.WriteString("Folders of Files: none. Add one in the client's window.\n")
+	}
+	for _, f := range s.Folders {
+		fmt.Fprintf(&b, "Folder of Files: “%s” (%s)\n", f.Name, f.Path)
+	}
 	if st.Terms.Terms.Paused {
 		b.WriteString("Sleutel is paused on this computer.\n")
 	}

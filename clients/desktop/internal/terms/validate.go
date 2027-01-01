@@ -3,6 +3,8 @@ package terms
 import (
 	"errors"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 // Validate says what the Terms page refuses (§1.9): a standing grant past its longest end, a prefix that is not plain
@@ -63,5 +65,42 @@ func ValidateSettings(s Settings) error {
 	if s.LogDays < 1 || s.LogDays > 365 {
 		return errors.New("The log is kept 1 to 365 days.")
 	}
+	return validFolders(s.Folders)
+}
+
+// MaxFolders is how many folders Files may have: enough for a person's own folders, few enough to read in one question.
+const MaxFolders = 20
+
+// validFolders checks the folders of Files as the terms file holds them: a name and a whole path each, no name twice.
+// Whether a path is a folder on this computer, and whether it may be chosen, the agent checks when one is added.
+func validFolders(fs []Folder) error {
+	if len(fs) > MaxFolders {
+		return errors.New("Files has at most 20 folders.")
+	}
+	seen := map[string]bool{}
+	for _, f := range fs {
+		if strings.TrimSpace(f.Name) == "" || len(f.Name) > 255 || strings.ContainsFunc(f.Name, unicode.IsControl) {
+			return errors.New("A folder of Files needs a name.")
+		}
+		if !wholePath(f.Path) || strings.ContainsFunc(f.Path, unicode.IsControl) {
+			return errors.New("The folder “" + f.Name + "” has no whole path.")
+		}
+		if seen[f.Name] {
+			return errors.New("Two folders of Files are named “" + f.Name + "”.")
+		}
+		seen[f.Name] = true
+	}
 	return nil
+}
+
+// wholePath is a path from the top of a disk on any system the client runs on: /…, C:\… or \\server\share.
+func wholePath(p string) bool {
+	switch {
+	case strings.HasPrefix(p, "/"), strings.HasPrefix(p, `\\`):
+		return true
+	case len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/'):
+		c := p[0] | 0x20
+		return c >= 'a' && c <= 'z'
+	}
+	return false
 }
