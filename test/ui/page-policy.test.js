@@ -214,7 +214,8 @@ test('a preview runs mermaid and html-to-image only when their file has its hash
     assert.equal(await frames[0].evaluate(() => !!document.querySelector('pre.mermaid svg')), false, 'the changed mermaid did not draw');
     await until(() => frames[1].evaluate(() => /A card/.test(document.body.textContent)).catch(() => false), 'the card', 20000);
     await png.click();
-    await toastIs('the picture tool could not be loaded');
+    // Changed on purpose by IMPROVE4 (note 18, errors-6): the words of the page, not those of the picture tool.
+    await toastIs('The picture tool could not load. Check your internet connection and try again.');
   } finally { for (const [u, r] of routes) await ui.ctx.unroute(u, r); }
   // The files as they are: the picture is made, and the diagram is drawn.
   const download = page.waitForEvent('download', { timeout: 60000 });

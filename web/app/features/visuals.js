@@ -157,6 +157,12 @@ async function pngsToPdf(pngs, name) {
   await new Promise(ok => pdfMake.createPdf({ pageSize: { width: 960, height: 540 }, pageMargins: [0, 0, 0, 0], content: pngs.map((u, i) => ({ image: u, width: 960, height: 540, ...(i ? { pageBreak: 'before' } : {}) })) })
     .getBlob(b => { saveFile(name, b); ok(); }));
 }
+// What a picture of a preview that could not be made says (PNG, PowerPoint, PDF, Slides as PNG): a picture tool that could
+// not load (html-to-image in the frame, or the PowerPoint, PDF or zip tool of the page, whose files/libs.js loadLib says
+// 'load') says to check the connection; a picture that took too long, or that waits for the one being made, says so as
+// it is; anything else names the picture that could not be made from the page (failed), never a word of the tool.
+const TOOL_DOWN = /^(?:the picture tool could not be loaded|Zip tool missing|load)$/, AS_IT_IS = /^(?:Making the picture took too long|Already busy with a picture)$/;
+const pictureFailed = (e, failed) => { const m = (e && e.message) || ''; return TOOL_DOWN.test(m) ? 'The picture tool could not load. Check your internet connection and try again.' : AS_IT_IS.test(m) ? m : failed; };
 // A card that shows the picture a block draws: raw is its text, kind 'html', 'svg' or 'mermaid', file its name, codeWrap
 // the box of its code (folded away under Code). opts: { key }, which block of which chat it is (runKey; visualBlock
 // gives it): once the person lets that page run, every card drawn for it later in the session runs at once. Without a
@@ -234,7 +240,7 @@ export function visualCard(raw, kind, file, codeWrap, opts = {}) {
   let tips = [];
   const tip = (b, t) => { tips.push([b, t]); b.title = mode === 'still' ? `${t}. ${RUNS_FIRST}` : t; return b; };
   const btn = (label, icon, fn, title) => { const b = el('button', 'code-copy', icon + `<span>${label}</span>`); b.type = 'button'; if (title) b.title = title; b.addEventListener('click', fn); tools.appendChild(b); return b; };
-  const busy = async (b, label, job) => { const was = b.innerHTML; b.disabled = true; b.innerHTML = `<span>${label}</span>`; try { await job(); } catch (e) { toast(e.message || 'That did not work'); } finally { b.disabled = false; b.innerHTML = was; } };
+  const busy = async (b, label, job, failed) => { const was = b.innerHTML; b.disabled = true; b.innerHTML = `<span>${label}</span>`; try { await job(); } catch (e) { toast(pictureFailed(e, failed)); } finally { b.disabled = false; b.innerHTML = was; } };
   function paint() {
     tools.textContent = ''; tips = [];
     runBtn = mode === 'still' ? btn('Run scripts', I.play, toScripts, RUN_SCRIPTS) : null;
@@ -242,11 +248,11 @@ export function visualCard(raw, kind, file, codeWrap, opts = {}) {
     const fs = btn(card.classList.contains('is-max') ? 'Close' : 'Full screen', card.classList.contains('is-max') ? I.x : I.expand, () => { const on = card.classList.toggle('is-max'); document.body.style.overflow = on ? 'hidden' : ''; paint(); setTimeout(refit, 50); });
     const ext = { html: 'html', svg: 'svg', mermaid: 'mmd' }[kind];
     btn(ext.toUpperCase(), I.down, () => { saveFile(`${base}.${ext}`, raw + '\n', kind === 'svg' ? 'image/svg+xml' : kind === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8'); toast(`${base}.${ext} downloaded`); });
-    const png = tip(btn('PNG', I.down, () => busy(png, 'Making PNG…', async () => { const out = await capture(false); saveFile(`${base}.png`, blobOf(out[0])); toast(`${base}.png downloaded`); })), 'Download as a picture');
+    const png = tip(btn('PNG', I.down, () => busy(png, 'Making PNG…', async () => { const out = await capture(false); saveFile(`${base}.png`, blobOf(out[0])); toast(`${base}.png downloaded`); }, 'The picture could not be made from this page.')), 'Download as a picture');
     if (slides > 0) {
-      const pp = tip(btn(`PowerPoint (${slides})`, I.down, () => busy(pp, 'Making slides…', async () => { const out = await capture(true); await pngsToPptx(out, `${base}.pptx`); toast(`${base}.pptx downloaded`); })), 'Download the slides as PowerPoint');
-      const pf = tip(btn('PDF', I.down, () => busy(pf, 'Making PDF…', async () => { const out = await capture(true); await pngsToPdf(out, `${base}.pdf`); toast(`${base}.pdf downloaded`); })), 'Download the slides as PDF');
-      const zp = tip(btn('Slides as PNG', I.down, () => busy(zp, 'Making pictures…', async () => { const out = await capture(true); if (!window.JSZip) throw new Error('Zip tool missing'); const z = new JSZip(); out.forEach((u, i) => z.file(`${base}-${String(i + 1).padStart(2, '0')}.png`, blobOf(u))); saveFile(`${base}-slides.zip`, await z.generateAsync({ type: 'blob' })); toast(`${out.length} slides downloaded`); })), 'Download each slide as a picture');
+      const pp = tip(btn(`PowerPoint (${slides})`, I.down, () => busy(pp, 'Making slides…', async () => { const out = await capture(true); await pngsToPptx(out, `${base}.pptx`); toast(`${base}.pptx downloaded`); }, 'The slides could not be made from this page.')), 'Download the slides as PowerPoint');
+      const pf = tip(btn('PDF', I.down, () => busy(pf, 'Making PDF…', async () => { const out = await capture(true); await pngsToPdf(out, `${base}.pdf`); toast(`${base}.pdf downloaded`); }, 'The PDF could not be made from this page.')), 'Download the slides as PDF');
+      const zp = tip(btn('Slides as PNG', I.down, () => busy(zp, 'Making pictures…', async () => { const out = await capture(true); if (!window.JSZip) throw new Error('Zip tool missing'); const z = new JSZip(); out.forEach((u, i) => z.file(`${base}-${String(i + 1).padStart(2, '0')}.png`, blobOf(u))); saveFile(`${base}-slides.zip`, await z.generateAsync({ type: 'blob' })); toast(`${out.length} slides downloaded`); }, 'The pictures of the slides could not be made from this page.')), 'Download each slide as a picture');
     }
   }
   paint();
@@ -270,6 +276,8 @@ export const visualBlock = {
   },
 };
 /* ---- images: ```image blocks are drawn by the user's OpenAI image model ---- */
+// What imageModel says when the account lists models but none that draws pictures: the list came, so it was loaded.
+const NO_IMAGE_MODEL = 'Your OpenAI account has no image model available.';
 async function imageModel(force) {
   if (!force && S.imageModel && Array.isArray(S.imageModels) && S.imageModels.includes(S.imageModel)) return S.imageModel;
   const res = await fetch(baseOf('openai') + '/models', { headers: headers('openai', keyOf('openai')) });
@@ -277,7 +285,7 @@ async function imageModel(force) {
   const ids = ((await res.json()).data || []).map(m => m.id).filter(id => /^(gpt-image|chatgpt-image|dall-e)/i.test(id) && !/\d{4}-\d{2}-\d{2}$/.test(id));
   const score = id => /dall-e-2/.test(id) ? 0 : /dall-e-3/.test(id) ? 1 : 2 + parseFloat((id.match(/(\d+(?:\.\d+)?)/) || [0, 0])[1]) - (/mini/.test(id) ? 0.5 : 0);
   ids.sort((a, b) => score(b) - score(a));
-  if (!ids.length) throw new Error('Your OpenAI account has no image model available.');
+  if (!ids.length) throw new Error(NO_IMAGE_MODEL);
   S.imageModels = ids; if (!ids.includes(S.imageModel)) S.imageModel = ids[0]; saveSettings();
   return S.imageModel;
 }
@@ -404,13 +412,18 @@ export const imageCommand = { name: 'image', note: 'make an image', run: () => s
 export const slidesCommand = { name: 'slides', note: 'make a presentation', run: () => starter('Make a presentation with nicely designed slides (HTML slides) about: ') };
 // The image model: a pick-one list, which opens on the current choice. Back leads to the Create menu.
 // With a key it asks OpenAI for the image models first: the line that opened it goes along (from), so that Esc goes back
-// to the Create menu, on that line, as Back does (ui/menu.js).
+// to the Create menu, on that line, as Back does (ui/menu.js). What went wrong when OpenAI could not be asked is said in
+// the words of a reply without its Retry (chat/api.js explain), never the service's own text, which can hold a piece of
+// the key, nor the browser's 'Failed to fetch'; a list left empty because OpenAI could not be asked says the models could
+// not be loaded (an account whose list has no image model says that, and the note stays).
 async function openImageModelMenu() {
   const from = heldPick();
   if (!ready('openai')) { subMenu([{ label: 'Add an OpenAI key first', icon: I.key(16, 1.8), dialog: true, run: () => { closeMenu(); openKeyFor('openai'); } }], { note: 'Images are made by OpenAI, with your own key.' }, openCreateMenu); return; }
-  try { await imageModel(true); } catch (e) { toast(e.message); }
-  subMenu((S.imageModels || []).map(id => ({ label: id, checked: id === S.imageModel, run: () => { S.imageModel = id; saveSettings(); openImageModelMenu(); } })),
-    { note: 'The best model is picked automatically when you add a key.', pick: true, from }, openCreateMenu);
+  let failed = false;
+  try { await imageModel(true); } catch (e) { failed = !e || e.message !== NO_IMAGE_MODEL; toast(withoutRetry(explain(e, 'openai'))); }
+  const ids = S.imageModels || [];
+  subMenu(ids.map(id => ({ label: id, checked: id === S.imageModel, run: () => { S.imageModel = id; saveSettings(); openImageModelMenu(); } })),
+    { note: failed && !ids.length ? 'The image models could not be loaded.' : 'The best model is picked automatically when you add a key.', pick: true, from }, openCreateMenu);
 }
 
 /* ---- Settings › Tools › Pictures: the image model, the same as + › Create › Image model ---- */

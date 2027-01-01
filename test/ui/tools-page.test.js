@@ -1060,5 +1060,42 @@ test('a picture refused over a rate limit says what to do without Retry, next to
   }
 });
 
+// IMPROVE4 note 18 (c5): + › Create › Image model, when OpenAI cannot be asked for the image models of the key, says why in
+// the words of a reply without its Retry (chat/api.js explain, withoutRetry), never the browser's 'Failed to fetch' nor
+// OpenAI's own text, which holds a piece of the key; a list left empty says the models could not be loaded. Seen failing
+// before the cure: 'Failed to fetch', and 'Incorrect API key provided: sk-test-****…' (the probe errors/p4 of the review
+// of a8a7e0b).
+test('+ › Create › Image model says why the image models could not be loaded, without a piece of the key', async () => {
+  const had = await S(() => { const s = window.__sl.S; return JSON.stringify({ key: s.keys.openai || null, model: s.imageModel || null, models: s.imageModels || null }); });
+  const piece = 'sk-' + 'test-****' + 'WXYZ';
+  // The models address of OpenAI, as the page asks it (lib.js sends api.openai.com on to the pretend OpenAI).
+  const MODELS = u => (u.hostname === 'api.openai.com' && u.pathname === '/v1/models') || /\/openai\/v1\/models$/.test(u.pathname);
+  const ANSWERS = [
+    ['no connection', r => r.abort('connectionrefused'),
+      'Could not reach api.openai.com. Check your internet connection. If the connection is fine, OpenAI may be refusing requests that come straight from a browser page.'],
+    ['the key refused', r => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { message: `Incorrect API key provided: ${piece}. You can find your API key at https://platform.openai.com/account/api-keys.`, type: 'invalid_request_error', code: 'invalid_api_key' } }) }),
+      'The OpenAI key was rejected. Check the key in Settings.']];
+  try {
+    await S(() => { const s = window.__sl.S; s.keys.openai = 'sk-' + 'test-openai'; delete s.imageModel; delete s.imageModels; window.__sl.saveSettings(); });
+    for (const [what, answer, want] of ANSWERS) {
+      await page.route(MODELS, answer);
+      try {
+        await closeAll();
+        await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+        await page.click('#attach'); await lineOf('Create').click(); await lineOf('Image model').click();
+        await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && document.getElementById('toast').textContent, null, { timeout: 10000 });
+        const said = await page.evaluate(() => document.getElementById('toast').textContent);
+        assert.equal(said, want, what);
+        assert.ok(!said.includes('Failed to fetch') && !said.includes('WXYZ'), what);
+        await page.waitForSelector('.menu .menu-note');
+        assert.deepEqual(await page.$$eval('.menu .menu-note', ns => ns.map(n => n.textContent)), ['The image models could not be loaded.'], what);
+      } finally { await page.unroute(MODELS, answer); await closeAll(); }
+    }
+  } finally {
+    await S(h => { const s = window.__sl.S, x = JSON.parse(h); if (x.key) s.keys.openai = x.key; else delete s.keys.openai;
+      if (x.model) s.imageModel = x.model; else delete s.imageModel; if (x.models) s.imageModels = x.models; else delete s.imageModels; window.__sl.saveSettings(); }, had);
+  }
+});
+
 // The policy of a preview refuses the pictures of pictures.example.org on purpose (a preview loads nothing from elsewhere).
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource|^(Refused to load|Loading) the image 'https:\/\/pictures\.example\.org\//.test(e)), []); });

@@ -392,3 +392,51 @@ test('the page logged no errors', () => {
     /^Executing inline event handler violates the following Content Security Policy directive 'script-src 'nonce-[0-9a-f]{32}' https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/mermaid\/10\.9\.1\/mermaid\.min\.js https:\/\/cdn\.jsdelivr\.net\/npm\/html-to-image@1\.11\.11\/dist\/html-to-image\.js'\./];
   assert.deepEqual(ui.errors.filter(e => !said.some(r => r.test(e))), []);
 });
+
+// IMPROVE4 note 18 (errors-6): a picture of a preview that could not be made says why in words of its own. A picture tool
+// that could not load (html-to-image in the frame, the PowerPoint tool in the page) says to check the connection; a page
+// whose picture failed with no words of its own says which picture could not be made from it, never 'undefined'. Seen
+// failing before the cure: 'the picture tool could not be loaded', 'load' (the probe verify2/v-visuals of the review of
+// 0cd4726) and 'undefined'. After the test of the page's errors, as these requests fail on purpose: the test checks what
+// the page said itself. The tools are loaded once a page: the page is loaded again first, so that the PowerPoint tool an
+// earlier test loaded is asked for anew.
+test('a picture of a preview that could not be made says why, and which picture', async () => {
+  const TOOL_DOWN = 'The picture tool could not load. Check your internet connection and try again.';
+  const button = (label, i = 0) => card(i).locator('button', { hasText: new RegExp('^' + label.replace(/[()]/g, '\\$&') + '$') });
+  const says = async (label, i = 0) => {
+    await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+    await button(label, i).click();
+    await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && document.getElementById('toast').textContent, null, { timeout: 60000 });
+    return page.evaluate(() => document.getElementById('toast').textContent);
+  };
+  await ui.reload();
+  const had = ui.errors.length;
+  // The picture tool of the frame does not load.
+  await put('A card.\n\n' + FENCE + 'html card.html\n<div style="padding:12px;font:14px sans-serif;background:#fff">A card</div>\n' + FENCE);
+  await previews(1);
+  const noTool = r => r.abort('connectionrefused');
+  await ui.ctx.route(/html-to-image/, noTool);
+  try { assert.equal(await says('PNG'), TOOL_DOWN, 'PNG without its tool'); } finally { await ui.ctx.unroute(/html-to-image/, noTool); }
+  // The PowerPoint tool of the page does not load.
+  const DECK = '<!doctype html><html><head><style>body{margin:0}.slide{display:block;width:1280px;height:720px;overflow:hidden;background:#fff;margin:0 0 12px}</style></head>'
+    + '<body><section class="slide"><h1>One</h1></section></body></html>';
+  await put('Slides.\n\n' + FENCE + 'html deck.html\n' + DECK + '\n' + FENCE);
+  await previews(1);
+  await button('PowerPoint (1)').waitFor({ timeout: 20000 });
+  await ui.ctx.route(/pptxgen/, noTool);
+  try { assert.equal(await says('PowerPoint (1)'), TOOL_DOWN, 'PowerPoint without its tool'); } finally { await ui.ctx.unroute(/pptxgen/, noTool); }
+  // A page whose picture fails with no words of its own: its script puts a picture tool of its own in the place of
+  // html-to-image, which refuses every picture.
+  const FAILS = '<script>window.htmlToImage = { toPng: function () { return Promise.reject(); } };</script>';
+  await put('A card.\n\n' + FENCE + 'html card.html\n<div style="padding:12px;font:14px sans-serif;background:#fff">A card</div>' + FAILS + '\n' + FENCE);
+  await previews(1);
+  assert.equal(await says('PNG'), 'The picture could not be made from this page.');
+  await put('Slides.\n\n' + FENCE + 'html deck.html\n' + DECK.replace('</body>', FAILS + '</body>') + '\n' + FENCE);
+  await previews(1);
+  await button('PowerPoint (1)').waitFor({ timeout: 20000 });
+  assert.equal(await says('PowerPoint (1)'), 'The slides could not be made from this page.');
+  assert.equal(await says('PDF'), 'The PDF could not be made from this page.');
+  assert.equal(await says('Slides as PNG'), 'The pictures of the slides could not be made from this page.');
+  // The tools that were refused on purpose, and the script of a still page, are all the page said.
+  assert.deepEqual(ui.errors.slice(had).filter(e => !/^Failed to load resource|^Blocked script execution in 'about:srcdoc'/.test(e)), []);
+});
