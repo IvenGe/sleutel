@@ -221,4 +221,33 @@ test('on a touch screen the buttons of the chip are 40 px at least', async () =>
   } finally { await u.close(); }
 });
 
+/* ================= the fix round of the checks of step 7 ================= */
+
+// A long text that holds a key Sleutel uses (or a saved password) stays in the box, where Send asks before it goes
+// (chat/send.js mayGoOut reads the box): as an attachment it went out without the question. Seen failing at f8beca7:
+// the chip 'Pasted text · 600 lines' was made, no question was asked and the key went to the service (the check
+// server-and-privacy of step 7, paste-secret.probe.js).
+test('a long paste that holds a key Sleutel uses stays in the box, and Send asks before it goes', async () => {
+  const key = ['sk', 'test', 'openai', 'madeup', 'zq77'].join('-');
+  await ui.sl(k => { window.__sl.S.keys.openai = k; window.__sl.saveSettings(); }, key);
+  try {
+    await fresh();
+    const lines = LONG.split('\n'); lines[300] = `OPENAI_API_KEY=${key}`;
+    const text = lines.join('\n');
+    await paste(text);
+    await until('the text in the box', async () => (await box()) === text);
+    await sleep(300);
+    assert.deepEqual(await chips(), [], 'no chip');
+    const n = app.model.requests.length;
+    await page.click('#send');
+    await page.waitForSelector('#confirm[open]');
+    assert.match(await page.locator('#confirm[open]').innerText(), /^Send a key\?/);
+    await page.click('#cfNo');
+    await sleep(300);
+    assert.equal(app.model.requests.length, n, 'nothing went out');
+    assert.equal(await box(), text, 'the text stays in the box');
+    await page.fill('#input', '');
+  } finally { await ui.sl(() => { delete window.__sl.S.keys.openai; window.__sl.saveSettings(); }); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

@@ -4,6 +4,8 @@ import { emit, on } from '../core/events.js';
 import { app } from '../core/app.js';
 import { saveChats } from '../core/save.js';
 import { LSK } from '../core/storage.js';
+import { S } from '../core/settings.js';
+import { secretIn } from '../core/passwords.js';
 import { SYNC } from '../core/sync.js';
 import { filesGoWith } from '../core/stored.js';
 import { confirmDialog, toast } from './toast.js';
@@ -181,14 +183,18 @@ function wireComposer() {
 // among the files of this box), so that the box stays small enough to write in; its chip puts it back in the box (ui/
 // composer.js). It goes as any attached text goes: the privacy mask reads it, the draft keeps it, a private chat keeps
 // nothing of it. Ctrl+Shift+V pastes it into the box as before. The first time on this device a toast says so, once.
+// A text that holds a saved password or a key Sleutel uses stays in the box, as any paste did before, however long,
+// while Sleutel warns before such a message goes (Settings › Passwords & keys): Send asks about what is in the box
+// (chat/send.js mayGoOut), not about what is attached.
 const PASTE_CHARS = 4000, PASTE_LINES = 80, PASTE_TOLD = LSK('pasteTold');
 let plainPaste = 0;
+const warnsOf = text => !(S.vaultOpts && S.vaultOpts.warnSend === false) && !!secretIn(text);
 function pasted(e) {
   const cd = e.clipboardData, files = [...(cd?.files || [])], plain = !!plainPaste && Date.now() - plainPaste < 2000;
   plainPaste = 0;
   if (!files.length) {
     const text = cd?.getData('text/plain') || '';
-    if (plain || (text.length <= PASTE_CHARS && linesOf(text) <= PASTE_LINES)) return;
+    if (plain || (text.length <= PASTE_CHARS && linesOf(text) <= PASTE_LINES) || warnsOf(text)) return;
     e.preventDefault();
     const list = app.pendingFiles, taken = new Set([...list.map(f => f.name), ...app.reading.filter(r => r.list === list && !r.gone).map(r => r.name)]);
     let name = 'Pasted text.txt';
