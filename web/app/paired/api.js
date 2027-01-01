@@ -3,28 +3,48 @@
 // and what its updater did last. The page never speaks the client protocol: it only reads the version that a client
 // reads too (GET /api/client/version, which needs no signature).
 import { SYNC } from '../core/sync.js';
+import { serverWords } from '../core/server.js';
 
-const LIST_MS = 30e3;
-const failed = status => Object.assign(new Error('The server could not be reached.'), { status });
-// A write the server's disk refused (api/lib/http.js answers it 507 { error: 'disk' }, a word for the page, not for people).
-const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
+const LIST_MS = 30e3, CALL_MS = 20e3;
+// A failure of a route of the page, in the words the rest of the page has for it (core/server.js serverWords): no
+// status (the server not reached, or this device offline), auth (the sign-in to this site ran out), timedOut (the
+// server took the request and gave no answer within the time limit), the status with the server's own text (said) or
+// with a page in its place (page: nginx or Cloudflare), and noApi (an answer that is no JSON, in the place of the API).
+const failure = fields => { const e = Object.assign(new Error(''), fields); e.message = serverWords(e); return e; };
+// The sign-in to this site ran out: Cloudflare Access answers with a redirect to its sign-in page, which the browser
+// gives unfollowed (redirect: 'manual': opaqueredirect; Node gives the redirect itself), or the API answers 401 with no
+// type of error (api/lib/app.js: 'Not signed in through Cloudflare Access'). Nothing reached the Sleutel server.
+const redirected = res => res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400);
+const signedOut = (res, j) => res.status === 401 && !(j && j.error && typeof j.error === 'object' && j.error.type);
+// The end of a request: the server may take it and never answer (an API that restarts behind nginx, a connection the
+// browser does not see break), and then the page waits no longer than ms; a fetch it ends throws with timedOut.
+const endOf = ms => (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined);
+const ended = e => !!e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+// The answer of a route: its JSON, or a failure as above. A body that does not come within the time limit ends too.
+async function answerOf(res) {
+  if (redirected(res)) throw failure({ auth: true });
+  let j = null;
+  try { j = await res.json(); } catch (e) { if (ended(e)) throw failure({ timedOut: true }); j = null; }
+  if (signedOut(res, j)) throw failure({ auth: true });
+  if (res.ok && j && typeof j === 'object') return j;
+  if (res.ok) throw failure({ noApi: true, status: res.status });
+  const said = j && typeof j === 'object' && typeof j.error === 'string' ? { said: j.error } : j ? {} : { page: true };
+  throw failure({ status: res.status, ...said });
+}
 
-// A route of the page. Gives the answer, or throws with the server's own words (they are written for people: 'You made
-// 10 pairing codes in the last hour…') and the status; a sign-in that ran out counts as a failure like any other here.
-// A full disk has words of the page's own. The server's own text goes along as said, and an answer that is no JSON (a
-// page of nginx or Cloudflare) is a page, as core/server.js api() has them, for serverWords to read.
-export async function pairedCall(route, body = {}) {
+// A route of the page. Gives the answer, or throws an error whose message says what went wrong (serverWords): a refusal
+// the server says in a sentence keeps it, as those are written for people ('You made 10 pairing codes in the last
+// hour…'), and the status goes along; a full disk (507) has the words for it, a sign-in that ran out says to reload the
+// page (these routes are those of Settings and the Pair a device dialog), and a request never answered ends after ms
+// (20 seconds) with the words of a server that did not answer in time. The server's own text goes along as said, and an
+// answer that is no JSON (a page of nginx or Cloudflare) is a page, as core/server.js api() has them.
+export async function pairedCall(route, body = {}, ms = CALL_MS) {
   let res;
   try {
-    res = await fetch('/api/paired/' + route, { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
+    res = await fetch('/api/paired/' + route, { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: endOf(ms),
       headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) });
-  } catch { throw failed(0); }
-  const j = await res.json().catch(() => null);
-  if (!res.ok || !j || typeof j !== 'object') {
-    const said = j && typeof j === 'object' && typeof j.error === 'string' ? { said: j.error } : j ? {} : { page: true };
-    throw Object.assign(failed(res.status), said, res.status === 507 ? { message: NO_ROOM } : said.said ? { message: said.said } : {});
-  }
-  return j;
+  } catch (e) { throw failure(ended(e) ? { timedOut: true } : {}); }
+  return answerOf(res);
 }
 
 // The devices of the account as the server last listed them ({ devices, pausedAll }), kept for 30 seconds, so that a
@@ -41,8 +61,9 @@ export function pairedList(fresh = false) {
   if (!fresh && listFresh()) return Promise.resolve(list);
   if (busy) return busy;
   const mine = round;
-  const p = fetch('/api/paired', { credentials: 'same-origin', cache: 'no-store', redirect: 'manual' })
-    .then(async r => { const j = r.ok ? await r.json() : null; if (!j || typeof j !== 'object') throw failed(r.status); return j; })
+  const p = fetch('/api/paired', { credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: endOf(CALL_MS) })
+    .catch(e => { throw failure(ended(e) ? { timedOut: true } : {}); })
+    .then(answerOf)
     .then(j => { const l = readList(j); if (mine === round) { list = l; at = Date.now(); } return l; })
     .finally(() => { if (busy === p) busy = null; });
   return busy = p;

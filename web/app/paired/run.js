@@ -5,24 +5,32 @@
 import { kindOf, seenBefore } from '../core/computers.js';
 import { describe, LATER } from './actions.js';
 import { imageSize } from '../chat/vision.js';
+import { SIGNED_OUT_ELSEWHERE } from '../core/server.js';
 
 const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
 // A request whose connection broke before any answer came (unreached: the page cannot tell whether the server had it),
 // and an answer whose body is no JSON: a Stop while it came in (inBody: the server had answered, so a job the device had
 // may well have run, a batch with its screenshots takes a while to come), one cut off on its way (cut: the server
-// answered 2xx, and its body broke off), or a page of nginx or Cloudflare in the place of the server's (notOurs).
+// answered 2xx, and its body broke off), or a page of nginx or Cloudflare in the place of the server's (notOurs). The
+// sign-in to this site that ran out (auth), in the words for a job of a chat (a reload would end the reply or close the
+// terminal): Cloudflare Access answers with a redirect to its sign-in page, which the browser gives unfollowed
+// (redirect: 'manual': opaqueredirect; Node gives the redirect itself), or the API answers 401 with no type of error
+// (api/lib/app.js). Nothing reached the Sleutel server then.
+const signedOut = () => Object.assign(new Error(SIGNED_OUT_ELSEWHERE), { auth: true });
 async function post(route, body, signal) {
   let res;
   try {
     res = await fetch('/api/paired/' + route, { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal,
       headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) });
   } catch (e) { if (signal && signal.aborted) throw aborted(); throw Object.assign(new Error('the Sleutel server could not be reached'), { unreached: true }); }
+  if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw signedOut();
   let j;
   try { j = await res.json(); } catch {
     if (signal && signal.aborted) throw Object.assign(aborted(), { inBody: true });
     if (res.ok) throw Object.assign(new Error('its answer came back cut off'), { cut: true });
     throw Object.assign(new Error(`the Sleutel server answered ${res.status}`), { notOurs: true, page: true, status: res.status });
   }
+  if (res.status === 401 && !(j && j.error && typeof j.error === 'object' && j.error.type)) throw signedOut();
   // said: the server's own text of a refusal, as core/server.js api() gives it, for serverWords to read.
   if (!res.ok || !j || typeof j !== 'object') throw Object.assign(new Error(j && typeof j.error === 'string' ? j.error : `the Sleutel server answered ${res.status}`), j && typeof j.error === 'string' ? { said: j.error } : {});
   return j;
@@ -31,6 +39,27 @@ async function post(route, body, signal) {
 // before the page knows the job's id, and the server stops the job it names, or one an act still on its way makes.
 // It stays between the page and the server: the device never gets it (api/lib/paired.js payloadOf).
 const refOf = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+// A stop by the reference of an act (and the job's id, once known) that the server did not take (its connection broke
+// too, the API restarted) is kept and sent again: at once when the browser says it is online again, and every 5 seconds,
+// until the server answers it, or until 62 seconds have passed since the act went. The server keeps a reference that
+// names no job for the act's 2 seconds and a minute (api/lib/paired.js STOP_MS), so that an act still on its way makes
+// none; after that a stop by it does nothing. Between the page and the server only: the device never gets a reference.
+const STOP_MS = 62e3, STOP_AGAIN_MS = 5e3, stopsDue = new Set();
+let stopsTimer = 0, hearsOnline = false;
+const stillDue = () => { const t = Date.now(); for (const s of stopsDue) if (t >= s.until) stopsDue.delete(s); if (!stopsDue.size && stopsTimer) { clearInterval(stopsTimer); stopsTimer = 0; } return stopsDue; };
+function sendStop(s) {
+  if (s.busy || Date.now() >= s.until) return;
+  s.busy = true;
+  post('stop', { jobs: s.jobs, refs: s.refs }).then(() => { stopsDue.delete(s); }, () => {}).finally(() => { s.busy = false; stillDue(); });
+}
+const sendDue = () => { for (const s of [...stillDue()]) sendStop(s); };
+function stopByRef(jobs, ref, went) {
+  const s = { jobs, refs: [ref], until: went + STOP_MS, busy: false };
+  stopsDue.add(s);
+  if (!hearsOnline && typeof globalThis.addEventListener === 'function') { globalThis.addEventListener('online', sendDue); hearsOnline = true; }
+  if (!stopsTimer) { stopsTimer = setInterval(sendDue, STOP_AGAIN_MS); if (stopsTimer && typeof stopsTimer.unref === 'function') stopsTimer.unref(); }
+  sendStop(s);
+}
 // Sends a job to a device and waits for its result, which it gives ({ status, … } as PROTOCOL.md says, or the server's
 // own: offline, busy, refused, failed). onState(state, step) hears 'queued', 'asking' and 'running' as the device says
 // them. Stop (signal) ends the request, which the server takes as a cancel too, and says so with /stop as well, by the
@@ -48,10 +77,13 @@ const refOf = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 
 // answered by a page of 500 or more of nginx or Cloudflare in the place of the server's (nginx's 502 when the API
 // restarted under it, Cloudflare's 520 or 524): it may have come after the API had the act. Cloudflare's 521, 523, 525
 // and 526 say it never reached the server, and a page under 500 comes before the API (a limit of nginx, a sign-in in
-// front of it): those say what came back, as sandbox/api.js sbxCall has it. Any other request that fails throws its words.
+// front of it): those say what came back, as sandbox/api.js sbxCall has it. A sign-in to this site that ran out (post:
+// auth) before the page knew the job never reached the server: it throws as it is, neither lost nor started, and stops
+// nothing; once the page knew the job, the device may have it, so it may have run (lost and started). A stop by the
+// reference that the server did not take is sent again (stopByRef). Any other request that fails throws its words.
 export async function actOnDevice(device, { chat, from = 'model', to = '', tainted = [], job }, signal, onState = () => {}) {
   let id = null, state = 'queued';
-  const ref = refOf(), online = typeof navigator === 'undefined' || !navigator || navigator.onLine !== false;
+  const ref = refOf(), went = Date.now(), online = typeof navigator === 'undefined' || !navigator || navigator.onLine !== false;
   try {
     let a = await post('act', { device: device.id, chat, from, to, tainted, job, ref }, signal);
     while (!a.done) {
@@ -63,12 +95,13 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
     return a.done;
   } catch (e) {
     if (e.name === 'AbortError') {
-      post('stop', { jobs: id ? [id] : [], refs: [ref] }).catch(() => {});
+      stopByRef(id ? [id] : [], ref, went);
       e.started = state !== 'queued' || !!e.inBody;
     } else if (e.cut || (e.notOurs && id)) Object.assign(e, { lost: true, started: true });
     else if (e.unreached && id) Object.assign(e, { lost: true, started: true, message: 'the connection to the Sleutel server broke' });
+    else if (e.auth && id) Object.assign(e, { auth: false, lost: true, started: true, message: 'the sign-in to this site ran out while Sleutel waited for the device' });
     else if ((e.unreached && online) || (e.notOurs && e.status >= 500 && ![521, 523, 525, 526].includes(e.status))) {
-      post('stop', { jobs: [], refs: [ref] }).catch(() => {});
+      stopByRef([], ref, went);
       Object.assign(e, { lost: true, started: true, message: e.unreached ? 'the connection broke while the command was being sent' : `the Sleutel server answered ${e.status} while the command was being sent` });
     }
     throw e;

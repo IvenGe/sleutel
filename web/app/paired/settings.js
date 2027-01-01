@@ -48,15 +48,16 @@ function section(version) {
   if (fresh || updates === undefined) readUpdates(body);
   return sec;
 }
-// Asks for the list, and draws it where the section still is. aria-busy says it is asking.
+// Asks for the list, and draws it where the section still is. aria-busy says it is asking. A list that could not be had
+// says why, in the words of paired/api.js (core/server.js serverWords), while no list came before.
 async function load(body = $('pairedBody'), fresh = true) {
   if (!body) return;
   body.setAttribute('aria-busy', 'true');
-  let failed = false;
-  try { await pairedList(fresh); } catch { failed = true; }
+  let failed = null;
+  try { await pairedList(fresh); } catch (e) { failed = e; }
   if (!body.isConnected) return;
   body.removeAttribute('aria-busy');
-  fill(body, failed && !listNow());
+  fill(body, failed && !listNow() ? failed : null);
 }
 
 // What the updater wrote last, read once each time Settings opens on this page.
@@ -69,14 +70,15 @@ async function readUpdates(body) {
 function paintUpdates(n) { const t = updaterLine(updates); n.textContent = t; n.hidden = !t; }
 
 const countOf = l => (l && l.devices.length ? l.devices.length : null);
-// The list, Pair a device… with Get the Sleutel client, the switch that pauses them all, and the line of the updates.
+// The list (failed: why it could not be had), Pair a device… with Get the Sleutel client, the switch that pauses them
+// all, and the line of the updates.
 // The control that had the focus is drawn anew with the same id, and gets it back; the ⋯ of a row that went (unpaired
 // here or elsewhere) gives it to the ⋯ of the row that took its place, else of the one before, else to Pair a device….
-function fill(body, failed = false) {
+function fill(body, failed = null) {
   const a = document.activeElement, had = body.contains(a) ? a.id : '', menus = () => [...body.querySelectorAll('.pn-row .row-menu')];
   const place = had ? menus().indexOf(a) : -1;
   const l = listNow(), version = body.dataset.version, parts = [];
-  if (!l) parts.push(Object.assign(el('p', 'list-empty'), { textContent: failed ? 'The paired devices could not be loaded. The server could not be reached.' : 'Loading…' }));
+  if (!l) parts.push(Object.assign(el('p', 'list-empty'), { textContent: failed ? 'The paired devices could not be loaded. ' + failed.message : 'Loading…' }));
   else {
     const list = settingList({ id: 'pairedDevices', columns: ['Device'], rows: l.devices.map(d => rowOf(d, l)), empty: 'No device is paired yet.', search: 'Search devices' });
     list.querySelectorAll('.pn-row').forEach(r => { const m = r.querySelector('.row-menu'); if (m) m.id = optsId(r.dataset.key); });

@@ -95,15 +95,19 @@ test('what the terminal shows of a device\'s answer: the output and its lines, o
 
 /* ---- Stop, and an answer cut off on its way (design device-control 1.10; IMPROVE1 note 4) ---- */
 // The real run.js against a server of this test, reached through globalThis.fetch as the page reaches /api/paired/.
-// route(req, body, res) answers each request; what the page sent is kept in order (route and JSON body).
+// route(req, body, res) answers each request; what the page sent is kept in order (route and JSON body). A stop by
+// reference that an earlier test's server could no longer take is sent again by run.js (IMPROVE3 note 14) to whichever
+// server is there: one that names no act of this server is answered and left out of what it saw.
 async function relay(t, route) {
-  const http = require('http'), seen = [];
+  const http = require('http'), seen = [], refs = new Set();
   const server = http.createServer((req, res) => {
     let text = '';
     req.on('data', c => { text += c; });
     req.on('end', () => {
-      const body = JSON.parse(text || '{}');
-      seen.push({ route: req.url.replace('/api/paired/', ''), body });
+      const body = JSON.parse(text || '{}'), name = req.url.replace('/api/paired/', '');
+      if (name === 'act' && typeof body.ref === 'string') refs.add(body.ref);
+      if (name === 'stop' && Array.isArray(body.refs) && body.refs.length && !body.refs.some(r => refs.has(r))) return json(res, { ok: true, stopped: 0 });
+      seen.push({ route: name, body });
       route(req.url.replace('/api/paired/', ''), body, res);
     });
   });
@@ -310,4 +314,104 @@ test('a job the server lost track of after the device asked or began may have be
   const { r } = await go();
   assert.deepStrictEqual(r, { status: 'failed', reason: 'lost' }, 'still queued: the device never had it');
   assert.match(refusalOf(r, { name: 'Laptop' }).text, /^Not done: Sleutel lost track of this command on its way to “Laptop”/);
+});
+
+/* ---- IMPROVE3 note 14: the stop by the reference of an act is kept until the server has it (recent-4) ---- */
+// A stop by reference that fails (its connection breaks too: the Wi-Fi that broke the act is still down, or the API
+// restarts) is kept and sent again, when the browser says it is online again and every 5 seconds, until the server
+// answers it, or until 62 seconds have passed since the act went (api/lib/paired.js keeps a reference for an act that is
+// still on its way for STOP_MS, the act's 2 seconds and a minute): an act that reaches the server later makes no job.
+// The browser's 'online' event is played by an event target of this test when Node has none.
+function onlineEvents(t) {
+  if (typeof globalThis.addEventListener === 'function') return () => globalThis.dispatchEvent(new Event('online'));
+  const et = new EventTarget();
+  globalThis.addEventListener = et.addEventListener.bind(et); globalThis.removeEventListener = et.removeEventListener.bind(et); globalThis.dispatchEvent = et.dispatchEvent.bind(et);
+  t.after(() => { delete globalThis.addEventListener; delete globalThis.removeEventListener; delete globalThis.dispatchEvent; });
+  return () => et.dispatchEvent(new Event('online'));
+}
+const stopsOf = seen => seen.filter(s => s.route === 'stop');
+
+test('a stop by the reference of an act whose connection broke is sent again until the server has it: every 5 seconds, at once when the browser is online again, and for 62 seconds at most', async t => {
+  const { actOnDevice } = await load();
+  const online = onlineEvents(t);
+  let refuse = 1;                                                 // how many /stop to break off before one is answered
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act') return res.destroy();
+    if (route === 'stop' && refuse > 0) { refuse--; return res.destroy(); }
+    json(res, { ok: true, stopped: 0 });
+  });
+  const go = () => actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'make', timeout: 60 } }, new AbortController().signal).then(() => null, e => e);
+  // The first /stop breaks off too: a second one with the same reference follows within 10 seconds, and the server has it.
+  const e = await go();
+  assert.deepStrictEqual([e.lost, e.started], [true, true]);
+  const ref = seen.find(s => s.route === 'act').body.ref;
+  await until(() => stopsOf(seen).length >= 2, 'the /stop sent again', 10000);
+  assert.deepStrictEqual(stopsOf(seen).map(s => s.body), [{ jobs: [], refs: [ref] }, { jobs: [], refs: [ref] }], 'the same stop, by the reference of the act');
+  await new Promise(r => setTimeout(r, 6000));
+  assert.strictEqual(stopsOf(seen).length, 2, 'once the server has it, it is not sent again');
+  // Every /stop breaks off: the browser online again sends one at once, before the 5 seconds are up.
+  refuse = 1000;
+  const from = seen.length;
+  const e2 = await go();
+  assert.strictEqual(e2.lost, true);
+  await until(() => stopsOf(seen.slice(from)).length === 1, 'the first /stop of the second act');
+  await new Promise(r => setTimeout(r, 300));
+  online();
+  await until(() => stopsOf(seen.slice(from)).length === 2, 'the /stop sent when the browser is online again', 2000);
+  // 62 seconds after the act went, the server no longer keeps a reference for it: nothing more is sent.
+  const real = Date.now, shift = 63000;
+  t.mock.method(Date, 'now', () => real.call(Date) + shift);
+  const n = stopsOf(seen.slice(from)).length;
+  await new Promise(r => setTimeout(r, 6000));
+  online();
+  await new Promise(r => setTimeout(r, 300));
+  assert.strictEqual(stopsOf(seen.slice(from)).length, n, 'no /stop after 62 seconds');
+});
+
+test('the stop after a Stop whose /stop fails is sent again the same way', async t => {
+  const { actOnDevice } = await load();
+  let refuse = 1;
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act') return json(res, { job: 'j-5', state: 'running' });
+    if (route === 'wait') return;                                  // the device runs it, and the wait goes on
+    if (route === 'stop' && refuse > 0) { refuse--; return res.destroy(); }
+    json(res, { ok: true, stopped: 1 });
+  });
+  const ctl = new AbortController();
+  const run = actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'make', timeout: 60 } }, ctl.signal);
+  await until(() => seen.some(s => s.route === 'wait'), 'the wait');
+  ctl.abort();
+  const err = await run.then(() => null, e => e);
+  assert.deepStrictEqual([err.name, err.started], ['AbortError', true]);
+  await until(() => stopsOf(seen).length >= 2, 'the /stop sent again', 10000);
+  const ref = seen[0].body.ref;
+  assert.deepStrictEqual(stopsOf(seen).map(s => s.body), [{ jobs: ['j-5'], refs: [ref] }, { jobs: ['j-5'], refs: [ref] }]);
+  await new Promise(r => setTimeout(r, 6000));
+  assert.strictEqual(stopsOf(seen).length, 2, 'answered: not sent again');
+});
+
+// Signed out of this site (IMPROVE3 note 10, recent-1): Cloudflare Access answers the act with a redirect to its sign-in
+// page (the browser gives it unfollowed, redirect: 'manual'; Node gives its 302), or the API answers 401 with no type of
+// error ('Not signed in through Cloudflare Access'). Nothing reached the Sleutel server: the act rejects with auth and
+// the words to sign in from another tab, neither lost nor started, never 'the Sleutel server answered 0', and no /stop.
+test('an act answered with the sign-in page, or the API\'s 401, rejects as signed out: neither lost nor started, and no /stop', async t => {
+  const { actOnDevice } = await load();
+  let how = 'redirect';
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act' && how === 'redirect') { res.writeHead(302, { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2Fapi%2Fpaired%2Fact' }); return res.end(); }
+    if (route === 'act') return json(res, { error: 'Not signed in through Cloudflare Access', detail: 'no token' }, 401);
+    json(res, { ok: true, stopped: 0 });
+  });
+  const go = () => actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'ls', timeout: 60 } }, new AbortController().signal).then(() => null, e => e);
+  for (const h of ['redirect', '401']) {
+    how = h;
+    const e = await go();
+    assert.ok(e, `${h}: it rejects`);
+    assert.strictEqual(e.auth, true, `${h}: ${e.message}`);
+    assert.strictEqual(e.message, 'You are signed out of this site. Open this site in another tab to sign in again.');
+    assert.ok(!e.lost && !e.started, `${h}: nothing reached the server`);
+    assert.doesNotMatch(e.message, /answered \d/);
+  }
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepStrictEqual(seen.map(s => s.route), ['act', 'act'], 'no /stop');
 });

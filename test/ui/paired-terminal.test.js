@@ -492,3 +492,77 @@ test('Ask about this says I tried to run this for a line that was not sent or no
   await typeIn('make all', '$ make all\n[Sleutel lost the answer of the device, so this command may have run]\n');
   assert.equal(await asked(), 'I ran this on my device “Desk”:\n\n```console\n$ make all\n[Sleutel lost the answer of the device, so this command may have run]\n```\n\n');
 });
+
+// IMPROVE3 note 10 (recent-1) and note 14 (c9). Signed out of this site: the act is answered by the sign-in page in the
+// place of the Sleutel server (a redirect the browser gives unfollowed). Nothing reached the server, so nothing ran:
+// the terminal says to sign in from another tab (a reload would close it), alone, never 'the Sleutel server answered 0',
+// and Ask about this says it was tried. A Stop while the act is still on its way, before the device answered, says so,
+// and Ask about this says it was stopped before the device answered; a Stop once the device runs it says [stopped], as
+// one that may have done part of it.
+test('signed out of this site, a line typed on the device says to sign in again in another tab, never that the server answered 0', async t => {
+  await newChat([desk.id]);
+  await terminalOn();
+  const handler = r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2Fapi%2Fpaired%2Fact' }, body: '' });
+  await page.route('**/api/paired/act', handler);
+  t.after(() => page.unroute('**/api/paired/act', handler));
+  const was = desk.jobs.length;
+  await typeIn('uptime', '$ uptime\n[You are signed out of this site. Open this site in another tab to sign in again.]\n');
+  assert.doesNotMatch(await printed(), /answered 0|could not send it/);
+  assert.equal(desk.jobs.length, was, 'nothing reached the device');
+  const ask = page.locator('#panel button', { hasText: /^Ask about this$/ });
+  await ask.click();
+  await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 });
+  assert.match(await page.inputValue('#input'), /^I tried to run this on my device “Desk”:\n/);
+  await page.fill('#input', '');
+});
+
+test('a Stop before the device answered says so, and Ask about this says it was stopped before the device answered; a Stop while it runs stays [stopped]', async t => {
+  await newChat([desk.id]);
+  const ask = page.locator('#panel button', { hasText: /^Ask about this$/ });
+  const asked = async () => {
+    await ask.click();
+    await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 });
+    const v = await page.inputValue('#input'); await page.fill('#input', ''); return v;
+  };
+  // The act is held on its way (the server does not have it yet): Stop.
+  await terminalOn();
+  const held = [];
+  const hold = route => { held.push(route); };
+  await page.route('**/api/paired/act', hold);
+  t.after(async () => { await page.unroute('**/api/paired/act', hold); for (const r of held) await r.abort().catch(() => {}); });
+  await page.fill('#panel .term-in input', 'make deploy');
+  await page.press('#panel .term-in input', 'Enter');
+  await until(() => held.length === 1, 'the act on its way');
+  await page.locator('#panel .term-in button', { hasText: /^Stop$/ }).click();
+  await page.waitForFunction(() => document.querySelector('#pnBody .term-out').textContent.endsWith('$ make deploy\n[stopped before the device answered]\n'), null, { timeout: 10000, polling: 50 });
+  assert.equal(await asked(), 'I tried to run this on my device “Desk” and stopped it before the device answered:\n\n```console\n$ make deploy\n[stopped before the device answered]\n```\n\n');
+  await page.unroute('**/api/paired/act', hold);
+  // The device runs it: Stop.
+  await terminalOn();
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'running'); await sleep(8000); return ANSWER(job); };
+  await page.fill('#panel .term-in input', 'sleep 60');
+  await page.press('#panel .term-in input', 'Enter');
+  await until(() => desk.jobs.some(j => j.act && j.act.command === 'sleep 60'), 'the job on the device');
+  await page.waitForFunction(() => document.querySelector('#pnBody .term-state').textContent === 'Running…', null, { timeout: 15000, polling: 50 });
+  await page.locator('#panel .term-in button', { hasText: /^Stop$/ }).click();
+  await page.waitForFunction(() => document.querySelector('#pnBody .term-out').textContent.endsWith('$ sleep 60\n[stopped]\n'), null, { timeout: 10000, polling: 50 });
+  assert.equal(await asked(), 'I ran this on my device “Desk”:\n\n```console\n$ sleep 60\n[stopped]\n```\n\n');
+});
+
+// The same for a command of the model on the device (sandbox/tool.js): its step says to sign in from another tab, the
+// line above the steps counts it as not run, and the model is told that nothing reached the device and to run nothing
+// more until the user says they signed in, never to try again in a moment.
+test('signed out of this site, a command of the model on the device says to sign in again in another tab, and the model is told nothing reached it', async t => {
+  const handler = r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2Fapi%2Fpaired%2Fact' }, body: '' });
+  await page.route('**/api/paired/act', handler);
+  t.after(() => page.unroute('**/api/paired/act', handler));
+  const was = desk.jobs.length;
+  rounds([{ tools: [run('uptime')] }]);
+  const c = await newChat([desk.id], 'how long has it been up?');
+  const st = c.messages.flatMap(m => m.steps || []).find(s => s.t === 'cmd');
+  assert.equal(st.error, 'You are signed out of this site. Open this site in another tab to sign in again.');
+  assert.equal(desk.jobs.length, was, 'nothing reached the device');
+  const told = sent().filter(r => r.results && r.results.length).pop().results[0];
+  assert.equal(told, 'Not run: the user is signed out of this site and has to sign in again in another tab. Nothing reached the device “Desk”. Do not run this or other commands until the user says they signed in.');
+  assert.match(await page.locator('.msg-assistant').last().innerText(), /Could not run 1 command/);
+});
