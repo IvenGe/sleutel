@@ -4,6 +4,7 @@ import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
+import { serverWords } from '../core/server.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { openPanel, pbtn } from '../ui/panel.js';
 import { badge, moreFold, sectionHead, selectEl, settingList, settingRow, settingSection, switchEl } from '../ui/controls.js';
@@ -223,12 +224,9 @@ function drawRunning(body, info, opened) {
 // is no JSON), of any status, or the server's own words: its refusals of 500 and more too, which say what is wrong (the
 // sandbox service that cannot be reached, the sandbox that is not installed and what to do about it, api/lib/sandbox.js).
 // The API's listener answers a failure it has no words for with 500 'Server error' (api/lib/http.js), which says no
-// more than such a page. The Setup log says the same (openSetupLog).
-const sentence = t => t.charAt(0).toUpperCase() + t.slice(1);
-const notOurs = err => !!err.why || /^HTTP \d+$/.test(err.message || '') || (err.status >= 500 && err.message === 'Server error');
-const actFailed = err => !err || !err.status ? 'The Sleutel server could not be reached. Try again in a moment.'
-  : notOurs(err) ? `The Sleutel server did not answer properly (error ${err.status}). Try again in a moment.`
-    : sentence(err.message || 'The Sleutel server could not be reached. Try again in a moment.');
+// more than such a page. The Setup log says the same (openSetupLog). Those are the words of core/server.js serverWords,
+// which sbxCall gives the server's own sentence (said) to read.
+const actFailed = err => serverWords(err);
 async function act(body, what, done) {
   try { await sbxCall('stop', what); sbxState.clear(); toast(done); } catch (err) { toast(actFailed(err)); }
   if (body.isConnected) fillRunning(body, true);

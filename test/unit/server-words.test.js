@@ -1,0 +1,122 @@
+'use strict';
+// What the page says when a call to the Sleutel server went wrong (web/app/core/server.js serverWords), checked without a
+// browser: one sentence for every kind of failure, in the order the table of IMPROVE3 note 9 gives them, so that Settings,
+// shared links, tasks, the computer and the paired devices say the same thing for the same failure.
+//   node --test test/unit/server-words.test.js
+const test = require('node:test'), assert = require('node:assert/strict');
+const path = require('path'), fs = require('fs'), { pathToFileURL } = require('url');
+
+const FILE = path.join(__dirname, '..', '..', 'web', 'app', 'core', 'server.js');
+const load = () => import(pathToFileURL(FILE).href);
+const CHAT_API = path.join(__dirname, '..', '..', 'web', 'app', 'chat', 'api.js');
+
+// The browser says whether it is online (navigator.onLine); here it is put in place for one call and taken away after.
+async function withOnline(onLine, fn) {
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine }, configurable: true, writable: true });
+  try { return await fn(); } finally { if (had) Object.defineProperty(globalThis, 'navigator', had); else delete globalThis.navigator; }
+}
+const failed = (fields, name = 'Error') => Object.assign(Object.assign(new Error('x'), { name }), fields);
+
+const UNREACHED = 'The Sleutel server could not be reached. Try again in a moment.';
+const OFFLINE = 'This device is offline. Try again once it is back online.';
+const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
+
+test('the module imports nothing, so every layer of the page can use it', () => {
+  assert.doesNotMatch(fs.readFileSync(FILE, 'utf8'), /^\s*import\b/m);
+});
+
+test('signed out of this site: two sentences, one for a page that can reload and one for a place that cannot', async () => {
+  const { SIGNED_OUT, SIGNED_OUT_ELSEWHERE, serverWords } = await load();
+  assert.equal(SIGNED_OUT, 'You are signed out of this site. Reload the page to sign in again.');
+  assert.equal(SIGNED_OUT_ELSEWHERE, 'You are signed out of this site. Open this site in another tab to sign in again.');
+  assert.equal(serverWords(failed({ auth: true })), SIGNED_OUT);
+  assert.equal(serverWords(failed({ auth: true, status: 401 })), SIGNED_OUT, 'auth comes before the status');
+});
+
+test('chat/api.js still gives SIGNED_OUT_ELSEWHERE with the same words, from core/server.js', async () => {
+  const chat = await import(pathToFileURL(CHAT_API).href), { SIGNED_OUT_ELSEWHERE } = await load();
+  assert.equal(chat.SIGNED_OUT_ELSEWHERE, 'You are signed out of this site. Open this site in another tab to sign in again.');
+  assert.equal(chat.SIGNED_OUT_ELSEWHERE, SIGNED_OUT_ELSEWHERE);
+  assert.equal(chat.signedOutWhy({ auth: true }, 'anthropic'), SIGNED_OUT_ELSEWHERE);
+});
+
+test('no answer at all: offline says so, online the server could not be reached', async () => {
+  const { serverWords } = await load();
+  const typeError = Object.assign(new TypeError('Failed to fetch'));
+  await withOnline(true, () => {
+    assert.equal(serverWords(typeError), UNREACHED, 'a TypeError of fetch');
+    assert.equal(serverWords(failed({ unreached: true })), UNREACHED, 'an unreached error of the sandbox calls');
+    assert.equal(serverWords(failed({ status: 0 })), UNREACHED, 'status 0');
+    assert.equal(serverWords(null), UNREACHED, 'no error at all');
+  });
+  await withOnline(false, () => {
+    assert.equal(serverWords(typeError), OFFLINE);
+    assert.equal(serverWords(failed({ status: 0 })), OFFLINE);
+  });
+});
+
+test('an answer that did not come in time, and one that is no answer of the API', async () => {
+  const { serverWords } = await load();
+  await withOnline(true, () => {
+    assert.equal(serverWords(failed({ timedOut: true })), 'The Sleutel server did not answer in time. Try again in a moment.');
+    assert.equal(serverWords(failed({ noApi: true })), 'The Sleutel server did not answer properly. Try again in a moment.');
+  });
+});
+
+test('507: the server has no room left', async () => {
+  const { serverWords } = await load();
+  assert.equal(serverWords(failed({ status: 507 })), NO_ROOM);
+  assert.equal(serverWords(failed({ status: 507, said: 'disk', body: { error: 'disk' } })), NO_ROOM);
+});
+
+test('500 and more: the server\'s own sentence, else no proper answer with the status', async () => {
+  const { serverWords } = await load();
+  assert.equal(serverWords(failed({ status: 502, said: 'The sandbox service is not reachable.' })), 'The sandbox service is not reachable.');
+  assert.equal(serverWords(failed({ status: 500, said: 'Server error' })), 'The Sleutel server did not answer properly (error 500). Try again in a moment.', 'the listener\'s words for a failure it has none for');
+  assert.equal(serverWords(failed({ status: 502 })), 'The Sleutel server did not answer properly (error 502). Try again in a moment.', 'a page of nginx');
+  assert.equal(serverWords(failed({ status: 504, said: 'no answer' })), 'The Sleutel server did not answer properly (error 504). Try again in a moment.', 'a word that is no sentence');
+});
+
+test('404 and 410: the caller\'s words for something that is gone, else a refusal', async () => {
+  const { serverWords } = await load();
+  assert.equal(serverWords(failed({ status: 404 }), { gone: 'This task was deleted on another device.' }), 'This task was deleted on another device.');
+  assert.equal(serverWords(failed({ status: 410 }), { gone: 'This link has ended.' }), 'This link has ended.');
+  assert.equal(serverWords(failed({ status: 404 })), 'The Sleutel server refused this (error 404).');
+});
+
+test('other refusals: the server\'s own sentence, else the caller\'s words, else the status', async () => {
+  const { serverWords } = await load();
+  assert.equal(serverWords(failed({ status: 409, said: 'This link is of another chat.' })), 'This link is of another chat.');
+  assert.equal(serverWords(failed({ status: 403, said: 'forbidden' }), { refused: 'The task did not start.' }), 'The task did not start.');
+  assert.equal(serverWords(failed({ status: 403, said: 'forbidden' })), 'The Sleutel server refused this (error 403).');
+  assert.equal(serverWords(failed({ status: 400 })), 'The Sleutel server refused this (error 400).');
+});
+
+// An answer that is no JSON, of any status, is a page of nginx or Cloudflare in the place of the server's answer (a 429
+// of nginx's rate limit, say): the server did not answer properly, as the computer's words have said since IMPROVE2.
+test('a page in the place of the server\'s answer is no proper answer, whatever its status', async () => {
+  const { serverWords } = await load();
+  assert.equal(serverWords(failed({ status: 429, page: true })), 'The Sleutel server did not answer properly (error 429). Try again in a moment.');
+  assert.equal(serverWords(failed({ status: 404, page: true }), { gone: 'This task was deleted on another device.' }), 'The Sleutel server did not answer properly (error 404). Try again in a moment.', 'a 404 page is no word of the server that the task is gone');
+});
+
+// api() gives every failure whose answer is JSON with a string error the server's words as said, so that serverWords can
+// tell a sentence of the server from a page of nginx; the body of 409, 413 and 507 stays as it was (the callers read it).
+test('api() puts the server\'s words of a failure on the error as said, and keeps the body of 409, 413 and 507', async () => {
+  const { api, serverWords } = await load();
+  const had = globalThis.fetch, json = (status, o) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
+  const answers = [json(500, { error: 'Server error' }), json(502, { error: 'The sandbox service is not reachable.' }), json(409, { error: 'This link is of another chat.' }),
+    new Response('<h1>502 Bad Gateway</h1>', { status: 502, headers: { 'content-type': 'text/html' } }), json(404, { ok: false })];
+  globalThis.fetch = async () => answers.shift();
+  const fail = () => api('GET', '/x').then(() => null, e => e);
+  try {
+    let e = await fail();
+    assert.deepEqual([e.message, e.status, e.said, e.body], ['HTTP 500', 500, 'Server error', null]);
+    assert.equal(serverWords(e), 'The Sleutel server did not answer properly (error 500). Try again in a moment.');
+    e = await fail(); assert.equal(e.said, 'The sandbox service is not reachable.'); assert.equal(serverWords(e), 'The sandbox service is not reachable.');
+    e = await fail(); assert.deepEqual([e.message, e.said, e.body], ['HTTP 409', 'This link is of another chat.', { error: 'This link is of another chat.' }]);
+    e = await fail(); assert.deepEqual([e.message, e.status, e.said, e.page], ['HTTP 502', 502, undefined, true], 'a page of nginx says nothing of the server');
+    e = await fail(); assert.deepEqual([e.status, e.said, e.page], [404, undefined, undefined], 'JSON without a string error says nothing either, and is no page');
+  } finally { globalThis.fetch = had; }
+});

@@ -3,7 +3,9 @@
 // Gives the JSON the server answers with. Throws an error with auth set when nobody is signed in any more (the
 // sign-in page answers in place of the API), with noApi set when there is no API behind this page, and for every other
 // failure an error 'HTTP <status>' with its status; a refusal the caller can act on (409: a conflict or the lock, 413:
-// too large, 507: the server is full) carries the JSON the server said it with as body (null when it sent none).
+// too large, 507: the server is full) carries the JSON the server said it with as body (null when it sent none). Every
+// failure whose answer is JSON with a text as its error carries that text as said, and one whose answer is no JSON at all
+// carries page, so that serverWords tells the server's own sentence from a page of nginx or Cloudflare in its place.
 // signal (an AbortSignal, optional) stops a request that should not be waited for longer.
 const SAYS_WHY = new Set([409, 413, 507]);
 export async function api(method, path, body, signal) {
@@ -11,9 +13,10 @@ export async function api(method, path, body, signal) {
     headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}, body: body ? JSON.stringify(body) : undefined });
   if (r.type === 'opaqueredirect' || r.status === 401) throw Object.assign(new Error('signed out'), { auth: true });
   if (!r.ok) {
-    let said = null;
-    if (SAYS_WHY.has(r.status)) { try { said = await r.json(); } catch {} }
-    throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, body: said });
+    let j = null, page = false;
+    try { j = await r.json(); } catch { page = true; }
+    const said = j && typeof j === 'object' && typeof j.error === 'string' ? { said: j.error } : {};
+    throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, body: SAYS_WHY.has(r.status) ? j : null, ...said, ...(page ? { page: true } : {}) });
   }
   const ct = r.headers.get('content-type') || '';
   if (!ct.includes('application/json')) throw Object.assign(new Error('no api'), { noApi: true });
@@ -35,4 +38,31 @@ export async function apiBytes(method, path, { body, json, headers = {}, range, 
   if (ct.includes('application/json')) { let j = null; try { j = await r.json(); } catch {} return { status: r.status, json: j }; }
   if (ct.includes('application/octet-stream')) return { status: r.status, bytes: new Uint8Array(await r.arrayBuffer()) };
   throw Object.assign(new Error('no api'), { noApi: true, status: r.status });
+}
+
+// Signed out of this site: the sign-in to it (Cloudflare Access) ran out. Where the page can load again, reloading signs
+// in again (SIGNED_OUT); where a reload would lose what is going on (a private chat, a command of a reply, an agent), the
+// person signs in from another tab and this page goes on (SIGNED_OUT_ELSEWHERE).
+export const SIGNED_OUT = 'You are signed out of this site. Reload the page to sign in again.';
+export const SIGNED_OUT_ELSEWHERE = 'You are signed out of this site. Open this site in another tab to sign in again.';
+// What went wrong with a call to the Sleutel server, in one sentence, the same wherever the page says it: e is the error of
+// api(), apiBytes(), sandbox/api.js sbxCall, paired/api.js pairedCall or paired/run.js post. gone: the caller's words for
+// something the server no longer has (404, 410); refused: the caller's words for a refusal the server said in no sentence
+// of its own. A refusal the server said in a sentence (said: it starts with a capital and holds a space) is given as it
+// is, as the server writes those for people; 'Server error' is what its listener answers for a failure it has no words
+// for (api/lib/http.js), and says no more than a page of nginx or Cloudflare in the server's place (page: an answer that
+// is no JSON, of any status, such as nginx's 502 or a 429 of its rate limit), which is no proper answer.
+const sentenceOf = t => typeof t === 'string' && /^[A-Z]/.test(t) && t.includes(' ');
+export const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
+export function serverWords(e, { gone, refused } = {}) {
+  const status = e && Number.isInteger(e.status) ? e.status : 0;
+  if (e && e.auth) return SIGNED_OUT;
+  if (e && e.timedOut) return 'The Sleutel server did not answer in time. Try again in a moment.';
+  if (e && e.noApi && status < 500) return 'The Sleutel server did not answer properly. Try again in a moment.';
+  if (!status) return typeof navigator !== 'undefined' && navigator && navigator.onLine === false ? 'This device is offline. Try again once it is back online.'
+    : 'The Sleutel server could not be reached. Try again in a moment.';
+  if (status === 507) return NO_ROOM;
+  if (e.page || status >= 500) return sentenceOf(e.said) && e.said !== 'Server error' ? e.said : `The Sleutel server did not answer properly (error ${status}). Try again in a moment.`;
+  if ((status === 404 || status === 410) && gone) return gone;
+  return sentenceOf(e.said) ? e.said : refused || `The Sleutel server refused this (error ${status}).`;
 }

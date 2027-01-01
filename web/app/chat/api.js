@@ -6,6 +6,7 @@ import { claude } from '../core/claude-route.js';
 import { splitThink } from '../core/message.js';
 import { formatFor } from './formats/index.js';
 import { PATIENCE, readEvents, silence } from './stream.js';
+import { SIGNED_OUT_ELSEWHERE } from '../core/server.js';
 
 // The headers of a call to p with key. A call to Claude through this site also carries what that road asks for.
 export const headers = (p, key) => p === 'anthropic' ? { ...PROVIDERS[p].headers(key), ...(claude.road(key) || { headers: {} }).headers } : PROVIDERS[p].headers(key);
@@ -248,6 +249,7 @@ export function errorKindOf(text) {
 export const withoutRetry = t => String(t || '').replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim();
 // Why a request failed, for a place with no Retry and no Reload of its own (a compared answer, an agent of + ›
 // Multi-agent): a sign-in to this site that ran out is renewed in another tab, which keeps this page and a private chat,
-// as the canvas says (features/canvas.js); a plain reload would end a private chat and open another one.
-export const SIGNED_OUT_ELSEWHERE = 'You are signed out of this site. Open this site in another tab to sign in again.';
+// as the canvas says (features/canvas.js); a plain reload would end a private chat and open another one. Its words are
+// those of core/server.js, which every part of the page that calls the Sleutel server uses.
+export { SIGNED_OUT_ELSEWHERE };
 export const signedOutWhy = (e, p) => e && e.auth ? SIGNED_OUT_ELSEWHERE : withoutRetry(explain(e, p));
