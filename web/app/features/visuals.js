@@ -278,11 +278,22 @@ export const visualBlock = {
 /* ---- images: ```image blocks are drawn by the user's OpenAI image model ---- */
 // What imageModel says when the account lists models but none that draws pictures: the list came, so it was loaded.
 const NO_IMAGE_MODEL = 'Your OpenAI account has no image model available.';
+// OpenAI is given MODELS_MS to list the models of the key: a request that never ends would leave + › Create › Image model
+// and Settings › Tools › Pictures waiting for ever, with nothing on the screen. An answer that does not come in time, and
+// one that is no JSON (a page of a captive portal in the place of OpenAI's), say so in words of their own, which
+// chat/api.js explain gives as they are, never the browser's words about the page.
+const MODELS_MS = 20000, NO_ANSWER = 'OpenAI did not answer in time. Try again in a moment.', NOT_PROPER = 'OpenAI did not answer properly. Try again in a moment.';
+const openaiSays = t => Object.assign(new Error(t), { provider: 'openai' });
+const late = e => !!e && e.name === 'TimeoutError';
 async function imageModel(force) {
   if (!force && S.imageModel && Array.isArray(S.imageModels) && S.imageModels.includes(S.imageModel)) return S.imageModel;
-  const res = await fetch(baseOf('openai') + '/models', { headers: headers('openai', keyOf('openai')) });
+  let res, got;
+  try { res = await fetch(baseOf('openai') + '/models', { headers: headers('openai', keyOf('openai')), signal: AbortSignal.timeout(MODELS_MS) }); }
+  catch (e) { throw late(e) ? openaiSays(NO_ANSWER) : e; }
   if (!res.ok) throw await apiError(res, 'openai');
-  const ids = ((await res.json()).data || []).map(m => m.id).filter(id => /^(gpt-image|chatgpt-image|dall-e)/i.test(id) && !/\d{4}-\d{2}-\d{2}$/.test(id));
+  try { got = await res.json(); } catch (e) { throw openaiSays(late(e) ? NO_ANSWER : NOT_PROPER); }
+  const ids = ((got && Array.isArray(got.data) && got.data) || []).map(m => m && m.id)
+    .filter(id => typeof id === 'string' && /^(gpt-image|chatgpt-image|dall-e)/i.test(id) && !/\d{4}-\d{2}-\d{2}$/.test(id));
   const score = id => /dall-e-2/.test(id) ? 0 : /dall-e-3/.test(id) ? 1 : 2 + parseFloat((id.match(/(\d+(?:\.\d+)?)/) || [0, 0])[1]) - (/mini/.test(id) ? 0.5 : 0);
   ids.sort((a, b) => score(b) - score(a));
   if (!ids.length) throw new Error(NO_IMAGE_MODEL);
@@ -415,22 +426,27 @@ export const slidesCommand = { name: 'slides', note: 'make a presentation', run:
 // to the Create menu, on that line, as Back does (ui/menu.js). What went wrong when OpenAI could not be asked is said in
 // the words of a reply without its Retry (chat/api.js explain), never the service's own text, which can hold a piece of
 // the key, nor the browser's 'Failed to fetch'; a list left empty because OpenAI could not be asked says the models could
-// not be loaded (an account whose list has no image model says that, and the note stays).
+// not be loaded, and one left empty because the account lists no image model says there is none to choose (the key is
+// there already, so the usual note, about adding one, would not help).
 async function openImageModelMenu() {
   const from = heldPick();
   if (!ready('openai')) { subMenu([{ label: 'Add an OpenAI key first', icon: I.key(16, 1.8), dialog: true, run: () => { closeMenu(); openKeyFor('openai'); } }], { note: 'Images are made by OpenAI, with your own key.' }, openCreateMenu); return; }
-  let failed = false;
-  try { await imageModel(true); } catch (e) { failed = !e || e.message !== NO_IMAGE_MODEL; toast(withoutRetry(explain(e, 'openai'))); }
+  let failed = false, none = false;
+  try { await imageModel(true); } catch (e) { none = !!e && e.message === NO_IMAGE_MODEL; failed = !none; toast(withoutRetry(explain(e, 'openai'))); }
   const ids = S.imageModels || [];
+  const note = !ids.length && failed ? 'The image models could not be loaded.' : !ids.length && none ? 'No image model to choose from with this key.'
+    : 'The best model is picked automatically when you add a key.';
   subMenu(ids.map(id => ({ label: id, checked: id === S.imageModel, run: () => { S.imageModel = id; saveSettings(); openImageModelMenu(); } })),
-    { note: failed && !ids.length ? 'The image models could not be loaded.' : 'The best model is picked automatically when you add a key.', pick: true, from }, openCreateMenu);
+    { note, pick: true, from }, openCreateMenu);
 }
 
 /* ---- Settings › Tools › Pictures: the image model, the same as + › Create › Image model ---- */
 const MODEL = { label: 'Image model', el: { id: 'picModel' }, get: () => S.imageModel || '', set: v => { S.imageModel = v; } };
 const PICTURES = 'Draws the pictures of + › Create › Image or photo. Needs an OpenAI key.';
 // Without an OpenAI key, the way to add one. With one, the image models of that account, which are asked for once per
-// key: asked: { key (a hash of it), error }, and what went wrong stays under the select.
+// key: asked: { key (a hash of it), error }, and what went wrong stays under the select, in the words of + › Create ›
+// Image model (chat/api.js explain, without its Retry), never OpenAI's own text, which can hold a piece of the key, nor
+// the browser's 'Failed to fetch'; an account whose list has no image model says so.
 let asked = null;
 function fillPictures(box) {
   box.textContent = '';
@@ -444,7 +460,7 @@ function fillPictures(box) {
   if (asked && asked.key === key) { if (asked.error) setStatus(status, 'warn', asked.error); return; }
   const now = asked = { key, error: '' };
   imageModel(true).then(() => refreshPart('setPictures'), e => {
-    now.error = e.message || 'The image models of your OpenAI account could not be listed.';
+    now.error = e && e.message === NO_IMAGE_MODEL ? e.message : withoutRetry(explain(e, 'openai'));
     const st = $('picStatus'); if (st && asked === now) setStatus(st, 'warn', now.error);
   });
 }

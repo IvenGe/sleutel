@@ -1097,5 +1097,68 @@ test('+ › Create › Image model says why the image models could not be loaded
   }
 });
 
+// The fix round of IMPROVE4 step 5 (the checkers' findings on the image models): Settings › Tools › Pictures, the same
+// choice as + › Create › Image model, says under its select why the models could not be loaded in the words of that menu
+// (chat/api.js explain, without its Retry), never OpenAI's own text, which holds a piece of the key, nor the browser's
+// 'Failed to fetch'; an answer that is no JSON (a page of a captive portal) says OpenAI did not answer properly, and
+// OpenAI that does not answer within 20 seconds says so, in both places, where the menu waited for ever. An account whose
+// list has no image model says so in the menu's note too, as the key is already there. Seen failing before the cure:
+// 'Incorrect API key provided: sk-test-****…', 'Failed to fetch', 'Unexpected token …' under the select and in the toast,
+// nothing at all for an OpenAI that never answers, and 'The best model is picked automatically when you add a key.'
+// (the probes c2 and c3 of check-person and p3 of check-server-and-privacy).
+test('Tools › Pictures and + › Create › Image model say in the same words why the image models could not be loaded', async () => {
+  const had = await S(() => { const s = window.__sl.S; return JSON.stringify({ key: s.keys.openai || null, model: s.imageModel || null, models: s.imageModels || null }); });
+  const piece = 'sk-' + 'test-****' + 'WXYZ';
+  const MODELS = u => (u.hostname === 'api.openai.com' && u.pathname === '/v1/models') || /\/openai\/v1\/models$/.test(u.pathname);
+  // The 20 seconds the page gives OpenAI are made short here (as mask-plan-agents.test.js does with its own waits); the
+  // page's own time is read back to see that it asked for 20 seconds.
+  await S(() => { const t = AbortSignal.timeout; window.__asked = []; AbortSignal.timeout = Object.assign(ms => { window.__asked.push(ms); return t.call(AbortSignal, ms === 20000 ? 400 : ms); }, { real: t }); });
+  const late = r => new Promise(ok => setTimeout(ok, 3000)).then(() => r.fulfill({ json: { data: [] } })).catch(() => {});
+  const CASES = [
+    ['the key refused', r => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { message: `Incorrect API key provided: ${piece}. You can find your API key at https://platform.openai.com/account/api-keys.`, type: 'invalid_request_error', code: 'invalid_api_key' } }) }),
+      'The OpenAI key was rejected. Check the key in Settings.'],
+    ['no connection', r => r.abort('connectionrefused'),
+      'Could not reach api.openai.com. Check your internet connection. If the connection is fine, OpenAI may be refusing requests that come straight from a browser page.'],
+    ['a page that is no JSON', r => r.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Sign in to the network of this hotel</body></html>' }),
+      'OpenAI did not answer properly. Try again in a moment.'],
+    ['no answer in time', late, 'OpenAI did not answer in time. Try again in a moment.']];
+  try {
+    let n = 0;
+    for (const [what, answer, want] of CASES) {
+      await page.route(MODELS, answer);
+      try {
+        // A key of its own each time: the page asks once per key.
+        await S(k => { const s = window.__sl.S; s.keys.openai = k; delete s.imageModel; delete s.imageModels; window.__sl.saveSettings(); }, 'sk-' + 'test-pictures-' + (++n));
+        await settingsPage('tools', '#picModel');
+        await page.waitForFunction(() => document.getElementById('picStatus').textContent !== '', null, { timeout: 10000 });
+        const under = await page.textContent('#picStatus');
+        assert.equal(under, want, 'under the select: ' + what);
+        await closeSettings();
+        await closeAll();
+        await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+        await page.click('#attach'); await lineOf('Create').click(); await lineOf('Image model').click();
+        await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && document.getElementById('toast').textContent, null, { timeout: 10000 });
+        assert.equal(await page.evaluate(() => document.getElementById('toast').textContent), want, 'the toast: ' + what);
+        await page.waitForSelector('.menu .menu-note');
+        assert.deepEqual(await page.$$eval('.menu .menu-note', ns => ns.map(x => x.textContent)), ['The image models could not be loaded.'], what);
+        for (const said of [under, want]) assert.ok(!said.includes('WXYZ') && !said.includes('Failed to fetch') && !said.includes('Unexpected token'), what);
+      } finally { await page.unroute(MODELS, answer); await closeAll(); await closeSettings(); }
+    }
+    assert.ok(await S(() => window.__asked.includes(20000)), 'the page gives OpenAI 20 seconds');
+    // An account whose list holds no image model (the pretend OpenAI lists none): the note says there is none to choose.
+    await S(() => { const s = window.__sl.S; s.keys.openai = 'sk-' + 'test-openai'; delete s.imageModel; delete s.imageModels; window.__sl.saveSettings(); });
+    await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+    await page.click('#attach'); await lineOf('Create').click(); await lineOf('Image model').click();
+    await page.waitForSelector('.menu .menu-note');
+    assert.deepEqual(await page.$$eval('.menu .menu-note', ns => ns.map(x => x.textContent)), ['No image model to choose from with this key.']);
+    assert.equal(await page.evaluate(() => document.getElementById('toast').textContent), 'Your OpenAI account has no image model available.');
+  } finally {
+    await closeAll();
+    await S(() => { if (AbortSignal.timeout.real) AbortSignal.timeout = AbortSignal.timeout.real; });
+    await S(h => { const s = window.__sl.S, x = JSON.parse(h); if (x.key) s.keys.openai = x.key; else delete s.keys.openai;
+      if (x.model) s.imageModel = x.model; else delete s.imageModel; if (x.models) s.imageModels = x.models; else delete s.imageModels; window.__sl.saveSettings(); }, had);
+  }
+});
+
 // The policy of a preview refuses the pictures of pictures.example.org on purpose (a preview loads nothing from elsewhere).
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource|^(Refused to load|Loading) the image 'https:\/\/pictures\.example\.org\//.test(e)), []); });
