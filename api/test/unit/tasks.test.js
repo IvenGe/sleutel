@@ -15,12 +15,14 @@ const settled = () => new Promise(r => setImmediate(r));                // lets 
 // answer: what the model service gives ({ text, usage, sources }), an Error, or a function of what was asked.
 // s.folders: what the list of folders does instead of giving dirs, when a test wants that to fail. s.readSettings: what
 // the read of the settings does instead (accounts.settingsOf throws when the disk refuses it), when a test wants that to fail.
-function setup({ answer = { text: 'The answer.', usage: { in: 3, out: 4 }, sources: [] }, settings = {}, services = ['anthropic', 'openai', 'deepseek'] } = {}) {
+// free, minFree: the free space of the disk and FILES_MIN_FREE_MB, for the floor of sync; without them nothing is refused for room.
+function setup({ answer = { text: 'The answer.', usage: { in: 3, out: 4 }, sources: [] }, settings = {}, services = ['anthropic', 'openai', 'deepseek'], free, minFree } = {}) {
   const clock = fakeClock(NOON), files = fakeFiles(), asked = [], logged = [], spends = [], dirs = [ANN], s = { answer, settings: { [ANN]: settings }, hold: null, spent: null, folders: null };
   const ask = async (...a) => { asked.push(a); if (s.hold) await s.hold; const r = typeof s.answer === 'function' ? await s.answer(...a) : s.answer; if (r instanceof Error) throw r; return r; };
   // make(): an instance of the tasks on the same records, as a server that was started again (an update) has.
   const make = () => createTasks({ files, userDirs: () => (s.folders ? s.folders() : dirs), accountAt: dir => fakeAccount(files, dir), settingsOf: dir => (s.readSettings ? s.readSettings(dir) : s.settings[dir] || {}), ask, services, now: clock.now, log: (...a) => logged.push(a),
-    spent: (dir, e) => { if (s.spent) s.spent(dir, e); spends.push([dir, e]); } });      // s.spent: what the count of costs does with it, when a test wants that to fail
+    spent: (dir, e) => { if (s.spent) s.spent(dir, e); spends.push([dir, e]); },      // s.spent: what the count of costs does with it, when a test wants that to fail
+    ...(free === undefined ? {} : { free }), ...(minFree === undefined ? {} : { minFree }) });
   const tasks = make();
   const stored = (dir = ANN) => (files.disk.get(dir + '/tasks.json') || { tasks: [] }).tasks;
   const store = (list, dir = ANN) => files.disk.set(dir + '/tasks.json', { tasks: list });
@@ -1171,4 +1173,27 @@ test('a task while the file of limits could not be read since the start fails wi
   await tasks.tick(); await settled();
   t = stored()[0];
   assert.deepEqual([asked.length, uses.length, t.lastResult], [1, 2, 'ok']);
+});
+
+// Room on the disk (IMPROVE3): the list of tasks keeps the floor of sync, as chats and settings do. When the disk is
+// down to its last 64 MB, or to FILES_MIN_FREE_MB if that is lower, a save of the list is refused with 507 { error:
+// 'disk' } and the list stays as it was; what the list would take counts.
+test('a save of the list of tasks is refused when the disk is down to the floor of sync, and the list stays as it was', async () => {
+  const MB = 1024 * 1024, asked = [];
+  const low = setup({ free: dir => { asked.push(dir); return 10 * MB; }, minFree: 2048 * MB });
+  low.store([task()]);
+  const before = JSON.stringify([...low.files.disk]);
+  const r = await call(low.tasks, 'PUT', '/tasks', { account: low.account(), body: { tasks: [task({ title: 'Evening news' })] } });
+  assert.deepEqual([r.status, r.body], [507, { error: 'disk' }]);
+  assert.equal(JSON.stringify([...low.files.disk]), before, 'nothing written');
+  assert.deepEqual(asked, [ANN], 'the free space of the disk of the account');
+  for (const [how, opts] of [['room enough', { free: () => 100 * MB, minFree: 2048 * MB }], ['FILES_MIN_FREE_MB 0', { free: () => 0, minFree: 0 }], ['without free', {}]]) {
+    const s = setup(opts), r2 = await call(s.tasks, 'PUT', '/tasks', { account: s.account(), body: { tasks: [task()] } });
+    assert.equal(r2.status, 200, how); assert.equal(s.stored()[0].title, 'Morning news', how);
+  }
+  // What the list takes counts: thirty tasks with long prompts are some 600 kB, and 64.5 MB free is then under the floor.
+  const tight = setup({ free: () => 64.5 * MB, minFree: 2048 * MB });
+  const many = Array.from({ length: 30 }, (x, n) => task({ id: 'task-' + n, prompt: 'p'.repeat(20000) }));
+  assert.equal((await call(tight.tasks, 'PUT', '/tasks', { account: tight.account(), body: { tasks: many } })).status, 507);
+  assert.equal((await call(tight.tasks, 'PUT', '/tasks', { account: tight.account(), body: { tasks: [task()] } })).status, 200);
 });

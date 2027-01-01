@@ -115,6 +115,10 @@ export async function addTasks(list) {
   return sent ? n : 0;
 }
 const GONE = 'This task was deleted in the meantime, so the change was not saved.';
+// The server keeps the floor of sync for the list of tasks too (api/lib/tasks.js): when its disk is down to its last
+// room it refuses the list with 507. Trying again does not help then; whoever runs the server can.
+const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
+const notSaved = (e, words) => (e && e.status === 507 ? NO_ROOM : words);
 // Runs that were started here and have not ended: their Run now says Running… also when the list is drawn anew, as it
 // does for a run the server says is going on. It takes no click then, and says so with aria-disabled, which leaves the
 // focus on it: a disabled button would drop the focus to the page for as long as the run takes. Like Options for
@@ -283,7 +287,7 @@ async function pauseTask(t) {
   const on = !t.enabled, next = nextTo(t.id);
   let sent = true;
   try { sent = await changeTask(t.id, x => { x.enabled = on; }); toast(!sent ? GONE : on ? 'Task resumed' : 'Task paused'); }
-  catch { toast('The task could not be changed. Try again.'); }
+  catch (e) { toast(notSaved(e, 'The task could not be changed. Try again.')); }
   again(sent ? optsId(t.id) : next);
 }
 // Asks first. Then the list without it goes to the server; a list the server does not take leaves the one here as it
@@ -293,7 +297,7 @@ async function deleteTask(t) {
   if (!(await confirmDialog('Delete this task?', `“${t.title}” and what it should do are removed from the server. The chat with its results stays.`, 'Delete task', { danger: true }))) return 'cancelled';
   const next = nextTo(t.id);
   try { await changeTasks(list => { const i = list.findIndex(x => x.id === t.id); if (i < 0) return false; list.splice(i, 1); }); }
-  catch { toast('The task could not be deleted. Try again.'); again(optsId(t.id)); return 'failed'; }
+  catch (e) { toast(notSaved(e, 'The task could not be deleted. Try again.')); again(optsId(t.id)); return 'failed'; }
   toast('Task deleted'); again(next);
   return 'deleted';
 }
@@ -417,7 +421,7 @@ function editTask(t) {
             const i = list.findIndex(y => y.id === id);
             if (i < 0) list.push(x); else list[i] = x;
           }));
-      } catch { return 'The task could not be saved. Try again.'; }
+      } catch (e) { return notSaved(e, 'The task could not be saved. Try again.'); }
       // Deleted on another device while the editor was open: it is not brought back, and the editor closes.
       if (!sent) { toast(GONE); again(next); return; }
       toast('Task saved');

@@ -12,9 +12,12 @@ const AT = Date.UTC(2026, 0, 15, 12), DAY = 864e5, WEEK = 7 * DAY;
 // dirs: the folders of the users, which the sweep goes through (accounts.dirs); the account in each is made as
 // accounts.at makes it.
 // queueFrom: from how many bytes the copy of a visit waits its turn behind the visits before it (a megabyte when not said).
-function setup({ dirs = ['/users/ann', '/users/bob'], queueFrom } = {}) {
+// free, minFree: the free space of the disk (file-store.js free) and FILES_MIN_FREE_MB, for the floor of sync; without
+// them nothing is refused for room.
+function setup({ dirs = ['/users/ann', '/users/bob'], queueFrom, free, minFree } = {}) {
   const clock = fakeClock(AT), files = fakeFiles(), logged = [];
-  return { clock, files, logged, shares: createShares({ dir: '/data/shares', files, now: clock.now, log: (...a) => logged.push(a.join(' ')), dirs: () => dirs, at: dir => fakeAccount(files, dir), ...(queueFrom === undefined ? {} : { queueFrom }) }), account: (dir = '/users/ann') => fakeAccount(files, dir) };
+  return { clock, files, logged, shares: createShares({ dir: '/data/shares', files, now: clock.now, log: (...a) => logged.push(a.join(' ')), dirs: () => dirs, at: dir => fakeAccount(files, dir), ...(queueFrom === undefined ? {} : { queueFrom }),
+    ...(free === undefined ? {} : { free }), ...(minFree === undefined ? {} : { minFree }) }), account: (dir = '/users/ann') => fakeAccount(files, dir) };
 }
 const chat = (more = {}) => ({ id: 'chat-1', title: 'Trip to Rome', messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'] }, { role: 'assistant', text: 'Try Da Enzo.', model: 'claude-x' }], ...more });
 // A visit of the public page: the page is made a message at a time (sharepage.js sharePageSoon), so a visit is awaited.
@@ -871,4 +874,35 @@ test('a reply cut inside a code block gets its code block closed before the line
   const page = (await serve(shares, r.body.url)).text;
   const between = page.slice(page.indexOf('const line = 1;'), page.indexOf('[The rest of this message is not in the shared copy.]', page.indexOf('const line = 1;')));
   assert.match(between, /<\/pre>/, 'the code block ends before the note of the cut reply');
+});
+
+/* ---- room on the disk (IMPROVE3) ---- */
+
+// A shared link keeps the floor of sync, as chats and settings do: when the disk is down to its last 64 MB, or to
+// FILES_MIN_FREE_MB if that is lower, a new copy or an update is refused with 507 { error: 'disk' } and nothing is
+// written; what the copy would take counts.
+test('a new link and an update are refused when the disk is down to the floor of sync, and nothing is written', async () => {
+  const MB = 1024 * 1024, asked = [];
+  let room = 100 * MB;
+  const low = setup({ free: dir => { asked.push(dir); return room; }, minFree: 2048 * MB });
+  const made = await make(low.shares, low.account);                             // a link there was before the disk filled up
+  room = 10 * MB; asked.length = 0;
+  const before = everything(low.files);
+  const r = await call(low.shares, 'POST', '/share', { account: low.account(), body: { chat: chat() } });
+  assert.deepEqual([r.status, r.body], [507, { error: 'disk' }]);
+  const u = await update(low.shares, low.account, made.id, { chat: later() });
+  assert.deepEqual([u.status, u.body], [507, { error: 'disk' }]);
+  assert.equal(everything(low.files), before, 'nothing written');
+  assert.ok(asked.length >= 2 && asked.every(d => d === '/users/ann'), 'the free space of the disk of the account');
+  // With room, with FILES_MIN_FREE_MB 0, or without free, as before.
+  for (const [how, opts] of [['room enough', { free: () => 100 * MB, minFree: 2048 * MB }], ['FILES_MIN_FREE_MB 0', { free: () => 0, minFree: 0 }], ['without free', {}]]) {
+    const s = setup(opts), r2 = await call(s.shares, 'POST', '/share', { account: s.account(), body: { chat: chat() } });
+    assert.equal(r2.status, 200, how);
+    assert.equal((await update(s.shares, s.account, r2.body.id, { chat: later() })).status, 200, how);
+  }
+  // What the copy takes counts: 65 MB free and a copy of 2 MB is under the floor of 64 MB.
+  const tight = setup({ free: () => 65 * MB, minFree: 2048 * MB });
+  const big = chat({ messages: Array.from({ length: 20 }, (x, n) => ({ role: n % 2 ? 'assistant' : 'user', text: 'y'.repeat(100000) })) });
+  assert.equal((await call(tight.shares, 'POST', '/share', { account: tight.account(), body: { chat: big } })).status, 507);
+  assert.equal((await call(tight.shares, 'POST', '/share', { account: tight.account(), body: { chat: chat() } })).status, 200);
 });

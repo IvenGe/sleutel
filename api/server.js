@@ -56,7 +56,8 @@ const files = createFiles({ now, pid: process.pid });
 const revisions = createRevisions({ now });
 const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now, log });
 const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter, log, pid: process.pid, started });
-const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now, log, dirs: accounts.dirs, at: accounts.at });
+// Shared links keep the floor of sync, as chats and settings do (fileStore is made below; it is asked only at a request).
+const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now, log, dirs: accounts.dirs, at: accounts.at, free: dir => fileStore.free(dir), minFree: config.files.minFree });
 const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
 // The files a person keeps on the server, per account and per chat (FILES_*; FILES_QUOTA_MB=0 turns it off).
 const fileStore = createFileStore({ files, now, pid: process.pid });
@@ -98,7 +99,8 @@ const spent = (dir, e) => { if (e.site && e.provider === 'anthropic') ledger.add
 // A task on the site's key of Claude (Anthropic, no key of the person's own, a key of the site) asks the meter first,
 // with the address its folder was made for: over the limit it does not ask; else it holds the most it may cost.
 const mayUse = (dir, keys, service, ask) => (service === 'anthropic' && !(keys && keys.anthropic) && config.siteKeys.anthropic ? meter.task(dir, accounts.emailOf(dir), ask) : null);
-const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, ask: models.ask, services: models.services, now, log, spent, mayUse });   // a run writes through the account's change
+const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, ask: models.ask, services: models.services, now, log, spent, mayUse,
+  free: fileStore.free, minFree: config.files.minFree });   // a run writes through the account's change
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
 // Paired devices (DESIGN device-control): computers and phones whose Sleutel client asks this server for jobs at
 // /api/client/ (no sign-in there: each request is signed by the device's key) and that the page uses through

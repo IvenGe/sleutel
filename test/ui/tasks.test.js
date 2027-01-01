@@ -1190,3 +1190,26 @@ test('while the server asks a run once more, the row says it tries again now, an
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource: (the server responded with a status of 503|net::ERR_FAILED)/.test(e)), []);
 });
+
+// IMPROVE3: the list of tasks keeps the floor of sync on the server (api/lib/tasks.js): a save it has no room for is
+// refused with 507 { error: 'disk' }, and every save of the list says that the server is full, not that trying again
+// helps; the editor keeps what was typed.
+test('a save of the list the server has no room for says so, and the editor keeps what was typed', async () => {
+  const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
+  await list([task('task-full', 'Full disk')]);
+  const full = r => (r.request().method() === 'PUT' ? r.fulfill({ status: 507, contentType: 'application/json', body: '{"error":"disk"}' }) : r.fallback());
+  await page.route(TASKS, full);
+  try {
+    await page.click('#taskNew'); await page.waitForSelector('#editor[open]');
+    await page.fill('#ed-title', 'No room'); await page.fill('#ed-prompt', 'say: no room');
+    await page.click('#edSave');
+    await seen('the refused save', t => document.querySelector('#edBody [role=alert]').textContent === t, NO_ROOM);
+    assert.deepEqual(await page.evaluate(() => [document.getElementById('editor').open, document.getElementById('ed-title').value, document.getElementById('ed-prompt').value]), [true, 'No room', 'say: no room']);
+    await page.click('#edCancel');                                          // what was typed: it asks first
+    assert.equal((await question()).title, 'Discard your changes?'); await page.click('#cfYes'); await closed();
+    await menu('task-full', 'Pause'); await toast(new RegExp('^' + NO_ROOM.replace(/[.]/g, '\\.') + '$'));
+    await menu('task-full', 'Delete'); await question(); await page.click('#cfYes');
+    await toast(new RegExp('^' + NO_ROOM.replace(/[.]/g, '\\.') + '$'));
+  } finally { await page.unroute(TASKS, full); }
+  assert.deepEqual((await tasks()).map(t => [t.title, t.enabled]), [['Full disk', true]]);
+});

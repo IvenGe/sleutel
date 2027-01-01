@@ -70,8 +70,11 @@ export function shareChat(c) {
 // The time zone of this device, so that a day, a week or a month of a link are days of its calendar (api/lib/shares.js
 // endOf): the server keeps only the end it gives. None when the browser cannot say.
 const zone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; } };
+// The server keeps the floor of sync for shared links too (api/lib/shares.js): when its disk is down to its last room it
+// refuses a copy with 507. Trying again does not help then; whoever runs the server can.
+const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
 // Makes the link at the moment of Create link, with the chat as it is then. Gives nothing when the question can close,
-// and the words for the line under it when trying again may help.
+// and the words for the line under it when trying again may help, or when the server has no room.
 async function makeLink(c, ttl) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT);
   try {
@@ -82,6 +85,7 @@ async function makeLink(c, ttl) {
   } catch (e) {
     // The server refuses a chat that another device deleted (409): trying again would not help. The news of the delete is fetched at once.
     if (e.message === 'HTTP 409') { toast('This chat was deleted on another device, so it cannot be shared.'); SYNC.pull(); return null; }
+    if (e.status === 507) return NO_ROOM;
     return 'The link could not be made. Try again.';
   } finally { clearTimeout(timer); }
 }
@@ -175,7 +179,7 @@ async function stopFromList(x, box) {
 const ELSEWHERE = 'This chat is not on this device, so its link cannot be updated here.';
 // What the server's refusals mean to the person; a link that is gone (ended, or stopped elsewhere) leaves the list.
 const NOT_UPDATED = { 'HTTP 410': 'This link has ended. Share the chat again for a new link.', 'HTTP 404': 'This link was stopped on another device.',
-  'HTTP 409': 'This chat was deleted on another device, so its link cannot be updated.' };
+  'HTTP 409': 'This chat was deleted on another device, so its link cannot be updated.', 'HTTP 507': NO_ROOM };
 async function updateLink(x, box) {
   const c = (app.chats || []).find(y => y.id === x.chatId);
   if (!c || c.private) { toast(ELSEWHERE); return; }

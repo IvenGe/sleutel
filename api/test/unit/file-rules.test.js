@@ -129,3 +129,21 @@ test('the limits as GET /files tells them, from config.files', () => {
   assert.deepEqual(limitsOf(LIMITS), { maxFile: 256 * MB, partMin: 65536, partMax: 8 * MB, quota: 2048 * MB, graceDays: 7, waitDays: 7, uploadHours: 24, parallel: 4 });
   assert.equal(limitsOf({ ...LIMITS, graceMs: 0 }).graceDays, 0);
 });
+
+// The floor of sync (IMPROVE3): what the disk keeps free under chats, settings, projects, shared links and scheduled
+// tasks: its last 64 MB, or FILES_MIN_FREE_MB (minFree) if that is lower; none with a minFree of 0. noRoom(free, dir,
+// bytes, minFree): whether writing bytes more would take the disk under it; never without free (a part built without
+// the free space of the disk, as a unit test may).
+test('the floor of sync is the last 64 MB of the disk, or FILES_MIN_FREE_MB if that is lower, and a write is refused under it', () => {
+  const { syncFloor, noRoom } = rules;
+  assert.deepEqual([syncFloor(2048 * MB), syncFloor(64 * MB), syncFloor(40 * MB), syncFloor(0), syncFloor(-5), syncFloor(undefined)], [64 * MB, 64 * MB, 40 * MB, 0, 0, 0]);
+  const asked = [], free = n => dir => { asked.push(dir); return n; };
+  assert.equal(noRoom(free(10 * MB), '/users/ann', 100, 2048 * MB), true, 'ten MB left');
+  assert.equal(noRoom(free(100 * MB), '/users/ann', 100, 2048 * MB), false, 'room enough');
+  assert.equal(noRoom(free(65 * MB), '/users/ann', 2 * MB, 2048 * MB), true, 'what it writes counts');
+  assert.equal(noRoom(free(50 * MB), '/users/ann', 100, 40 * MB), false, 'above a floor of 40 MB');
+  assert.equal(noRoom(free(39 * MB), '/users/ann', 100, 40 * MB), true, 'under a floor of 40 MB');
+  assert.equal(noRoom(free(0), '/users/ann', 100, 0), false, 'FILES_MIN_FREE_MB 0 refuses nothing');
+  assert.equal(noRoom(null, '/users/ann', 100, 2048 * MB), false, 'without free nothing is refused');
+  assert.ok(asked.every(d => d === '/users/ann'), 'the free space is read on the account folder');
+});

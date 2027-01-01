@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { isId } = require('./ids');
 const { sharePageSoon, endedPage } = require('./sharepage');
 const { zoned, fromZoned } = require('./schedule');
+const { noRoom } = require('./file-rules');
 
 const DAY = 864e5, MINUTE = 60e3;
 // How long a new link works, by the word the page sends: a day, a week, a month, or until it is stopped (none). Only
@@ -74,8 +75,10 @@ const cutOf = clean => (clean.left ? { cut: clean.left } : {});
 // dir: the folder that holds the copies, one file per link. log(...): where a failure is written down that the
 // visitor only sees as a link that is not there. dirs(): the folders of the users, and at(dir): the account in one
 // (accounts.dirs, accounts.at), for the sweep; without at the sweep goes through no folder.
-// queueFrom: from how many bytes a copy is long enough that its visit waits its turn (servePublic).
-module.exports = function createShares({ dir: sharesDir, files, now, log = () => {}, dirs = () => [], at = null, queueFrom = 1 << 20 }) {
+// queueFrom: from how many bytes a copy is long enough that its visit waits its turn (servePublic). free(dir), minFree:
+// the free space of the data disk (file-store.js free) and FILES_MIN_FREE_MB: a new copy and an update keep the floor of
+// sync (file-rules.js noRoom), as chats and settings do; without free nothing is refused for room.
+module.exports = function createShares({ dir: sharesDir, files, now, log = () => {}, dirs = () => [], at = null, queueFrom = 1 << 20, free = null, minFree = 0 }) {
   const SHARE_ID = /^[A-Za-z0-9_-]{16,32}$/;
   const copyFile = id => path.join(sharesDir, id + '.json'), tombFile = id => path.join(sharesDir, id + '.ended.json');
   // The note of when a link was last opened: { at } and nothing else, nothing about who opened it.
@@ -257,7 +260,9 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       // the list is read before the copy is written: a copy without a line in the list could never be taken back. A link
       // until stopped keeps no end at all, as the links of before.
       const list = listOf(a), id = crypto.randomBytes(15).toString('base64url'), at = now(), ends = endOf(at, b.ttl, b.tz), end = ends === null ? {} : { endsAt: ends };
-      files.writeJson(copyFile(id), { at, ...end, owner: path.basename(a.dir), chat: clean });
+      const copy = { at, ...end, owner: path.basename(a.dir), chat: clean };
+      if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify(copy)), minFree)) return reply(507, { error: 'disk' });      // the disk is down to the floor of sync
+      files.writeJson(copyFile(id), copy);
       saveList(a, [...list, { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at, ...end }]);
       return reply(200, { id, url: '/share/' + id, ...end, ...cutOf(clean) });
     }],
@@ -278,8 +283,10 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       if (c.id !== line.chatId) return reply(409, { error: 'This link is of another chat.' });
       if (deleted(a, c.id)) return reply(409, { error: DELETED });
       const clean = cleanOf(c), end = Object.hasOwn(line, 'endsAt') ? { endsAt: line.endsAt } : {};
+      const copy = { at: line.at, updatedAt: t, ...end, owner: path.basename(a.dir), chat: clean };
+      if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify(copy)), minFree)) return reply(507, { error: 'disk' });      // as POST
       // As POST: the copy first, then its line, which says when it was brought up to date.
-      files.writeJson(copyFile(id), { at: line.at, updatedAt: t, ...end, owner: path.basename(a.dir), chat: clean });
+      files.writeJson(copyFile(id), copy);
       saveList(a, list.map(x => (x === line ? { ...x, title: clean.title, updatedAt: t } : x)));
       return reply(200, { id, url: '/share/' + id, ...end, updatedAt: t, ...cutOf(clean) });
     }],

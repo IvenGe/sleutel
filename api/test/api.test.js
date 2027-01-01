@@ -2373,3 +2373,19 @@ test('a command the runner says did not run, because its Docker did not answer, 
     assert.deepEqual([r.status, r.json], [504, { error: NOT_RUN }]);
   } finally { runner.answer = null; }
 });
+
+// IMPROVE3: shared links and scheduled tasks keep the floor of sync (the last 64 MB of the disk, or FILES_MIN_FREE_MB if
+// that is lower), not FILES_MIN_FREE_MB itself: with FILES_MIN_FREE_MB far above what the disk has, a project file is
+// refused, and a link and the list of tasks still go, as a batch does.
+test('with FILES_MIN_FREE_MB above what the disk has, a shared link and the list of tasks still go, as chats do', async () => {
+  const app = await api({ DEV_EMAIL: 'owner@example.test', FILES_MIN_FREE_MB: String(1024 * 1024 * 1024) });
+  try {
+    const p = who(app);
+    assert.equal((await p.put('/kb/doc-1', { data: { text: 'y'.repeat(1024 * 1024) } })).status, 507, 'a project file keeps FILES_MIN_FREE_MB');
+    const share = await p.post('/share', { chat: { id: 'chat-room-2', title: 'Still shared', messages: [{ role: 'user', text: 'hello' }] } });
+    assert.equal(share.status, 200, share.text);
+    assert.equal((await p.put('/share/' + share.json.id, { chat: { id: 'chat-room-2', title: 'Still shared', messages: [{ role: 'user', text: 'hello again' }] } })).status, 200);
+    const t = await p.put('/tasks', { tasks: [{ id: 'task-room', title: 'Still saved', prompt: 'hi' }] });
+    assert.equal(t.status, 200, t.text); assert.deepEqual(t.json.tasks.map(x => x.title), ['Still saved']);
+  } finally { await app.stop(); }
+});

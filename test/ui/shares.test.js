@@ -404,3 +404,27 @@ test('sharing a chat of more than 500 messages says that only its last 500 go in
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: the server responded with a status of (404 \(Not Found\)|409 \(Conflict\)|410 \(Gone\))$/.test(e)), []);
 });
+
+// IMPROVE3: shared links keep the floor of sync on the server (api/lib/shares.js): a copy it has no room for is refused
+// with 507 { error: 'disk' }, and the page says that the server is full, not that trying again helps.
+test('a link the server has no room for says so, on Create link and on Update link', async () => {
+  const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
+  await put(chat('c-full', 'Full disk'));
+  await shareOf('c-full', 'Full disk');
+  await lineOf('Full disk');
+  const full = r => (['POST', 'PUT'].includes(r.request().method()) ? r.fulfill({ status: 507, contentType: 'application/json', body: '{"error":"disk"}' }) : r.fallback());
+  await page.route(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, full);
+  try {
+    await rowOptions('Full disk', 'Update link');
+    await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    await toast(new RegExp('^' + NO_ROOM.replace(/[.]/g, '\\.') + '$'));
+    await closeSettings();
+    await menu('Full disk', 'Share link'); await page.waitForSelector('#editor[open]');
+    await page.click('#edSave');
+    await seen('the words under the question', t => document.querySelector('#edBody [role=alert]').textContent === t, NO_ROOM);
+    assert.equal(await page.evaluate(() => document.getElementById('editor').open), true);
+    await page.click('#edCancel');
+    await seen('the question to close', () => !document.getElementById('editor').open);
+  } finally { await page.unroute(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, full); }
+  assert.equal((await links()).filter(x => x.title === 'Full disk').length, 1, 'no second link');
+});

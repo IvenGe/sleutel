@@ -46,6 +46,15 @@ function checkRoom(size, limits, { used, count, free, takes = size }) {
   return null;
 }
 
+// The floor of sync: the room the disk keeps under chats, settings, projects, shared links and scheduled tasks, which go
+// on inside the room that server files and project files leave them (FILES_MIN_FREE_MB, minFree): the last 64 MB of the
+// disk, or minFree if that is lower; none (nothing refused) with a minFree of 0. noRoom(free, dir, bytes, minFree):
+// would writing bytes more take the disk of the account folder dir under it? free(dir): the free space of that disk
+// (file-store.js free); without it nothing is refused.
+const SYNC_FLOOR = 64 * 1024 * 1024;
+const syncFloor = minFree => Math.min(SYNC_FLOOR, minFree > 0 ? minFree : 0);
+const noRoom = (free, dir, bytes, minFree) => !!free && syncFloor(minFree) > 0 && free(dir) - bytes < syncFloor(minFree);
+
 // What a Range header asks of a file of size bytes: {start, end} (end included) for one byte range (a-b, a- or -k),
 // 'unsatisfiable' for one that starts at or past the end (or a suffix of 0: the answer is 416), and null for the whole
 // file: no header, several ranges, or a header that is no byte range (as RFC 9110 lets a server do).
@@ -90,4 +99,4 @@ function fileFate({ state, deletedAt, at, done }, now, graceMs) {
 const limitsOf = files => ({ maxFile: files.maxFile, partMin: PART_MIN, partMax: files.part, quota: files.quota, graceDays: files.graceMs / DAY,
   waitDays: WAIT_MS / DAY, uploadHours: UPLOAD_MS / HOUR, parallel: PARALLEL });
 
-module.exports = { FID, isFid, N, isSha, PART_MIN, MAX_PARTS, MAX_FILES, PARALLEL, WAIT_MS, UPLOAD_MS, partsOf, want, checkCreate, checkRoom, parseRange, fileFate, limitsOf };
+module.exports = { FID, isFid, N, isSha, PART_MIN, MAX_PARTS, MAX_FILES, PARALLEL, WAIT_MS, UPLOAD_MS, partsOf, want, checkCreate, checkRoom, syncFloor, noRoom, parseRange, fileFate, limitsOf };

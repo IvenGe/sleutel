@@ -8,6 +8,7 @@ const { isId } = require('./ids');
 const { nextRun, zoneOf, dayOf, sameSchedule } = require('./schedule');
 const { nextRev, headOf, writerTag } = require('./sync-rules');
 const { endBlocks } = require('./fences');
+const { noRoom } = require('./file-rules');
 
 const TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;      // a time of day, from 0:00 to 23:59
 const weekday = d => Number.isInteger(d) && d >= 1 && d <= 7;      // Monday is 1, Sunday is 7
@@ -45,7 +46,9 @@ const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true,
 // called once the model answered (e null) or failed (e what it threw). The monthly limit of the site's key (server.js)
 // answers it.
 // retryMs: how long after a failure that passes the run is asked once more (the round of the scheduler asks it).
-module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, ask, services, now, log, spent = () => {}, mayUse = () => null, retryMs = 300000 }) {
+// free(dir), minFree: the free space of the data disk (file-store.js free) and FILES_MIN_FREE_MB: a save of the list
+// keeps the floor of sync (file-rules.js noRoom), as chats and settings do; without free nothing is refused for room.
+module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, ask, services, now, log, spent = () => {}, mayUse = () => null, retryMs = 300000, free = null, minFree = 0 }) {
   const runningTasks = new Set();
   // With encryption on, the server can do nothing for a task: the keys of the user are sealed, and question and
   // answer would have to be written where the server can read them. So nothing runs and nothing is written; the
@@ -304,6 +307,8 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
         x.nextRun = x.enabled ? (same && o.nextRun ? o.nextRun : nextRun(x, now())) : null;
         return x;
       });
+      // The disk is down to the floor of sync: nothing is written, and the page says the server has no room left.
+      if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify({ tasks: list })), minFree)) return reply(507, { error: 'disk' });
       saveTasks(a.dir, list); return reply(200, { tasks: list });
     }],
     ['POST', /^\/tasks\/([A-Za-z0-9_-]{4,64})\/run$/, ({ account: a, match, reply }) => {

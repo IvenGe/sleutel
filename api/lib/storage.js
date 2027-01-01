@@ -41,6 +41,7 @@ const { isId } = require('./ids');
 const { labelOf, writerTag, lockOf, envelopeOk, secretsPlain, lockGuardP0, lockGuardP1, oldRoute, proposal, addProposal, proposalWeight, contentProposals, applyPut, applyDelete, applyDoc, pageOf } = require('./sync-rules');
 // The head of a record, read from its text without parsing its data (files.js): here for the record a trash entry holds.
 const { headOfText } = require('./files');
+const { noRoom: underFloor } = require('./file-rules');
 
 const WHOLE = ['settings', 'projects'];   // the records that are kept whole; a new one is one more name here
 const TAB = /^[A-Za-z0-9_-]{1,64}$/;      // the id of a tab of the page of Release 1 (the design names no rule: decision c)
@@ -119,9 +120,9 @@ function bufferOf(pieces) {
 // free(dir): the free space of the data disk in bytes (file-store.js free), and minFree: what the server files keep free
 // (FILES_MIN_FREE_MB). Chats and settings keep working inside the room that server files and project files leave them,
 // but sync never writes the disk full: a batch, the settings and the projects are refused (507 { error: 'disk' }) when
-// the disk would be left with less than its last 64 MB, or with less than minFree if that is lower. Without free, or
-// with a minFree of 0, nothing of sync is refused.
-const FLOOR = 64 * 1024 * 1024;
+// the disk would be left with less than its last 64 MB, or with less than minFree if that is lower (file-rules.js
+// syncFloor: shared links and scheduled tasks keep the same floor). Without free, or with a minFree of 0, nothing of
+// sync is refused.
 module.exports = function createStorage({ files, now, boot = 0, maxBody, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {}, trashGone = () => {}, oldDeleted = () => {},
   isOwner = () => false, free = null, minFree = 0 }) {
   const syncOld = sync.old === 'closed' ? 'closed' : 'auto', maxChat = limit(sync.maxChat), maxProposals = limit(sync.maxProposals), pageMax = limit(sync.page);
@@ -467,9 +468,8 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
   const p0Refused = idx => { const how = oldRoute(idx, 'p0', syncOld); return how.status ? how : null; };
   // Whether a body would take the disk under the floor of sync (above): its length is what the request names, else
   // that of its JSON.
-  const floor = Math.min(FLOOR, minFree > 0 ? minFree : 0);
   const lengthOf = (req, b) => { const n = Number(req && req.headers && req.headers['content-length']); return Number.isSafeInteger(n) && n >= 0 ? n : Buffer.byteLength(JSON.stringify(b)); };
-  const noRoom = (a, req, b) => !!free && floor > 0 && free(a.dir) - lengthOf(req, b) < floor;
+  const noRoom = (a, req, b) => underFloor(free, a.dir, lengthOf(req, b), minFree);
 
   const routes = [
     // Who signed in, which sync this server speaks (1: Release 1; 2 comes with version 2, 3.7), the largest chat and the
