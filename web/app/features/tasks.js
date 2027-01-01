@@ -61,11 +61,12 @@ function whenText(t) {
 }
 const upper = s => s.charAt(0).toUpperCase() + s.slice(1);
 // A moment in words, on this device's clock: ['Today', '07:30'], ['Wed', '07:30'] in the coming week, else
-// ['Wed 17 Dec', '07:30'].
+// ['Wed 17 Dec', '07:30'], with the year when it is not this year's: ['Mon 30 Mar 2026', '09:00'].
 function dayTime(ms, now = Date.now()) {
   const d = new Date(ms), at = clock(d.getHours(), d.getMinutes()), name = DAY[d.getDay() || 7];
   const days = Math.round((new Date(ms).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 864e5);
-  return [days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : days === -1 ? 'Yesterday' : days > 1 && days < 7 ? name : `${name} ${d.getDate()} ${MONTH[d.getMonth()]}`, at];
+  const year = d.getFullYear() !== new Date(now).getFullYear() ? ' ' + d.getFullYear() : '';
+  return [days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : days === -1 ? 'Yesterday' : days > 1 && days < 7 ? name : `${name} ${d.getDate()} ${MONTH[d.getMonth()]}${year}`, at];
 }
 const atText = ms => { const [day, at] = dayTime(ms); return `${/^(Today|Tomorrow|Yesterday)$/.test(day) ? day.toLowerCase() : day} at ${at}`; };
 

@@ -1113,6 +1113,23 @@ test('a planned retry seeded just after midnight says the run was yesterday and 
   } finally { await late.close(); }
 });
 
+// A moment of another year more than a day away says its year, in the row and in Run history: a run of 400 days ago is
+// in a year before this one, and without the year 'Mon 30 Mar' reads as a day of the coming week. Seen failing before
+// the cure: 'Last run: done, Mon 30 Mar at 09:00' on 27 March 2027 (the finder's probe; 30 March 2027 is a Tuesday).
+test('a last run of another year names its year, in the row and in Run history', async () => {
+  const at = Date.now() - 400 * 864e5;
+  keep([task('task-old', 'Old weekly', { web: false, nextRun: Date.now() + 86400e3, lastRun: at, lastResult: 'ok', runs: [{ at, took: 3000, in: 10, out: 10 }] })]);
+  await list();
+  await seen('the row', () => !!document.querySelector('#taskOpts-task-old'));
+  const day = await page.evaluate(ms => { const d = new Date(ms); return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${d.getDate()} ${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[d.getMonth()]} ${d.getFullYear()}`; }, at);
+  const when = await hhmm(at), [r] = await rows();
+  assert.equal(r.lines[1], `Last run: done, ${day} at ${when}`);
+  await menu('task-old', 'Run history'); await page.waitForSelector('#panel[open]');
+  const lines = await page.$$eval('#pnBody li', ls => ls.map(li => li.textContent));
+  assert.equal(lines.length, 1); assert.ok(lines[0].startsWith(`${day} at ${when} · `), lines[0]);
+  await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.getElementById('panel').open);
+});
+
 // The round of the scheduler, or its retry, may be asking a task when Run now is pressed: the server then answers that
 // it started, writes nothing, and the run that is going on says how it ended (api/lib/tasks.js). GET /tasks shows that
 // run by its mark (running) until then.
