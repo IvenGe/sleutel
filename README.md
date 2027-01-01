@@ -140,8 +140,8 @@ Such a task says `paused: encryption is on` and picks up when encryption is turn
 readable on the server, so the app still lists the tasks then, to be paused or deleted. Chats of tasks that an older
 server wrote readable under encryption are sent again, sealed, by the next device that has them.
 
-The chat of a task keeps at most 400 messages: the oldest runs of the task go first, and what you write in that chat
-yourself is never taken out.
+The chat of a task keeps at most 400 messages: past that, the oldest runs of the task go first, and what you write in
+that chat yourself is never taken out, so a chat you filled yourself can hold more.
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `SITE_ANTHROPIC_LIMIT` and

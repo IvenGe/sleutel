@@ -37,7 +37,9 @@ const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true,
 // more, the oldest message of the task (task id), other than the question and answer the run just added (the last two),
 // goes, together with the message after it when that is the answer of the same run (assistant, same task). What the
 // person wrote in that chat (no task), the model's replies to it and the messages of another task are never taken
-// out, so a chat the person filled past the limit keeps all of theirs and only the newest run of the task.
+// out, so a chat the person filled past the limit keeps all of theirs and only the newest run of the task. A question
+// of the task whose answer is a reply without a task (the answer asked again with Retry, chat/send.js retry: the task's
+// own answer is then in its versions) stays with that reply, so that no reply is left without its question.
 const KEEP_MESSAGES = 400;
 function withoutOldRuns(messages, id) {
   let over = messages.length - KEEP_MESSAGES;
@@ -45,8 +47,9 @@ function withoutOldRuns(messages, id) {
   const fresh = messages.length - 2, ofTask = m => !!m && typeof m === 'object' && m.task === id, kept = [];
   for (let i = 0; i < messages.length; i++) {
     if (over > 0 && i < fresh && ofTask(messages[i])) {
-      over--;
       const next = messages[i + 1];
+      if (messages[i].role === 'user' && next && typeof next === 'object' && next.role === 'assistant' && !ofTask(next)) { kept.push(messages[i]); continue; }
+      over--;
       if (i + 1 < fresh && ofTask(next) && next.role === 'assistant') { over--; i++; }
       continue;
     }

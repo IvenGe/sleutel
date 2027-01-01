@@ -256,6 +256,25 @@ test('the messages of another task stay in the chat; only the runs of this task 
   assert.deepEqual(m.slice(0, 4).map(x => [x.task, x.content[0].text]), [['task-2', 'run 0'], ['task-2', 'answer 0'], ['task-1', 'run 1'], ['task-1', 'answer 1']]);
 });
 
+// The answer of a run asked again with Retry (chat/send.js retry) is a reply without a task, the task's own answer kept in
+// its versions. The question of that run stays with it: the chat never opens with a reply whose question went, nor holds
+// two replies in a row; the cut goes on to the next run.
+test('a run whose answer was asked again with Retry keeps its question with that reply; the next run goes instead', async () => {
+  const { tasks, files } = setup();
+  const [question, answer] = runOf(0);
+  const retried = { role: 'assistant', content: [{ type: 'text', text: 'answer 0, asked again' }], versions: [[answer], [{ role: 'assistant', content: [{ type: 'text', text: 'answer 0, asked again' }] }]], vi: 1, at: 11 };
+  const before = [question, retried, ...Array.from({ length: 199 }, (x, n) => runOf(n + 1)).flat()];
+  assert.equal(before.length, 400);
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', messages: before } });
+  await tasks.runTask(ANN, task());
+  const m = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages;
+  assert.equal(m.length, 400);
+  assert.deepEqual(m.slice(0, 4).map(x => [x.role, x.task || null, x.content[0].text]), [['user', 'task-1', 'run 0'], ['assistant', null, 'answer 0, asked again'], ['user', 'task-1', 'run 2'], ['assistant', 'task-1', 'answer 2']],
+    'the question stays with the reply asked again, and the oldest run after it went');
+  assert.deepEqual(m[1].versions, retried.versions, 'its versions as they were');
+  for (let i = 1; i < m.length; i++) assert.notEqual(m[i].role === 'assistant' && m[i - 1].role === 'assistant', true, 'no two replies in a row at ' + i);
+});
+
 test('with encryption on nothing runs and nothing is written: the model is not asked and no chat is made', async () => {
   const { tasks, files, asked } = setup({ settings: { lock: { salt: 'x' }, sealed: 'v1:keys and all the rest' } });
   assert.deepEqual(await tasks.runTask(ANN, task()), { paused: 'encryption is on' });
