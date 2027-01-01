@@ -1004,7 +1004,9 @@ test('Esc in + › Project files and in + › Create › Image model goes back o
     await page.click('#attach'); await page.waitForSelector('.menu');
     await line('Create').click(); await page.waitForSelector('.menu');
     await line('Image model').focus(); await page.keyboard.press('Enter');
-    await page.waitForFunction(() => { const n = document.querySelector('.menu .menu-note'); return n && n.textContent === 'The best model is picked automatically when you add a key.'; });
+    // Changed on purpose by the fix round of IMPROVE4 step 5: the pretend OpenAI lists no image model, and the note of the
+    // empty list says so (it said to add a key, which is there).
+    await page.waitForFunction(() => { const n = document.querySelector('.menu .menu-note'); return n && n.textContent === 'No image model to choose from with this key.'; });
     await page.keyboard.press('Escape');
     assert.equal(await menus(), 1, 'one menu is open');
     assert.match(await note(), /^Previews show the page still\./, 'the Create menu');

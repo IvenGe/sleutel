@@ -3,7 +3,7 @@ import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
-import { SIGNED_OUT_ELSEWHERE } from '../core/server.js';
+import { sentenceOf, SIGNED_OUT_ELSEWHERE } from '../core/server.js';
 import { app } from '../core/app.js';
 import { usedIn } from '../core/computers.js';
 import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from '../paired/registry.js';
@@ -17,7 +17,7 @@ import { autosize } from '../ui/composer.js';
 import { clock } from '../ui/steps.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { allSecrets, chatComputers, computerEnv, computerGone, envById, envGone, envName, envOfChat, hideSecrets, runEnv, secretNames } from './envs.js';
-import { lostWhy, sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { lostWhy, sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew, sbxWords } from './api.js';
 import { hideRun, keepChatBox, sandboxFilesEl, sbxPause } from './tool.js';
 import { placeLine, replacedLine } from './words.js';
 
@@ -154,11 +154,14 @@ export function openTerminal(e, chat) {
       // An answer lost on its way (a connection that broke, a page of nginx in its place): the command may have run. Any
       // other failure but a Stop left it unrun: not sent (offline), refused by the server, or before it (the environment),
       // or a sign-in to this site that ran out (sandbox/api.js sbxCall: auth), which the terminal says to renew in another
-      // tab, as a reload would close it.
+      // tab, as a reload would close it. A failure of the Sleutel server with no sentence of its own (the API's bare
+      // 'Server error', a page in its place, no answer) is said in the words of the sandbox's places (sandbox/api.js
+      // sbxWords), as the steps of a reply say it; a sentence of the server and the page's own words stay.
       if (err.name !== 'AbortError' && !err.lost) io.unsent = true;
       line(err.name === 'AbortError' ? (sbxHas('stop') ? 'stopped' : 'no longer waiting; on this server the command itself can run on until its time is up')
         : err.auth ? SIGNED_OUT_ELSEWHERE
-          : err.lost ? `Sleutel lost the answer of the sandbox (${err.why || err.message}), so this command may have run` : err.message || 'the Sleutel server could not be reached');
+          : err.lost ? `Sleutel lost the answer of the sandbox (${err.why || err.message}), so this command may have run`
+            : (Number.isInteger(err.status) || err.unreached) && !sentenceOf(err.said) ? sbxWords(err) : err.message || 'the Sleutel server could not be reached');
     }
   }, about);
 }

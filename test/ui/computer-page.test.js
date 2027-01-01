@@ -1226,4 +1226,36 @@ test('signed out while a private chat is open, Settings › Computer says to sig
   }
 });
 
+// IMPROVE4 note 18 (errors-4): Look for agent programs that could not ask the sandbox computer says why in the words of
+// the sandbox's places (sandbox/api.js sbxWords), with one full stop. Seen failing before the cure: '… could not be asked:
+// HTTP 502.', '… asked: Server error.' and '… in another tab to sign in again..' (the probe errors/p1 of the review).
+// The fix round of IMPROVE4 step 5: a 507 of the sandbox computer in a sentence of its own (the workspaces a person may
+// keep, a sandbox stopped for its disk, runner/lib/disk.js and run.js) keeps that sentence, which says what to do, as the
+// steps of a command and the terminal keep it. Seen failing before that cure: 'The Sleutel server has no room left, so
+// this was not saved. …' for every 507 (the probe c2 of check-person).
+test('Look for agent programs that could not ask the sandbox computer says why in the words of the Sleutel server', async () => {
+  const WORKSPACES = 'You already have 5 workspaces stored on the server, which is the most allowed. Remove one in Settings first.';
+  const ANSWERS = [
+    [{ status: 507, contentType: 'application/json', body: JSON.stringify({ error: WORKSPACES }) }, WORKSPACES],
+    [{ status: 502, contentType: 'text/html', body: '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>' },
+      'The Sleutel server did not answer properly (error 502). Try again in a moment.'],
+    [{ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }, 'The Sleutel server did not answer properly (error 500). Try again in a moment.'],
+    [{ status: 302, headers: { location: 'https://signin.example.test/cdn-cgi/access/login' }, body: '' }, 'You are signed out of this site. Open this site in another tab to sign in again.']];
+  await S(() => { const sl = window.__sl; sl.S.sandbox.on = true; sl.saveSettings(); sl.renderModes(); });
+  try {
+    for (const [answer, want] of ANSWERS) {
+      await page.route('**/api/sandbox/run', r => r.fulfill(answer));
+      try {
+        await computer();
+        await page.click('#agentsDetect');
+        await page.waitForFunction(() => /^Found/.test(document.querySelector('#agentsFound').textContent));
+        assert.equal(await page.textContent('#agentsFound'), 'Found no agent program on the sandbox computer. The sandbox computer could not be asked. ' + want, `answered ${answer.status}`);
+      } finally { await page.unroute('**/api/sandbox/run'); await closeSettings(); }
+    }
+  } finally {
+    await S(() => { const sl = window.__sl; sl.S.sandbox.on = false; sl.saveSettings(); sl.renderModes(); });
+    await closeSettings();
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

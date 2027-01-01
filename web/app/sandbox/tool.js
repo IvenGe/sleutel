@@ -5,7 +5,7 @@ import { $, el, isSmall, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { S } from '../core/settings.js';
-import { SIGNED_OUT_ELSEWHERE } from '../core/server.js';
+import { sentenceOf, SIGNED_OUT_ELSEWHERE } from '../core/server.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { commandAsShown, hardToSee, uiOf } from '../ui/steps.js';
@@ -30,7 +30,7 @@ import { secretIn } from '../core/passwords.js';
 import { pictureFits, seesPictures, smallerPicture } from '../chat/vision.js';
 import { deviceRiskOf } from '../paired/risk.js';
 import { atText, KEPT, untilText } from '../paired/words.js';
-import { lostWhy, sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { lostWhy, sbxCall, sbxDown, sbxFailure, sbxHas, sbxInfo, sbxLoad, sbxNew, sbxWords } from './api.js';
 import { riskOf } from './risk.js';
 import { ALLOW_MAX, allowing, DAY, heldIn, keptAs, keptFor, lastsUntilRemoved, prefixRefusal, proposedPrefix, startsWithPrefix, warnText } from './allow.js';
 import { placeLine, replacedLine } from './words.js';
@@ -1034,8 +1034,12 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     // The runner's own words for a sandbox or program that Docker did not make in time (runner/lib/run.js answers 504
     // with them) say already that the command did not run: they go as they are, not after the words that say it again.
     const whole = err.status === 504 && /^The sandbox computer did not answer in time\b/.test(err.message);
-    st.error = whole ? err.message : 'The sandbox could not run it: ' + err.message; if (whyReplaced()) st.note = whyReplaced(); st.done = true; queue();
-    return whole ? `${lead}${err.message}` : `${lead}The sandbox could not run the command: ${err.message}`;
+    // A failure of the Sleutel server with no sentence of its own (a bare word such as the API's 'Server error', a page
+    // in its place, no answer at all) is said in the words of the sandbox's places (sandbox/api.js sbxWords); a sentence
+    // of the server, and the page's own words of a failure before the server was asked, stay as they are.
+    const said = (Number.isInteger(err.status) || err.unreached) && !sentenceOf(err.said) ? sbxWords(err) : err.message;
+    st.error = whole ? err.message : 'The sandbox could not run it: ' + said; if (whyReplaced()) st.note = whyReplaced(); st.done = true; queue();
+    return whole ? `${lead}${err.message}` : `${lead}The sandbox could not run the command: ${said}`;
   }
   delete st.wait;
   if (sweptFirst) r.swept = true;
@@ -1825,19 +1829,36 @@ async function realFile(chat, blob) {
     .replace(/&#(?:10214|x27e6);([A-Z]+-\d+)&#(?:10215|x27e7);/gi, (x, k) => back(x, k, v => v.replace(/[&<>"']/g, XML_CHAR)));
   return real === t ? blob : new Blob([real], { type: blob.type });
 }
+// What a Download that failed says: the runner's bare 'not found' (no such file in the sandbox, runner/lib/files.js), that
+// the file was cleaned up; a sentence of the runner about it (its sandbox is not running, the file is too large), as it
+// is; anything else in the words of the sandbox's places (sandbox/api.js sbxWords): a sign-in to this site that ran out,
+// a page in the API's place, the API's bare 'Server error', no answer at all. The runner's answer for a failure it has no
+// words for (runner/lib/http.js: RAW and the raw text of the failure, such as a path on the server) is no sentence for
+// the person, and no run either: it is said as such a 500 without words of its own.
+const GONE = 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.';
+const RAW = /^The sandbox could not run this: /;
+function downloadFailed(e) {
+  const raw = !!e && typeof e.said === 'string' && RAW.test(e.said), said = e && !raw ? e.said : '';
+  if (e && e.status === 404 && !e.page && !sentenceOf(said)) return GONE;
+  if (e && (e.status === 404 || e.status === 413) && sentenceOf(said)) return said;
+  return 'The file could not be downloaded. ' + sbxWords(raw ? { status: e.status } : e);
+}
 // A file under a reply comes from the sandbox it was made in, by its box (box): the one of its computer, or the one an
 // older page kept with the reply (sandboxBox). A reply from before replies kept a box has none: its file then comes from
-// the sandbox of its chat in the default environment.
+// the sandbox of its chat in the default environment. The request does not follow a redirect (the sign-in page of
+// Cloudflare Access), which is read as sbxCall reads it (sandbox/api.js sbxFailure).
 async function sandboxDownload(chat, box, f) {
   // A file whose name holds a sandbox secret goes by its real path, which only this page knows (hideRun), and is saved
   // under the name it shows.
   const path = f.hidden ? realPath.get(f) : f.path;
   if (!path) { toast('The name of this file holds a sandbox secret, which Sleutel does not keep. Ask Sleutel to give the file another name, then download it.'); return; }
   try {
-    const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(box ? { box, path } : { session: chat.id, path }) });
-    if (!res.ok) throw new Error(res.status === 404 || res.status === 500 ? 'gone' : 'HTTP ' + res.status);
+    let res;
+    try { res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', redirect: 'manual', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(box ? { box, path } : { session: chat.id, path }) }); }
+    catch { throw Object.assign(new Error('the Sleutel server could not be reached'), { unreached: true }); }
+    if (!res.ok) throw await sbxFailure(res);
     const url = URL.createObjectURL(await realFile(chat, await res.blob())), a = el('a'); a.href = url; a.download = realName(chat, f.path.split('/').pop()); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
-  } catch (e) { toast(e.message === 'gone' ? 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.' : 'The file could not be downloaded.'); }
+  } catch (e) { toast(downloadFailed(e)); }
 }
 /* ---- a host the network list refused ---- */
 // 'a', 'a and b', 'a, b and c'.

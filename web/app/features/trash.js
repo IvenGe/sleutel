@@ -5,6 +5,7 @@ import { el } from '../core/dom.js';
 import { on } from '../core/events.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
+import { serverWords } from '../core/server.js';
 import { isChat, lockTag } from '../core/sync-rules.js';
 import { storedBlocks } from '../core/stored-rules.js';
 import { copyRefs } from '../core/stored.js';
@@ -92,19 +93,26 @@ async function openEntry(it) {
 /* ---- the list, in the panel ---- */
 // The list drawn in the panel: a line while the server is asked, then the list, the newest first. focus: 'first' puts
 // the focus on the first Restore (the list was just opened), a number on the row that took that place (a row left),
-// or else on the line that says the list is empty.
+// or else on the line that says the list is empty. 'again': Try again of a list that could not be shown, whose button
+// goes while the server is asked: the focus goes to the line that says so, which then says why it failed again, and to
+// the first Restore once the list came, so that a keyboard and a screen reader stay where they were, as in Shared links
+// and the activity log of the sandbox.
 async function draw(body, focus) {
   const box = el('div'); box.id = 'trashBox'; box.dataset.state = 'asking';
   const line = el('p', 'pn-note'); line.setAttribute('role', 'status'); line.textContent = 'Asking the Sleutel server…';
   box.appendChild(line);
   body.textContent = ''; body.appendChild(box);
+  if (focus === 'again') { line.tabIndex = -1; line.focus(); }
   let list;
   try { list = await load(); }
   catch (e) {
     if (!box.isConnected) return;
-    line.textContent = `The list could not be shown: ${whyOf(e)}.`;
+    // What went wrong, in the words of the rest of Settings (core/server.js serverWords), where a sign-in to this site
+    // that ran out is renewed in another tab: a reload would end a private chat that is open behind Settings, without
+    // asking (features/private.js). Try again is there for every failure: once signed in there, it brings the list.
+    line.textContent = 'The list could not be shown. ' + serverWords(e, { elsewhere: true });
     const again = el('button', 'btn btn-small'); again.type = 'button'; again.id = 'trashAgain'; again.textContent = 'Try again';
-    again.addEventListener('click', () => draw(body, 'first'));
+    again.addEventListener('click', () => draw(body, 'again'));
     box.appendChild(again); box.dataset.state = 'failed';
     return;
   }
@@ -131,27 +139,30 @@ async function draw(body, focus) {
 function focusIn(box, focus) {
   if (focus == null) return;
   const shown = [...box.querySelectorAll('.pn-row')].filter(r => !r.hidden && r.style.display !== 'none');
-  const row = focus === 'first' ? shown[0] : shown[Math.min(focus, shown.length - 1)];
+  const row = focus === 'first' || focus === 'again' ? shown[0] : shown[Math.min(focus, shown.length - 1)];
   const to = row ? row.querySelector('button') : focus === 'first' ? null : box.querySelector('.list-empty');
   if (to) to.focus();
 }
 const placeOf = tid => [...document.querySelectorAll('#trashBox .pn-row')].filter(r => !r.hidden && r.style.display !== 'none').findIndex(r => r.dataset.key === tid);
-// Why a call to the server did not go, as the end of a sentence.
-const whyOf = e => (e && e.auth ? 'you are signed out of the Sleutel server' : e && Number.isFinite(e.status) ? `the Sleutel server refused it (error ${e.status})` : 'the Sleutel server could not be reached');
 const NOT_HERE = 'This chat is no longer among the deleted chats.';
 const OLD_PASS = 'This chat was encrypted with an earlier passphrase and cannot be opened with this one.';
 
 /* ---- Restore and Delete for good ---- */
+// Why a restore did not go, by the why of core/sync.js restore: no answer of the server ('offline') and a sign-in to this
+// site that ran out ('expired') in the words of the rest of Settings (core/server.js serverWords), where a sign-in is
+// renewed in another tab, as the list says it; the others in words of their own.
+const NOT_RESTORED = 'The chat could not be restored. ';
 const WHY = {
   off: 'Restoring needs the Sleutel server.',
   locked: 'The chat could not be restored while Sleutel is locked or a question about encryption waits for an answer.',
-  offline: 'The chat could not be restored: the Sleutel server could not be reached. Try again in a moment.',
-  expired: 'The chat could not be restored: you are signed out of the Sleutel server.',
+  offline: () => NOT_RESTORED + serverWords({}),
+  expired: () => NOT_RESTORED + serverWords({ auth: true }, { elsewhere: true }),
   'too-big': 'The chat could not be restored: it is larger than the Sleutel server takes.',
   lock: 'The chat could not be restored: the Sleutel server refused it for its encryption.',
   sync2: 'The chat could not be restored: this account now syncs with a newer version of Sleutel.',
   refused: 'The chat could not be restored: the Sleutel server refused it.',
 };
+const whyNot = why => { const w = WHY[why] || WHY.refused; return typeof w === 'function' ? w() : w; };
 // One Restore or Delete for good at a time; the list says it is busy meanwhile.
 let working = false;
 const busy = yes => { working = yes; const box = document.getElementById('trashBox'); if (box) box.setAttribute('aria-busy', yes ? 'true' : 'false'); };
@@ -167,7 +178,7 @@ async function restoreOne(tid, body) {
   try {
     let item;
     try { const r = await SYNC.api('POST', '/v2/trash/fetch', { tids: [tid] }); item = (isObj(r) && Array.isArray(r.items) ? r.items : []).find(x => isObj(x) && x.tid === tid); }
-    catch (err) { toast(`The chat could not be restored: ${whyOf(err)}. Try again in a moment.`); return; }
+    catch (err) { toast(NOT_RESTORED + serverWords(err, { elsewhere: true })); return; }
     if (!item) { toast(NOT_HERE); await again(body, tid); return; }
     const c = await openEntry(item);
     if (c === undefined) { toast(OLD_PASS); return; }
@@ -180,7 +191,7 @@ async function restoreOne(tid, body) {
       return r.chat;
     };
     const r = await SYNC.restore(c, { prepare });
-    if (r.why) { toast(WHY[r.why] || WHY.refused); return; }
+    if (r.why) { toast(whyNot(r.why)); return; }
     titles.delete(tid);
     try { await SYNC.api('POST', '/v2/trash/drop', { tids: [tid] }); } catch { /* it stays in the list: Delete for good still removes it */ }
     const lost = r.asNew ? copyFailed : await filesGone(r.chat), name = typeof c.title === 'string' && c.title.trim() ? c.title : 'Chat';
@@ -208,7 +219,7 @@ async function dropOne(tid, body) {
   busy(true);
   try {
     try { await SYNC.api('POST', '/v2/trash/drop', { tids: [tid] }); }
-    catch (err) { toast(`The chat could not be deleted for good: ${whyOf(err)}. Try again in a moment.`); return; }
+    catch (err) { toast('The chat could not be deleted for good. ' + serverWords(err, { elsewhere: true })); return; }
     titles.delete(tid);
     toast('Chat deleted for good');
     await again(body, tid);
