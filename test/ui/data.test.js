@@ -96,7 +96,11 @@ const focused = () => page.evaluate(() => { const a = document.activeElement; re
 // The day the page writes for the moment a chat was archived (features/archived.js, with features/shares.js dayOf),
 // from the moment kept in the chat: a list read after midnight still says the day of an archive of before it, which the
 // day of the read (as new Date() gave it here before) would not.
-const archivedDay = (id, u = ui) => u.sl(async id => (await import('/app/features/shares.js')).dayOf(window.__sl.app.chats.find(c => c.id === id).archivedAt), id);
+const archivedDay = async (id, u = ui) => {
+  const [at, now] = await u.sl(id => [window.__sl.app.chats.find(c => c.id === id).archivedAt, Date.now()], id);
+  assert.ok(now - at >= 0 && now - at < 120e3, `${id} archived just now on the page's clock, not at ${new Date(at).toISOString()}`);
+  return u.sl(async at => (await import('/app/features/shares.js')).dayOf(at), at);
+};
 // Where the focus is in a list of Settings: [the name of its row, the button], or the search with what it says.
 const focusIn = box => page.evaluate(box => {
   const a = document.activeElement, r = a && a.closest(`#${box} .pn-row`);
@@ -238,7 +242,7 @@ test('A chat archived from its menu says when it was archived', async () => {
 test('A chat archived just before midnight says that day, also when the list is read after midnight', async () => {
   await chats([]);
   const midnight = Math.round(Date.now() / 864e5) * 864e5;
-  const late = await open(app, { context: { locale: 'en-GB' } }), p = late.page;
+  const late = await open(app, { context: { locale: 'en-GB', timezoneId: 'UTC' } }), p = late.page;      // the midnight above is UTC's
   try {
     await p.clock.install({ time: midnight - 3000 }); await late.reload();
     await late.sl(c => { const sl = window.__sl, t = Date.now(); sl.app.chats.unshift({ ...c, createdAt: t, updatedAt: t }); sl.saveChats(); sl.renderAll(); }, chat('c-late', 'Late one'));
