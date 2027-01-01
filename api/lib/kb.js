@@ -1,12 +1,15 @@
 'use strict';
 // Knowledge files of projects: one record per file (sealed by the browser when encryption is on). Here: the
 // routes to list them, and to read, save and remove one. The server keeps them and never looks inside.
+const fs = require('fs');
 const path = require('path');
 
 // The most project files one account keeps on the server.
 const MAX_DOCS = 1000;
 // What sync leaves free on the disk at the least (storage.js FLOOR): a file kept again as the lock now is goes up to it.
 const SYNC_FLOOR = 64 * 1024 * 1024;
+// How much of the start of a record the list reads to see that it is whole (files.revOf), as readProposalHead reads its head.
+const HEAD_BYTES = 16384;
 
 // nextRev(): the next revision number. The room on the disk, all three optional (a part built without them refuses
 // nothing): free(dir): the free space of the data disk in bytes (file-store.js free); minFree: what a save must leave
@@ -34,8 +37,16 @@ module.exports = function createKb({ files, nextRev, free = null, minFree = 0, q
   // Gives { full, from }: full, why it cannot be written, or null; from, the from the record written keeps (undefined: none).
   const headOf = f => { try { return files.readProposalHead(f); } catch { return null; } };   // a read the disk refuses: no allowance
   const MARK = n => Buffer.byteLength(`"from":${n},`);       // what from adds to a record
+  // The bytes of file f on the disk, as the quota counts them: 0 when it is not there. files.size gives 0 also for a stat
+  // the disk refuses (EIO), which let a save pass the quota on sizes taken for nothing; so a 0 is asked of the disk once
+  // more, and a refusal throws: the save fails (500) and writes nothing, as for a listing the disk refuses.
+  function bytesOf(f) {
+    const n = files.size(f);
+    if (n > 0) return n;
+    try { return fs.statSync(f).size; } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return 0; throw e; }
+  }
   function noRoom(a, id, bytes, sealed) {
-    const f = fileOf(a, id), old = files.size(f);
+    const f = fileOf(a, id), old = bytesOf(f);
     let again = false, from;
     const h = old > 0 && bytes <= old * 1.5 + 4096 ? headOf(f) : null;
     if (h) {
@@ -52,24 +63,29 @@ module.exports = function createKb({ files, nextRev, free = null, minFree = 0, q
     const most = again ? quota * 1.5 : quota;
     let used = bytes;
     if (used > most) return full('quota');
-    for (const f of others) { used += files.size(path.join(dir, f)); if (used > most) return full('quota'); }
+    for (const f of others) { used += bytesOf(path.join(dir, f)); if (used > most) return full('quota'); }
     return full(null);
   }
   // What the list says of one record: its revision and size (the length of its data) from its head (PUT writes { rev,
   // size, from?, data }, data last: readProposalHead reads the keys before data from the first bytes of the file, never
   // the data), and, from the disk, its size there (bytes, what the quota counts) and when it was last written (at, ms).
-  // A record whose head gives no rev (keys in another order, a head that could not be read) is read whole, as before
-  // heads were read; one that cannot be read at all is left out.
+  // The head is taken only from a record that is whole (files.revOf: its first bytes give the same rev, and its last
+  // bytes end it as a record does); any other (cut off where it was being written, keys in another order, a head that
+  // could not be read, data that is no object) is read whole, as before heads were read, and one that cannot be read at
+  // all is left out, as GET /kb/<id> answers 404 for it. When the stat of the record fails, its entry says neither bytes
+  // nor at: never at 0, which would read as a file sent in 1970.
   function entryOf(dir, f) {
     const file = path.join(dir, f);
     let r = headOf(file);
-    if (!r || r.rev === undefined) r = files.readJson(file, null);
+    if (!r || r.rev === undefined || files.revOf(file, HEAD_BYTES) !== r.rev) r = files.readJson(file, null);
     if (!r || typeof r !== 'object') return null;
-    return { id: f.slice(0, -5), rev: r.rev, size: r.size || 0, bytes: files.size(file), at: Math.floor(files.modified(file)) };
+    const at = files.modified(file), e = { id: f.slice(0, -5), rev: r.rev, size: r.size || 0 };
+    return at > 0 ? { ...e, bytes: files.size(file), at: Math.floor(at) } : e;
   }
   const routes = [
     // { docs: [{ id, rev, size, bytes, at }], quota, most }: quota the bytes of project files the account may keep (null
-    // when there is none), most MAX_DOCS. A listing the disk refuses throws (500), never an empty list.
+    // when there is none), most MAX_DOCS; bytes and at are left out of an entry whose stat failed (entryOf). A listing
+    // the disk refuses throws (500), never an empty list.
     ['GET', '/kb', ({ account: a, reply }) => {
       const dir = path.join(a.dir, 'kb'), out = [];
       for (const f of files.namesStrict(dir)) if (f.endsWith('.json')) { const e = entryOf(dir, f); if (e) out.push(e); }
