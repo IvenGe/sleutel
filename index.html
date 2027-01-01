@@ -1794,8 +1794,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .main.is-home .composer-wrap{margin-bottom:auto}
 /* The cells of a table in a reply keep their words whole: a column is at least as wide as its longest word and long
    text wraps at its spaces, where the text of a reply breaks a word anywhere to fit (Owne|r). A table wider than the
-   reply scrolls in its box (.table-wrap), as on a phone. */
+   reply scrolls in its box (.table-wrap), as on a phone. A link in a cell still breaks anywhere, as in the text of a
+   reply: the pieces of an address are no words, and kept whole they would make its column too wide for a phone. */
 .prose th,.prose td{overflow-wrap:break-word}
+.prose :is(th,td) a{overflow-wrap:anywhere}
 /* The placeholders of the search fields (the Find bar, the palette, the search of a long list in Settings, Passwords &
    keys) are drawn in the muted colour, as those of the other fields: the browser's own grey reads 3.4:1 on a dark
    field. */

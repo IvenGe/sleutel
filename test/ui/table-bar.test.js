@@ -330,6 +330,40 @@ it('at 900x800 no word of a table cell stands on two lines', async () => {
   }
 });
 
+// A link in a cell still breaks anywhere, as a link in the text of a reply does: its pieces between slashes and hyphens
+// are no words, and kept whole they would make its column as wide as the longest of them, so that on a phone a table
+// with a report's address scrolled sideways by 200 px. The words of the other cells stay whole.
+const LINKS = ['The sources:', '', '| Source | Link | Note |', '|---|---|---|',
+  '| Report | https://reports.example.test/2026/annual/financial-statements/consolidated-balance-sheet-and-notes.pdf | The annual report of the group |',
+  '| Site | [the site](https://example.test/a/b) | Short |'].join('\n');
+it('on a phone a table with a long link in a cell fits the reply, and its other words stay whole', async () => {
+  for (const width of [360, 390]) {
+    const tab = await open(app, { viewport: { width, height: 800 }, context: { hasTouch: true, isMobile: true } });
+    try {
+      await put(LINKS, { on: tab });
+      await tab.page.waitForSelector('#thread .msg-assistant .prose table a');
+      const seen = await tab.page.evaluate(() => {
+        const wrap = document.querySelector('#thread .msg-assistant .prose .table-wrap'), split = [];
+        for (const cell of wrap.querySelectorAll('table :is(th, td)')) {
+          const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+          for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+            if (n.parentElement.closest('a')) continue;
+            for (const word of n.data.matchAll(/\S+/g)) {
+              const r = document.createRange(); r.setStart(n, word.index); r.setEnd(n, word.index + word[0].length);
+              if (new Set([...r.getClientRects()].filter(x => x.width).map(x => Math.round(x.top))).size > 1) split.push(word[0]);
+            }
+          }
+        }
+        return { sideways: wrap.scrollWidth - wrap.clientWidth, split, links: wrap.querySelectorAll('a').length };
+      });
+      assert.equal(seen.links, 2);
+      assert.ok(seen.sideways <= 1, `at ${width} px the table scrolls sideways by ${seen.sideways} px`);
+      assert.deepEqual(seen.split, [], `at ${width} px these words of the table stand on two lines`);
+      assert.deepEqual(tab.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally { await tab.close(); }
+  }
+});
+
 it('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
