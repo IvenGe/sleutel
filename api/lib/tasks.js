@@ -307,8 +307,11 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
         x.nextRun = x.enabled ? (same && o.nextRun ? o.nextRun : nextRun(x, now())) : null;
         return x;
       });
-      // The disk is down to the floor of sync: nothing is written, and the page says the server has no room left.
-      if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify({ tasks: list })), minFree)) return reply(507, { error: 'disk' });
+      // The disk is down to the floor of sync: a list that grows (a new task, a longer prompt, a Resume) is not written,
+      // and the page says the server has no room left. One that takes no more room than the list on disk is: a Pause or
+      // a Delete is how a task that keeps filling the disk is stopped, as its runs write their chats all the same.
+      const bytes = Buffer.byteLength(JSON.stringify({ tasks: list }));
+      if (bytes > Buffer.byteLength(JSON.stringify({ tasks: old })) && noRoom(free, a.dir, bytes, minFree)) return reply(507, { error: 'disk' });
       saveTasks(a.dir, list); return reply(200, { tasks: list });
     }],
     ['POST', /^\/tasks\/([A-Za-z0-9_-]{4,64})\/run$/, ({ account: a, match, reply }) => {

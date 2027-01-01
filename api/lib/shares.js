@@ -157,12 +157,14 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
   // The list a user has of their own links. A file that is not there, or that holds something else than a list of
   // links, counts as an empty list: a damaged file must not keep someone from sharing, or from taking a link back. A
   // read the disk refuses for a moment (EMFILE, EIO) throws: taken for an empty list, the list written after it would
-  // hold only the new link, and the person's other links could never be taken back.
-  function listOf(a) {
+  // hold only the new link, and the person's other links could never be taken back. strict (the sweep): a file that is
+  // there but holds no list it can read throws too, as it may name links that work (a list cut off by a crash).
+  function listOf(a, strict = false) {
     const text = files.readText(a.blob('shares'));
     let kept = null;
-    try { kept = text === null ? null : JSON.parse(text); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+    try { kept = text === null ? null : JSON.parse(text); } catch (e) { if (strict || !(e instanceof SyntaxError)) throw e; }
     const list = kept && kept.list;
+    if (strict && text !== null && !Array.isArray(list)) throw new Error('the list of links cannot be read');
     return Array.isArray(list) ? list.filter(x => x && typeof x === 'object') : [];
   }
   const saveList = (a, list) => files.writeJson(a.blob('shares'), { list });
@@ -219,6 +221,8 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     const t = now(), named = new Set(); let n = 0, all = [], whole = !!at;
     swept = t;
     if (at) try { all = dirs(); } catch (e) { whole = false; log('the folders of the users could not be read for the sweep of ended links:', e.message); }
+    // No folder at all while copies are on the disk: the listing of users/ failed (accounts.dirs gives none then), so no list was read.
+    if (!all.length) whole = false;
     for (const dir of all) try { n += sweepList(at(dir), t, named); } catch (e) { whole = false; log('the ended links in', dir, 'could not be swept:', e.message); }
     for (const f of files.names(sharesDir)) {
       const copy = COPY.exec(f);
@@ -230,7 +234,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     return n;
   }
   function sweepList(a, t, named) {
-    const list = listOf(a), gone = list.filter(x => ended(x, t));
+    const list = listOf(a, true), gone = list.filter(x => ended(x, t));
     for (const x of list) if (typeof x.id === 'string') named.add(x.id);
     if (!gone.length) return 0;
     for (const x of gone) {

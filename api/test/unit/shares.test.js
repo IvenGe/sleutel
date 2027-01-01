@@ -972,3 +972,27 @@ test('a sweep in which a list could not be read, or the folders could not be lis
   createShares({ dir: '/data/shares', files: f2, now: c2.now }).sweep();
   assert.equal(f2.disk.has('/data/shares/left_0123456789abcdef.json'), true);
 });
+
+// A list that was cut off (a crash while it was written: writeJson does not wait for the disk), or that holds no list,
+// names no link the sweep can see, though its copies are links that work: the sweep takes that folder for one whose list
+// could not be read, and no copy goes for lacking a line. So does a sweep that found no folder of a user at all (the
+// listing of users/ failed: accounts.dirs gives none then), while copies are on the disk.
+test('a list that cannot be read as a list, or no folder of a user at all, makes the sweep take away no copy for lacking a line', async () => {
+  for (const text of ['{"list":[{"id":"abc', '{"lost":true}', 'null']) {
+    const { shares, files, clock, account, logged } = setup();
+    const ann = await make(shares, account, { ttl: 'none' });
+    const read = files.readText;
+    files.readText = f => (f === '/users/ann/shares.json' ? text : read(f));
+    clock.set(AT + 2 * DAY); shares.tick();
+    assert.equal(files.disk.has(`/data/shares/${ann.id}.json`), true, `the copy of a link that works stays (${text})`);
+    assert.ok(logged.some(l => /the ended links in \/users\/ann could not be swept/.test(l)), text);
+    files.readText = read;
+    assert.equal((await serve(shares, ann.url)).status, 200, text);
+  }
+  const { shares, files, clock, account } = setup();
+  const ann = await make(shares, account, { ttl: 'none' });
+  clock.set(AT + 2 * DAY);
+  createShares({ dir: '/data/shares', files, now: clock.now, dirs: () => [], at: dir => fakeAccount(files, dir) }).sweep();
+  assert.equal(files.disk.has(`/data/shares/${ann.id}.json`), true, 'no folder found: no copy goes');
+  assert.equal((await serve(shares, ann.url)).status, 200);
+});

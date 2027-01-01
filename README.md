@@ -311,7 +311,8 @@ The server refuses a project file when its disk is down to FILES_MIN_FREE_MB, as
 most FILES_QUOTA_MB of project files (2,048 MB when the file store is off) and 1,000 of them for each person. Chats and
 settings are refused only when the disk is down to its last 64 MB, or to FILES_MIN_FREE_MB if that is lower. Shared links
 and scheduled tasks are refused like chats and settings: when the disk is down to its last 64 MB, or to FILES_MIN_FREE_MB
-if that is lower. Server files
+if that is lower. A change of the tasks that takes no more room, such as pausing or deleting one, still goes through, so
+that a task can always be stopped. Server files
 and project files are counted apart: neither takes room from the other's quota. A project file kept again as the lock now
 is (sealed when encryption is turned on, which makes it about a third larger) is held only to that last room of chats and
 settings, on what it adds, and may take a person's project files to half again FILES_QUOTA_MB, so that no readable copy

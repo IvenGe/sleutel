@@ -1197,3 +1197,27 @@ test('a save of the list of tasks is refused when the disk is down to the floor 
   assert.equal((await call(tight.tasks, 'PUT', '/tasks', { account: tight.account(), body: { tasks: many } })).status, 507);
   assert.equal((await call(tight.tasks, 'PUT', '/tasks', { account: tight.account(), body: { tasks: [task()] } })).status, 200);
 });
+
+// A Pause or a Delete is how a task that fills the disk is stopped: the scheduler's runs keep writing their chats, which
+// the floor does not hold back. So the floor refuses only a list that grows (a new task, a longer prompt, a Resume); one
+// that takes no more room than the list on disk is saved also under the floor.
+test('under the floor of sync a task can still be paused or deleted, and then no longer runs; a list that grows is refused', async () => {
+  const MB = 1024 * 1024;
+  let room = 100 * MB;
+  const s = setup({ free: () => room, minFree: 2048 * MB }), put = list => call(s.tasks, 'PUT', '/tasks', { account: s.account(), body: { tasks: list } });
+  assert.equal((await put([task(), task({ id: 'task-2', title: 'Evening news' })])).status, 200, 'saved while there was room');
+  room = 10 * MB;
+  const paused = await put([task({ enabled: false }), task({ id: 'task-2', title: 'Evening news' })]);
+  assert.equal(paused.status, 200, 'Pause');
+  assert.deepEqual(s.stored().map(t => [t.id, t.enabled, t.nextRun]), [['task-1', false, null], ['task-2', true, s.stored()[1].nextRun]]);
+  const deleted = await put([task({ enabled: false })]);
+  assert.equal(deleted.status, 200, 'Delete');
+  assert.deepEqual(s.stored().map(t => t.id), ['task-1']);
+  s.clock.tick(86400e3); await s.tasks.tick(); await settled();
+  assert.equal(s.asked.length, 0, 'the paused task does not run');
+  const before = JSON.stringify(s.stored());
+  assert.deepEqual((await put([task()])).body, { error: 'disk' }, 'Resume takes more room');
+  assert.equal((await put([task({ enabled: false }), task({ id: 'task-3' })])).status, 507, 'a new task');
+  assert.equal((await put([task({ enabled: false, prompt: 'What happened today, in more words?' })])).status, 507, 'a longer prompt');
+  assert.equal(JSON.stringify(s.stored()), before, 'none of it written');
+});
