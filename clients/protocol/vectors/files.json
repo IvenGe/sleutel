@@ -1148,6 +1148,104 @@
    "home": "/storage/emulated/0",
    "path": "/storage/emulated/0/Documents/notes.md",
    "out": null
+  },
+  {
+   "name": "an app package on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/Sleutel out/app.apk",
+   "out": "android-runs"
+  },
+  {
+   "name": "an app package in capitals on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Download/Game.APK",
+   "out": "android-runs"
+  },
+  {
+   "name": "a split app package on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/app.apks",
+   "out": "android-runs"
+  },
+  {
+   "name": "an app bundle of another installer on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/app.xapk",
+   "out": "android-runs"
+  },
+  {
+   "name": "code an app loads on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/classes.dex",
+   "out": "android-runs"
+  },
+  {
+   "name": "a native library on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/libx.so",
+   "out": "android-runs"
+  },
+  {
+   "name": "a second ending does not hide an app package",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/report.pdf.apk",
+   "out": "android-runs"
+  },
+  {
+   "name": "an app package's name inside a name is no ending",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/app.apk.txt",
+   "out": null
+  },
+  {
+   "name": "a folder of Termux's scripts that run at its start",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/.termux/boot/start.sh",
+   "out": "dot"
+  },
+  {
+   "name": "a shell script on a phone is text",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/build.sh",
+   "out": null
+  },
+  {
+   "name": "a desktop file on a phone is text",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/app.desktop",
+   "out": null
+  },
+  {
+   "name": "a Python path file on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/x.pth",
+   "out": "python-starts"
+  },
+  {
+   "name": "an app package on Linux is a file",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Downloads/app.apk",
+   "out": null
+  },
+  {
+   "name": "an app package on Windows is a file",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Downloads\\app.apk",
+   "out": null
   }
  ],
  "folders": [
@@ -1456,6 +1554,53 @@
     "name": "Home",
     "warn": "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
    }
+  },
+  {
+   "name": "Documents on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "own": [],
+   "path": "/storage/emulated/0/Documents",
+   "out": {
+    "name": "Documents",
+    "warn": null
+   }
+  },
+  {
+   "name": "the folder that holds a phone's storage",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "own": [],
+   "path": "/storage/emulated",
+   "out": {
+    "name": "emulated",
+    "warn": "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
+   }
+  },
+  {
+   "name": "a folder on a memory card",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "own": [],
+   "path": "/storage/1234-ABCD/Music",
+   "out": {
+    "name": "Music",
+    "warn": null
+   }
+  },
+  {
+   "name": "a second Documents on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "own": [],
+   "path": "/storage/1234-ABCD/Documents",
+   "out": {
+    "name": "Documents (2)",
+    "warn": null
+   },
+   "taken": [
+    "Documents"
+   ]
   }
  ],
  "text": [
@@ -2293,7 +2438,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -2335,7 +2481,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -2377,7 +2524,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -2873,7 +3021,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -2915,7 +3064,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -2957,7 +3107,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -3075,7 +3226,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -3124,7 +3276,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -3175,7 +3328,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -3225,7 +3379,8 @@
    "name": "a write replaces a file with a new one, without its executable bit",
    "os": [
     "linux",
-    "macos"
+    "macos",
+    "android"
    ],
    "tree": [
     {
@@ -3486,7 +3641,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -3536,7 +3692,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -3625,7 +3782,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -3668,7 +3826,8 @@
    "os": [
     "linux",
     "macos",
-    "windows"
+    "windows",
+    "android"
    ],
    "tree": [
     {
@@ -3840,6 +3999,54 @@
     "after": [
      {
       "path": "Secret/x.txt",
+      "none": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write of an app package on a phone is refused, and no folder is made for it",
+   "os": [
+    "android"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "Sleutel out/app.apk",
+    "text": "PK"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "never-written",
+    "rule": "android-runs",
+    "after": [
+     {
+      "path": "Docs/Sleutel out",
       "none": true
      }
     ]

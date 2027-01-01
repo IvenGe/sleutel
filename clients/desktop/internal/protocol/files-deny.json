@@ -84,6 +84,15 @@
    "why": "A desktop runs the program a .desktop file names when it is opened. A script such as a .sh file is written without the executable bit, so it is text until you make it a program yourself."
   },
   {
+   "id": "android-runs",
+   "os": ["android"],
+   "kind": "ext",
+   "parts": "last",
+   "exts": [".apk", ".apks", ".apkm", ".xapk", ".dex", ".jar", ".so"],
+   "by": "what Android does",
+   "why": "Android installs a file of this kind as an app when it is opened, or an app loads it as code."
+  },
+  {
    "id": "python-starts",
    "os": ["linux", "macos", "windows", "android"],
    "kind": "ext",
