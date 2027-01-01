@@ -1968,12 +1968,12 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
            locked); the longer help is folded under them. -->
       <div class="set-rows" data-part="lockRow"><div id="lockRow"></div>
         <details class="set-more"><summary>More about this</summary><p id="lockHelp"></p></details></div>
-      <!-- Data controls › Your chats: Export, Import (with its file picker), Delete all and the help, which ui/events.js
-           draws as rows. -->
+      <!-- Data controls › Your chats: Export, Import (with its file picker: a Sleutel export, or the export of ChatGPT or
+           Claude.ai as a zip or its conversations.json), Delete all and the help, which ui/events.js draws as rows. -->
       <div class="set-rows" data-part="exportBtn">
         <button class="btn btn-small" id="exportBtn" type="button" aria-label="Export chats">Export</button>
         <button class="btn btn-small" id="importBtn" type="button" aria-label="Import chats">Import</button>
-        <input type="file" id="importFile" accept="application/json,.json" hidden>
+        <input type="file" id="importFile" accept="application/json,.json,application/zip,.zip" hidden>
         <button class="btn btn-small btn-danger" id="wipeBtn" type="button" aria-label="Delete all chats">Delete all</button>
         <p id="chatsHelp">Chats are stored only in this browser. Export them to keep a backup or move to another device.</p>
       </div>
@@ -2045,6 +2045,7 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 <link rel="modulepreload" href="/app/core/vault.js">
 <link rel="modulepreload" href="/app/core/message.js">
 <link rel="modulepreload" href="/app/core/chat-file.js">
+<link rel="modulepreload" href="/app/core/import-other.js">
 <link rel="modulepreload" href="/app/core/backup-file.js">
 <link rel="modulepreload" href="/app/core/bounded.js">
 <link rel="modulepreload" href="/app/core/chats.js">
