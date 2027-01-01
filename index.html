@@ -1900,6 +1900,11 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 /* There, as on a phone, the toast that offers Undo or Try again takes no taps beside its buttons: it stands over the top
    bar and the top of the conversation. */
 @media (pointer:coarse) and (max-height:500px) and (hover:none){.toast.is-on.is-undo,.toast.is-on.is-act{pointer-events:none}}
+/* A toast with a step of its own (Try again: ui/toast.js toastAction) stands under the top bar at every width, as on a
+   phone: on a computer it stayed up to two minutes just above the message box, over the buttons under the last reply.
+   Under the head of a dialog that reaches up there it stands lower still (ui/toast.js topFor sets --toast-top then). */
+.toast.is-act{top:var(--toast-top,calc(env(safe-area-inset-top) + 58px));bottom:auto;transform:translate(-50%,-12px)}
+.toast.is-on.is-act{transform:translate(-50%,0)}
 </style>
 </head>
 <body>

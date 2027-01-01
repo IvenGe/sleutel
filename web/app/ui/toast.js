@@ -62,8 +62,10 @@ function topFor(t) {
   const h = head.getBoundingClientRect(), top = parseFloat(getComputedStyle(t).top) || 0;
   return h.height && h.top < top + t.offsetHeight + 8 && h.bottom > top - 8 ? Math.max(top, Math.round(h.bottom + 8)) : 0;
 }
+// A toast with a step of its own (toastAction) stays up to two minutes: at every width it stands under the top bar, as on
+// a phone (index.html .toast.is-act), so that on a computer it never lies over the buttons under the last reply.
 function position(t) {
-  if (!isSmall()) { t.style.setProperty('--toast-bottom', bottomFor(t) + 'px'); return; }
+  if (!isSmall() && !t.classList.contains('is-act')) { t.style.setProperty('--toast-bottom', bottomFor(t) + 'px'); return; }
   const top = topFor(t);
   if (top) t.style.setProperty('--toast-top', top + 'px');
 }

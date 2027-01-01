@@ -838,6 +838,49 @@ test('on a phone the toast that offers Undo lets a tap through to the button of 
   } finally { await phone.close(); }
 });
 
+// The toast with Try again (ui/toast.js toastAction) stays up to two minutes: on a computer it stands under the top bar,
+// as on a phone, and no longer over the buttons under the last reply (IMPROVE3 note 17, gui-2 of the review of a8a7e0b:
+// all seven of them were under it). Resting on it still holds it, and Try again still runs its step, once. On a phone it
+// stands where it stood. In pages of their own, without the clock of this file, before Lock now turns encryption on.
+test('the toast with Try again stands under the top bar, clear of the buttons under the last reply', async () => {
+  const MSG = 'Your recording could not be turned into text. The connection dropped. Choose Try again while this message shows: the recording is kept until then.';
+  const offer = p => p.evaluate(async m => { window.__tried = 0; (await import('/app/ui/toast.js')).toastAction(m, 'Try again', () => { window.__tried++; }); }, MSG);
+  const placed = p => p.evaluate(() => { const t = document.getElementById('toast'), r = t.getBoundingClientRect(), bar = document.querySelector('#main > .topbar').getBoundingClientRect();
+    return { on: t.classList.contains('is-on'), top: Math.round(r.top), below: Math.round(r.top - bar.bottom), left: Math.round(r.left), right: Math.round(r.right) }; });
+  const desk = await open(app, { viewport: { width: 1280, height: 800 } }), p = desk.page;
+  try {
+    await desk.use('anthropic', 'claude-haiku-5-5');
+    for (let i = 0; i < 3; i++) { await desk.say('say: line ' + i + ' ' + 'word '.repeat(40)); await desk.reply(); }
+    await p.evaluate(() => { const s = document.getElementById('scroll'); s.scrollTop = s.scrollHeight; });
+    await offer(p);
+    await p.waitForFunction(() => document.getElementById('toast').getAnimations().length === 0);
+    await p.hover('#thread .msg-assistant:last-child .prose');
+    const hits = await p.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .msg-actions button')].map(b => {
+      const r = b.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return [b.getAttribute('aria-label') || b.textContent.trim(), at === b || b.contains(at) ? 'reachable' : at && at.closest('#toast') ? 'under the toast' : String(at && (at.id || at.className))];
+    }));
+    assert.ok(hits.length >= 5, `${hits.length} buttons under the reply`);
+    assert.deepEqual(hits.filter(([, h]) => h !== 'reachable'), [], 'every button under the last reply can be clicked');
+    const t = await placed(p);
+    assert.ok(t.on && t.below >= 0 && t.below <= 70, `the toast stands just under the top bar: ${JSON.stringify(t)}`);
+    // Resting on it holds it: the pointer is on the toast, which takes it; Try again runs its step once and closes it.
+    await p.hover('#toast .toast-text');
+    assert.equal(await p.evaluate(() => { const t = document.getElementById('toast'); return t.matches(':hover') && t.classList.contains('is-on'); }), true);
+    await p.click('#toast .toast-act');
+    assert.deepEqual(await p.evaluate(() => [window.__tried, document.getElementById('toast').classList.contains('is-on')]), [1, false]);
+    assert.deepEqual(desk.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await desk.close(); }
+  // On a phone it stands where it stood: under the top bar (58 px from the top, the safe area of a test phone is 0).
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } }), q = phone.page;
+  try {
+    await phone.say('say: A short reply.'); await phone.reply();
+    await offer(q);
+    await q.waitForFunction(() => document.getElementById('toast').getAnimations().length === 0);
+    const t = await placed(q);
+    assert.deepEqual([t.on, t.top, t.below], [true, 58, 6]);
+  } finally { await phone.close(); }
+});
+
 /* ================= the lock (last: encryption stays on) ================= */
 
 test('Lock now while a delete can be undone makes the delete first: once unlocked the skill is gone, and so are the names found in it', async () => {
