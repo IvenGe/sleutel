@@ -759,13 +759,14 @@ and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.
 
 ## Android
 
-The Android app, **Sleutel client** (`io.github.ivenge.sleutel`, the same name as the Linux app id), is being built in
-steps (DESIGN device-control §6.5, step P10). **This checkout holds its first two steps: the core, and the app around it
-without the accessibility service.** A phone can pair, keep its connection, and run commands in Termux when the person
-allows them. **See the screen** and **Tap and type** come with the accessibility service in the next step; until then
-the phone refuses them with `the Sleutel client accessibility service is not on`, after its terms decided, and Setup
-checks says the service is missing. None of the app has run on a phone yet (there is none here): every decision it
-takes is in the core and tested on the JVM, and what only a phone shows is in the owner's checklist below.
+The Android app, **Sleutel client** (`io.github.ivenge.sleutel`, the same name as the Linux app id), is the design's step
+P10 (DESIGN device-control §6.5): **Run commands** through Termux, which Stop can end; **See the screen** and **Tap and
+type** through the app's accessibility service; questions announced by a notification whose only action is Don't allow
+and answered in the app's question screen; the persistent notification with Stop and Pause (closing it pauses), and the
+frame with its **Stop Sleutel** button while Sleutel acts on the screen; the setup screens with the battery step, What
+Sleutel did, and Unpair. None of the app has run on a phone yet (there is none here, and no emulator): every decision it
+takes is in the core and tested on the JVM, and what only a phone shows is in the owner's checklist below. Until the
+owner has run the checklist's first item, the Termux probe, Run commands ships as the design writes it.
 
 What the app does now (`android/app`, package `io.github.ivenge.sleutel`):
 
@@ -783,10 +784,13 @@ What the app does now (`android/app`, package `io.github.ivenge.sleutel`):
   so in the design's words. **Stay connected to Sleutel** starts it again after a restart.
 - **The Terms screen** with the phone words of §1.9. A narrowing works at once, also from a notification; a widening
   (Resume included) only in the app's own confirmation, by a real touch, never while Sleutel works here or within 30
-  seconds after. **Allow without asking until…** is offered for Run commands only, at most 24 hours; for the screen and
-  tapping it waits for the frame of the next step. The terms live in the app's private storage with an HMAC whose key
-  the Keystore holds; a file changed by another program, or one the key no longer opens, leaves everything off and
-  paused, and the app says so.
+  seconds after. **Allow without asking until…** is offered for Run commands (at most 24 hours), and for See the screen
+  and Tap and type while the accessibility service is on, as it draws the frame that shows when Sleutel acts. **Private
+  screen** lists the apps to blank: **+ Add app** offers the apps the service saw in front (Android 11 and later show an
+  app no list of other apps), adding one works at once, and taking one off (`Bank ×`) is a widening the app's
+  confirmation asks first. The terms live in the app's private storage with an HMAC whose key the Keystore holds; a
+  file changed by another program, or one the key no longer opens, leaves everything off and paused, and the app says
+  so.
 - **Questions**: a heads-up notification on the channel **Questions from Sleutel**, whose only action is **Don't allow**
   and whose lock-screen version says only `Sleutel asks something on this phone`. Tapping it opens the question screen,
   which needs an unlocked phone and holds the whole question (§1.6) with **Allow once**, **Allow this chat for 15
@@ -805,15 +809,60 @@ What the app does now (`android/app`, package `io.github.ivenge.sleutel`):
   service, notifications and the battery, each done or not with a button to the right place. What Android asks itself
   (the Termux permission, notifications on Android 13 and later, the battery) is asked in Android's own dialog; the app
   never goes around it.
+- **The accessibility service** (**Settings › Accessibility › Sleutel client**, which the person turns on after
+  Android's own warning; its description there is `Lets your own Sleutel see the screen of this phone and tap and type
+  on it, only as the terms in the Sleutel client app allow. A red frame with Stop Sleutel shows while it does.`). It
+  asks Android for three things only: screenshots (`takeScreenshot`, Android 11), the windows and their accessibility
+  trees, and gestures; on Android 13 and later it is also an input method, for fields that cannot be set. No key
+  filtering, no touch exploration, and it is no accessibility tool. Only Android can bind it
+  (`BIND_ACCESSIBILITY_SERVICE`). While it is off, the phone refuses the screen and tapping with `the Sleutel client
+  accessibility service is not on`, after its terms decided.
+- **See the screen**: `takeScreenshot(DEFAULT_DISPLAY)`, waited for. When Android says screenshots come too fast
+  (`ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT`) the phone waits one second and tries once more; any other error is the
+  step's words (`Android took no screenshot: an app on the screen does not allow them.` and the others of
+  `Screenshots.words`). Before the picture is fitted, every window of a blanked app and of this app (its screens, its
+  frame) is painted black, and while any app is blanked also a window whose app Android does not name; a `zoom` paints
+  the whole screen black first and only then crops its part. Then it is fitted as on every computer (1456 pixels and
+  1568 tokens unless the job names others; JPEG 80 or PNG, the smaller, within 4 MB of base64), and the pictures of one
+  batch stay within 24 MB together. **screen_text** is the screen as text from every window's tree, without the nodes of
+  blanked apps and of this app, a password field only named, at most 4,000 nodes and 200 deep per window.
+- **Tap and type**, each step decided by the terms at its own turn with what is on the screen then, as the Go client's
+  batch: the window at the point (both ends of a swipe) or the one with the input focus, a blanked app (`blanked`), this
+  app (`own`, its name never said), Termux (decided as Run commands too, `terminal`). At the first step that asks, one
+  question covers it and every later step that asks; a step it named is bound to the window it named, and another one
+  there by its turn (of the same app too) is `changed`. A tap is a 50 ms touch, a double or triple tap two or three,
+  `right_click` a long press of 800 ms, `left_click_drag` a 600 ms swipe, `scroll` a 300 ms swipe of 40 % of the screen
+  per step; the keys are Back, Home, Recents and Notifications (Android's global actions) and Return (the focused
+  field's IME action, else Enter through the input method). Typed text goes into the field that has the keyboard, at its
+  cursor or over its selection, with `ACTION_SET_TEXT`; a password field (whose text Android shows as dots), a field
+  that refuses, or one the tree does not show takes it through the accessibility input method on Android 13 and later,
+  and on Android 11 and 12 such a step fails with its words instead of replacing what is in the field.
+- **What is never sent**: right before each touch, key and text, the core's guard checks again: nothing while a question
+  or a confirmation of the app is open (the step is refused, `own`, with `Sleutel does not tap or type while it asks you
+  something on this phone`), no touch whose path crosses a window of this app, no key or text while this app has the
+  input focus, nothing on the lock screen (`KeyguardManager.isKeyguardLocked`). A phone that locks while a step acts ends
+  the batch at once as `locked`.
+- **The frame**: four red strips of 4 px along the edges and the **Stop Sleutel** button below the status bar, drawn by
+  the service as its own windows (`TYPE_ACCESSIBILITY_OVERLAY`, no `SYSTEM_ALERT_WINDOW`). It shows while Sleutel acts on
+  the screen and goes 2 seconds after; as windows of this app they are black in Sleutel's screenshots and never tapped by
+  it. **Stop Sleutel** and the notification's **Stop** end what runs, close an open question as a No, end every chat
+  grant and pause; a batch they end says `takeover`. Android does not tell an app when the person touches the screen, so
+  a touch of yours does not stop a batch by itself: Stop Sleutel, Stop in the notification and locking the phone do.
+- **A batch's limits**, as on every computer: 60 seconds (the question's time not counted), 30 seconds without the
+  server, its state every 10 seconds; a pause or See the screen or Tap and type turned Off on the phone ends it with its
+  reason (`paused`, `off`). The persistent notification says `Sleutel client: using the screen for the chat “…”. Tap Stop
+  Sleutel to stop.` while it acts.
 - **The manifest asks for no more than the design names**: `INTERNET`, `FOREGROUND_SERVICE`,
   `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`
-  and `com.termux.permission.RUN_COMMAND`, and it may see one package, Termux. Only the launcher screen is open to other
-  apps; no screen shows over the lock screen. `ManifestTest` checks all of this, and that no notification can say Allow.
+  and `com.termux.permission.RUN_COMMAND`, and it may see one package, Termux. Only the launcher screen and the
+  accessibility service (for Android alone) are open; no screen shows over the lock screen. `ManifestTest` checks all of
+  this, that no notification can say Allow, and that gestures and keys are sent in one place; `check-release.sh` checks
+  the permissions and the service's binding in the built APK again.
 
-Not yet on the phone: the accessibility service (See the screen, Tap and type, the frame, blanked apps: the next step);
-**Make a new key** and the rotation every 90 days (§3.4), so the key lasts until the phone is unpaired; and a Sleutel
-reached over `http://`: Android lets an app reach only `https://` servers unless it asks for more, which this app does
-not, so Pair says `Android lets this app reach Sleutel only over https. Use the https address of your Sleutel.`
+Not yet on the phone: **Make a new key** and the rotation every 90 days (§3.4), so the key lasts until the phone is
+unpaired; and a Sleutel reached over `http://`: Android lets an app reach only `https://` servers unless it asks for
+more, which this app does not, so Pair says `Android lets this app reach Sleutel only over https. Use the https address
+of your Sleutel.`
 
 What the core holds (`android/core`, package `io.github.ivenge.sleutel.core`):
 
@@ -830,8 +879,14 @@ What the core holds (`android/core`, package `io.github.ivenge.sleutel.core`):
   compiles it (`Pattern.kt`); `PatternTest` shows where a plain compile differs.
 - **The actions as the phone does them**, as data the accessibility service is handed: a tap, a long press for
   `right_click`, `left_click_drag` as a swipe, `scroll` as a swipe of 40 % of the screen per step, the keys Back, Home,
-  Recents and Notifications, text inserted at the cursor, Return as the IME action. What a phone cannot do (a middle
-  button, a pointer, keys held, other keys) refuses the batch before anything is asked, in its own words.
+  Recents and Notifications, text inserted at the cursor, Return as the IME action; which field takes typed text and
+  how (`Typing`), what a gesture may hold (20 strokes, 60 seconds, every point on the screen), and the guard before each
+  action (`Guard`). What a phone cannot do (a middle button, a pointer, keys held, other keys) refuses the batch before
+  anything is asked, in its own words.
+- **The screenshot and the batch jobs** (`ScreenJobs`): the screenshot with Android's rate limit, the blanking before
+  the fitting and the zoom, the facts of each step, the one question, the limits, the frame, and the answers and log
+  lines as the Go client's agent gives them. The Android layer (`SleutelAccessibility`) only hands it what Android says
+  and does what it decided.
 - **Termux's RUN_COMMAND intent** (the extras, the wrapper of §6.5, the pid file `~/.sleutel/<job>.pid`, the second
   intent that ends the command's group with TERM and then KILL after 2 seconds, and `the command may still be running
   in Termux`), the time limit (1 to 90 seconds) and the output limits of the desktop client (16,000 characters, keys
@@ -862,8 +917,8 @@ The design's steps (§1.2): install the APK (Android asks to allow **Install unk
 commands**, install Termux (F-Droid or GitHub), set `allow-external-apps=true` in `~/.termux/termux.properties` and
 allow **App info › Permissions › Additional permissions › Run commands in Termux environment** for Sleutel client; for
 **See the screen** and **Tap and type**, first **App info › ⋮ › Allow restricted settings** (Android 13 and later), then
-**Settings › Accessibility › Sleutel client** (with the next step); allow notifications; and leave the app out of battery
-optimisation. **Setup checks** in the app shows which of these are done and opens the right place for each. Then
+**Settings › Accessibility › Sleutel client**, where Android warns that the service can see and control the screen;
+allow notifications; and leave the app out of battery optimisation. **Setup checks** in the app shows which of these are done and opens the right place for each. Then
 **Pair** with the address and code from Sleutel, compare the check code, confirm in Sleutel, and turn on in **Terms**
 what Sleutel may do.
 
@@ -873,7 +928,7 @@ what Sleutel may do.
 (platform 36, build-tools 36.1 or later). `SLEUTEL_APK=1 ANDROID_HOME=… clients/build.sh` also makes
 `sleutel-client-android.apk` and `sleutel-client-android.apk.sha256` in the release folder: built anew from the commit,
 aligned, signed with APK Signature Scheme v3 and checked by `check-release.sh` (its signature, no debug build, no test
-hook, the shared lists). Without a key of yours it is signed with **a key made for that build and thrown away**: it
+hook, the design's permissions and no more, its accessibility service bound by Android alone, the shared lists). Without a key of yours it is signed with **a key made for that build and thrown away**: it
 installs, but no later APK can update it, as Android updates an app only with the key that signed it. For a release,
 make your release key once (`keytool -genkeypair -keystore ~/sleutel-android.p12 -storetype PKCS12 -alias sleutel
 -keyalg EC -groupname secp256r1`), keep it off GitHub and out of every repository, and build with
@@ -916,6 +971,16 @@ What else only a phone shows, for the same run:
 - that the question screen drops a touch another accessibility service sent (`QuestionGate`, MotionEvent flag 0x800)
   and one through a window over it, and does nothing on a key or an accessibility click;
 - that every screen is black in a screenshot and in the list of recent apps;
+- the accessibility service: that Android's warning and Allow restricted settings come as Setup checks says; that a
+  screenshot is the screen with a blanked app's windows and the frame black (and `FLAG_SECURE` apps black by Android);
+  that two screenshots at once meet Android's rate limit and the second comes a second later; that a tap lands where the
+  screenshot shows it at each screen size and turn of the phone; that a long press, a swipe and a scroll do what the
+  app under them expects; that typing goes in at the cursor of a notes app, of a browser's address bar and (Android 13
+  and later, through the input method) of a password field, and that on Android 11 and 12 a password field is left as
+  it is; that Return sends a search or a message; that Back, Home, Recents and Notifications work; that nothing is
+  tapped while the question screen or a confirmation is open, nor in the app itself; that locking the phone in the
+  middle of a batch ends it; that the frame's four strips and Stop Sleutel show while Sleutel acts and go two seconds
+  after, and that Stop Sleutel stops and pauses; that `screen_text` of a banking app or the app itself names nothing;
 - the question's heads-up notification and its lock-screen text, Don't allow from the notification, and that no answer
   in time is a No;
 - that the key is made in the Keystore (and in its secure hardware where the phone has it), that pairing shows its check
@@ -934,7 +999,17 @@ asking.` (and `… tap and type …`); `Sleutel ran “…” for “…” (all
 log of what Sleutel did on this phone?`; `Leave typed text out of this log`; `Nothing yet.`; the Setup words **Done**,
 **Not set up** and **Set up**; `Android did not let Sleutel client start Termux: …`; and the desktop's error texts said
 of the phone (`Sleutel at … refused this phone's request. If this goes on, unpair it and pair it again.` and the others
-of `Answers.text`).
+of `Answers.text`). Of the screen and tapping (`Texts.kt`, `Screen.kt`, `ScreenJobs.kt`): the service's description
+above; `Open the app once while the Sleutel client accessibility service is on, then add it here.`; the screenshot's
+errors (`Android took no screenshot: it allows only a few a second. Try again in a moment.`, `… the Sleutel client
+accessibility service may not take them. Turn it off and on again in Settings › Accessibility.`, `… an app on the screen
+does not allow them.`, `… it found no screen to take.`, `Android could not take the screenshot (error N).`); the typing
+words (`Not typed: no field on the phone has the keyboard. Tap the field first.`, `Not typed: that is a password field,
+whose text Android does not show Sleutel, so setting it would replace what is in it. Android 13 and later let Sleutel
+type into it.`, `Not typed: the field did not take the text.`, `Not pressed: no field on the phone took Return.`); the
+touch's (`Not done: Android cancelled the touch, as it does when the screen changes under it.`, `Not done: Android does
+not take a touch there.`, `Not pressed: Android did not take the key.`); and in the log `you stopped Sleutel on this
+phone` for a batch that Stop Sleutel or the notification's Stop ended.
 
 ## The command line
 
