@@ -101,6 +101,33 @@ test('the sync line gives the day of a time that was not today', async () => {
   await closeAll();
 });
 
+/* ================= the day a model is told ================= */
+
+// With Save tokens on, a model on this computer decides who answers, and is told which day it is (chat/router.js): the
+// day of the device, as the person means 'today'. Seen failing before the cure: 'Today is 2026-12-31.' at 00:30 on New
+// Year's Day in Brussels.
+test('the local model that routes a question is told the day of the device', async () => {
+  await page.clock.setFixedTime(new Date('2027-01-01T00:30:00+01:00'));
+  const was = await ui.sl(() => JSON.stringify(window.__sl.S));
+  try {
+    await ui.use('local', 'local-test-model');
+    await ui.use('anthropic', 'claude-sonnet-5');
+    await ui.sl(() => { const S = window.__sl.S; S.saveTokens = true; S.autoTitle = false; window.__sl.saveSettings(); });
+    await page.click('#newChat');
+    const sys = r => ((r.body.messages || []).find(m => m.role === 'system') || {}).content || '', router = r => /^You are the router/.test(sys(r));
+    app.model.script(r => router(r) ? { text: JSON.stringify({ model: 'local-test-model', web: false, reason: 'a simple fact' }) } : r.provider === 'local' && r.stream ? { text: 'Local says: it is New Year.' } : null);
+    app.model.requests.length = 0;
+    await ui.say('What day is it today?');
+    await ui.reply(/Local says: it is New Year\./);
+    const asked = app.model.requests.filter(router);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0].said, /^Today is 2027-01-01\.\n\n/);
+  } finally {
+    app.model.script(null);
+    await ui.sl(was => { const sl = window.__sl; Object.keys(sl.S).forEach(k => delete sl.S[k]); Object.assign(sl.S, JSON.parse(was)); sl.saveSettings(); }, was);
+  }
+});
+
 // The failures the tests made themselves are the only messages allowed: none.
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors, []);

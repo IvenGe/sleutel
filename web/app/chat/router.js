@@ -2,6 +2,7 @@
 import { COST, keyOfModel, PIDS, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { answerOf, plainText } from '../core/chats.js';
+import { localDay } from '../core/dom.js';
 import { sigOf } from '../core/sync-rules.js';
 import { allModels, modelList } from './models.js';
 import { ask } from './api.js';
@@ -37,7 +38,8 @@ export async function routeQuestion(history, signal, options) {
   const model = routerModel();
   const lines = history.slice(-7).map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${(m.role === 'user' ? plainText(m) : answerOf(m)).slice(0, 1200)}`);
   const latest = lines.pop() || '';
-  const question = `Today is ${new Date().toISOString().slice(0, 10)}.\n\n${lines.length ? `Conversation so far:\n${lines.join('\n')}\n\n` : ''}Latest message:\n${latest}${/qwen/i.test(model) ? ' /no_think' : ''}`;
+  // The day of the device: the one the person means by 'today', also in the hours after midnight when UTC is not there yet.
+  const question = `Today is ${localDay()}.\n\n${lines.length ? `Conversation so far:\n${lines.join('\n')}\n\n` : ''}Latest message:\n${latest}${/qwen/i.test(model) ? ' /no_think' : ''}`;
   const { text } = await ask('local', { model, system: routerPrompt(options), text: question, limit: 1500, temperature: 0, signal });
   let d = null; const m = text.match(/\{[\s\S]*?\}/); if (m) { try { d = JSON.parse(m[0]); } catch {} }
   const word = String((d && (d.model || d.route)) || text).toLowerCase();
