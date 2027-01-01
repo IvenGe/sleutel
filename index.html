@@ -1937,6 +1937,15 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    puts such a run of 16 characters at most in a span.nobr), where an 8-column table at 900 px put '2026-' over '12-31';
    a longer run, such as a path, still breaks. */
 .prose td .nobr,.prose th .nobr{white-space:nowrap}
+/* ==== improve3-7 ==== */
+/* A long text pasted into the message box as an attachment (ui/composer.js renderChips): its chip says how many lines it
+   has and holds Put it in the box, a button with its words, so it may be wider than the chip of a file and shortens its
+   name first. On a touch screen both of its buttons are 40 px, and the chip grows round them. */
+.chip.is-pasted{max-width:100%}
+.chip.is-pasted > span{min-width:0}
+.chip .chip-put{width:auto;height:28px;padding:0 9px;border:1px solid var(--line);border-radius:7px;color:var(--text);font-size:12.5px;white-space:nowrap;flex:none}
+.chip .chip-put:hover{background:var(--surface-2)}
+@media (pointer:coarse){.chip.is-pasted{height:auto;min-height:40px;padding:2px 0 2px 6px;gap:4px}.chip.is-pasted button{min-width:40px;height:40px}}
 </style>
 </head>
 <body>

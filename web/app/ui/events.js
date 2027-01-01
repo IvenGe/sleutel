@@ -3,6 +3,7 @@ import { $, el } from '../core/dom.js';
 import { emit, on } from '../core/events.js';
 import { app } from '../core/app.js';
 import { saveChats } from '../core/save.js';
+import { LSK } from '../core/storage.js';
 import { SYNC } from '../core/sync.js';
 import { filesGoWith } from '../core/stored.js';
 import { confirmDialog, toast } from './toast.js';
@@ -13,7 +14,7 @@ import { searchSoon } from './sidebar.js';
 import { paintJump } from './thread.js';
 import { newChat, renderAll } from './navigation.js';
 import { addFiles } from './attachments.js';
-import { autosize, readingHere } from './composer.js';
+import { autosize, linesOf, readingHere } from './composer.js';
 import { draftCount } from './drafts.js';
 import { openPlusMenu } from './plusmenu.js';
 import { exportChats, importChats } from './backup.js';
@@ -165,6 +166,8 @@ function wireComposer() {
     if (readingHere()) { toast('The files are still being read. Send the message once they are there.'); return; }
     submit();
   });
+  // Ctrl+Shift+V (Cmd+Shift+V on a Mac) pastes as plain text: the paste that follows it goes into the box, however long.
+  input.addEventListener('keydown', e => { plainPaste = (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v' ? Date.now() : 0; });
   input.addEventListener('paste', pasted);
   $('send').addEventListener('click', submit);
   $('attach').addEventListener('click', openPlusMenu);
@@ -173,10 +176,29 @@ function wireComposer() {
 // A paste with files. A copy from a spreadsheet, a document or a web page holds its text, its markup and a picture of the
 // same table or page: the browser pastes the text and nothing is attached. Otherwise the files are attached, and the
 // browser pastes the text with them, unless it is nothing but the names of those files (a file copied in a file manager
-// comes with its name or its path).
+// comes with its name or its path). A paste of text alone that is long (more than PASTE_CHARS characters or PASTE_LINES
+// lines: a log, a file's contents) becomes an attachment of its own, 'Pasted text.txt' (then 'Pasted text 2.txt' and on
+// among the files of this box), so that the box stays small enough to write in; its chip puts it back in the box (ui/
+// composer.js). It goes as any attached text goes: the privacy mask reads it, the draft keeps it, a private chat keeps
+// nothing of it. Ctrl+Shift+V pastes it into the box as before. The first time on this device a toast says so, once.
+const PASTE_CHARS = 4000, PASTE_LINES = 80, PASTE_TOLD = LSK('pasteTold');
+let plainPaste = 0;
 function pasted(e) {
-  const cd = e.clipboardData, files = [...(cd?.files || [])];
-  if (!files.length) return;
+  const cd = e.clipboardData, files = [...(cd?.files || [])], plain = !!plainPaste && Date.now() - plainPaste < 2000;
+  plainPaste = 0;
+  if (!files.length) {
+    const text = cd?.getData('text/plain') || '';
+    if (plain || (text.length <= PASTE_CHARS && linesOf(text) <= PASTE_LINES)) return;
+    e.preventDefault();
+    const list = app.pendingFiles, taken = new Set([...list.map(f => f.name), ...app.reading.filter(r => r.list === list && !r.gone).map(r => r.name)]);
+    let name = 'Pasted text.txt';
+    for (let k = 2; taken.has(name); k++) name = `Pasted text ${k}.txt`;
+    addFiles([new File([text], name, { type: 'text/plain' })], { pasted: true });
+    let told = true;
+    try { told = !!localStorage.getItem(PASTE_TOLD); if (!told) localStorage.setItem(PASTE_TOLD, '1'); } catch { /* storage refused: say nothing */ }
+    if (!told) toast('Long text added as an attachment. Use Put it in the box on the chip to edit it there.');
+    return;
+  }
   const text = cd.getData('text/plain') || '';
   if (text.trim() && cd.getData('text/html')) return;
   addFiles(files);
