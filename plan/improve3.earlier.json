@@ -1,0 +1,177 @@
+[
+ {
+  "key": "runner-and-disk (IMPROVE3 part 1, on main 904f777)",
+  "result": {
+   "commits": [
+    "02285e1 A command no longer hangs for good when Docker takes it and never answers",
+    "5cba419 The clean-up of unused sandboxes runs one pass at a time",
+    "576029d The limited network refuses the private addresses the server refuses",
+    "c9acd7a Shared links and scheduled tasks stop before the server's disk is full",
+    "fbf8d31 A shared link that failed halfway leaves no copy of the chat on the server",
+    "a59cc23 A write the server's disk refuses leaves nothing half written, and says the disk is full",
+    "fd51a31 The runner's Docker tests leave a busy machine time to answer",
+    "932f871 A stuck Docker no longer makes a command look as if it may have run",
+    "84721d7 A task can be paused or deleted on a full disk, and shared links are never taken for orphans",
+    "59fb187 A full server disk and a stuck Docker are said in plain words",
+    "7aa4a27 The runner's tests hold the lines that finish the stuck-Docker work at the merge",
+    "be5bb38 Shared links keep working after their list was cut off by a crash"
+   ],
+   "done": [
+    {
+     "item": "(1) Docker calls get an end (c4)",
+     "how": "On the base (run with --test-timeout=8000): tests a, d, e and f timed out because they were still waiting. Test c failed because the call returned an answer where the default should have ended it. The 5 config tests failed because DOCKER_MS was missing. Two tests passed on the base because the behaviour was already there: the 'answer in time' test and the API forwarding test. Cure: docker.js call() adds req.setTimeout(ms), which destroys the request with status 504 'Docker did not answer within N seconds'. docker(method, p, body, raw, opts) passes opts.ms on, with DOCKER_MS as the default. In "
+    },
+    {
+     "item": "(2) One clean-up pass at a time (server-4)",
+     "how": "On the base the second call was a new promise (the probe showed removeBox called 6 times for 3 sandboxes). The 'failed pass' test passed on the base: it guards the finally. Cure: createCleanup returns reap = () => running || (running = pass().finally(() => { running = null; })). runner.js's 60 s timer is unchanged."
+    },
+    {
+     "item": "(3) One check of private addresses for the API and the egress proxy (c5)",
+     "how": "On the base the copy was missing (both addresses tests failed) and the agreement test listed 8 differences: the proxy let through ::7f00:1, 0:0:0:0:0:ffff:7f00:1, fec0::1, 2002:7f00:1::1, 2002:a00:1::1, 2001::1 and 3fff::1, and refused 192.0.7.9. Cure: runner/lib/addresses.js is a cp of api/lib/addresses.js. egress.js takes privateIp from it and drops its own. publicLookup keeps EPRIVATE and its words."
+    },
+    {
+     "item": "(4) Shared links and scheduled tasks keep the floor of sync (c6)",
+     "how": "On the base: syncFloor was not a function, shares and tasks answered 200 instead of 507, and the browser tests timed out waiting for the words (the page said 'could not be updated/saved. Try again.'). The api.test.js FILES_MIN_FREE_MB test passed on the base: it pins the wiring. Cure: file-rules.js exports syncFloor(minFree) = min(64 MB, minFree>0?minFree:0) and noRoom(free, dir, bytes, minFree), and storage.js uses them with the same numbers. shares.js and tasks.js take free and minFree (optional) and check the JSON length of the copy or the list before writing. server.js wires fileStore.free"
+    },
+    {
+     "item": "(5) No shared copy without its line (server-1)",
+     "how": "All three failed on the base: the copy stayed and the sweep never removed orphans. Cure: in POST, saveList is in a try; on failure removeLink(id) runs and the error is thrown again. The sweep collects the ids every list names (sweepList(a, t, named)). Only when every list was read (whole) does it remove, with removeLink, each <id>.json no list names whose file is older than a day (files.modified). README has the Shared links sentence."
+    },
+    {
+     "item": "(6) A write the disk refuses leaves nothing half written, and says so (server-2)",
+     "how": "On the base 'tasks.json.4242.1700000000000.tmp' was left, and the listener answered 500 instead of 507. Cure: files.js writeJson wraps writeFileSync and renameSync in try/catch, unlinks tmp and throws again. http.js listener answers 507 {error:'disk'} for codes ENOSPC and EDQUOT before the status check. On purpose, the existing http test 'a failure whose code is no status (a full disk, ...)' no longer lists ENOSPC among the 500 codes (it now lists EIO) and is renamed."
+    },
+    {
+     "item": "person/should + server/should (ensure asks Docker twice, 2 x DOCKER_MS, past the API's 110 s)",
+     "how": "runner/lib/docker.js lateFor gives the time-out {status: 504, code: 504}, so boxes.js ensure (Number.isInteger(e.code)) does not ask Docker a second time. runner/lib/run.js notRun is now e.status === 504 && !at.ran, so the code no longer hides it. Before the cure the run answered after 2016 ms; now it answers once DOCKER_MS is up, with NOT_RUN and one GET of the container. The builder's run test now uses the real shape of the error. The cold-image-cache case is linesForMerge item 3."
+    },
+    {
+     "item": "server/should (a stop Docker did not answer got 500 or 200, so the page dropped it)",
+     "how": "The same code 504: runner/lib/http.js now answers the stop 504, which web/app/sandbox/tool.js sendStop keeps and sends again (it answered 500 'The sandbox could not run this: …' before). A stop whose DELETEs hang still answers 200 until linesForMerge item 1 lands (todo test 'a stop whose removals Docker does not answer is answered 504 too, not as done'). Checker probe stop-stuck.test.js: 504 on the branch, both modes 504 in the merge copy."
+    },
+    {
+     "item": "server/should (an answer Docker breaks off after its headers never settles, and reap() joins that pass for good)",
+     "how": "docker.js call(): res.on('error') rejects with status 502, 'Docker broke off its answer to …'. Silence after half a body still ends as the 504 of the time limit (checker probe docker-ends: all 8 ok, no unhandled rejection; reap-cut-answer: later passes end)."
+    },
+    {
+     "item": "server/nit (DOCKER_TIMEOUT_S or BUILD_MAX_MIN too large for a Node timer)",
+     "how": "config.js: DOCKER_MS is Math.min(86400, Math.max(5, s)) seconds. docker.js call() caps req.setTimeout at 2^31-1 ms, which also covers the /commit time of software.js without touching that file. README row: at most 86,400."
+    },
+    {
+     "item": "person/should + server/should (Pause and Delete of a task refused at the floor while the task keeps running)",
+     "how": "api/lib/tasks.js PUT /tasks refuses with 507 only when the list's JSON is longer than the stored one and noRoom() holds. Pause and Delete go through, and then no run. Resume, a new task and a longer prompt are still refused, and nothing is written. README, at the floor sentence: 'A change of the tasks that takes no more room, such as pausing or deleting one, still goes through, so that a task can always be stopped.' Both checkers' tasks-pause-floor probes pass."
+    },
+    {
+     "item": "person/should (listOf swallows a cut-off shares.json, so the sweep deleted live copies)",
+     "how": "api/lib/shares.js listOf(a, strict): in strict mode a file that is there but holds no readable list throws. sweepList uses listOf(a, true), so the folder's catch sets whole = false and logs it. Pages and routes still read a damaged list as an empty one, as before. Checker probe sweep-corrupt-list: the link answers 200 two days later and the copy stays."
+    },
+    {
+     "item": "server/must (accounts.dirs() gives [] when listing users/ fails, so every copy counted as an orphan)",
+     "how": "api/lib/shares.js sweep(): if (!all.length) whole = false. Checker probe sweep-users-unlisted: 2 copies left, the link answers 200. share-orphan-copy still passes."
+    },
+    {
+     "item": "person/should (Pause all, Rename, Unpair, Ask in Sleutel too and Pair a device showed the bare word 'disk')",
+     "how": "web/app/paired/api.js pairedCall: a 507 throws NO_ROOM ('The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.'). Other refusals keep the server's own words. paired/run.js post was left alone: /paired/act and /wait write nothing to disk, because api/lib/paired.js keeps jobs in memory and its audit writes catch their own failures."
+    },
+    {
+     "item": "person/nit (tool.js doubled 'The sandbox could not run it: The sandbox computer did not answer in time …')",
+     "how": "web/app/sandbox/tool.js runOn: a 504 whose message starts with the runner's NOT_RUN words goes as it is, both to the step and to the model. The head still says 'Could not run 1 command'."
+    },
+    {
+     "item": "person/nit (Stop all and the Setup log said 'The sandbox could not run this: Docker did not answer within 60 seconds')",
+     "how": "On the branch a hung Docker now gives 504 'Docker did not answer within 60 seconds', without 'could not run this'. 'Try again in a moment' comes with linesForMerge item 2 (runner/lib/http.js), which this step does not own."
+    },
+    {
+     "item": "server/should: after a crash cut off someone's shares.json, their next POST /share wrote the list anew with only the new link, and the sweep removed the earlier copies a day later, so a link given out 'until stopped' answered 404 (api/lib/shares.js)",
+     "how": "api/lib/shares.js: when the list file is damaged, listOf(a, true) now throws with notList: true. New helper listToAdd(a) reads the list strictly. On a SyntaxError or notList it rebuilds the lines from this folder's own copies (owner === basename of the folder), each with id, title, chatId, at, endsAt and updatedAt. Ended copies are kept in the list so the sweep still writes their tombstones. Copies of a chat deleted in the meantime get no line, so the sweep removes them. Damaged copies are skipped. The list is sorted by at. It uses files.namesStrict and files.readJsonIfThere, so a listing or r"
+    },
+    {
+     "item": "person/nit: the line under the name said 'Offline. Changes sync later' for a full disk (web/app/ui/theme.js)",
+     "how": "Still done through the lines for the merge, item web/app/ui/theme.js (theme.js is outside the package's file list). Carried unchanged in linesForMerge and checked again: it applies cleanly to be5bb38."
+    },
+    {
+     "item": "person/nit: Stop all, Running now and the Setup log said 'Docker did not answer within 60 seconds' without 'Try again in a moment'",
+     "how": "Lines for the merge, item runner/lib/http.js: a Docker time-out (status 504) outside /run is answered 504 'The sandbox computer did not answer in time (Docker is busy or stuck). Try again in a moment.'. Carried unchanged."
+    },
+    {
+     "item": "server/should: a stop while Docker is stuck got 500 or 200, so the page dropped it (the LISTS=1 case: DELETE calls that hang gave 200 removed:1)",
+     "how": "Lines for the merge, items runner/lib/boxes.js (removeBox passes a Docker time-out on), runner/lib/images.js (a time-out is not a missing image) and runner/lib/software.js (a time-out is logged and said as a failed install). The docker.test.js part of the merge diff removes the four todo marks. Carried unchanged, regenerated against be5bb38 and checked with git apply --check."
+    }
+   ],
+   "notDone": [
+    {
+     "item": "GET /shares still shows 'No shared chats' while a list is cut off and before the next share",
+     "why": "The finding and its fix named only POST. Rebuilding on GET would read every copy on the server at each load of the list for as long as the list stays damaged. After the next share the list is whole again and GET shows every link. Nothing is lost in the meantime: the sweep does not remove copies while a list is unreadable, and DELETE and PUT on a damaged list answer 404 without writing."
+    }
+   ],
+   "merge": "At the merge: Stop sharing, Update link, the delete of a chat and GET /shares make a cut-off list of links again (api/lib/shares.js listToChange) and take back copies of chats deleted meanwhile."
+  }
+ },
+ {
+  "key": "import-chats (IMPROVE3 part 6, on main fcc6e81)",
+  "result": {
+   "commits": [
+    "1a71c96 Import takes the export of ChatGPT and Claude.ai, and says so for a file it cannot use",
+    "f5e245e Imported ChatGPT chats keep a question made of a picture or a file, start with a question, and keep their names",
+    "30a5cc5 Import adds what a newer export says, brings in only what fits this browser, and says so",
+    "9b0bc56 With encryption on, an import in Cyrillic, Chinese, Greek or Arabic brings in only what fits, and Sleutel still locks"
+   ],
+   "done": [
+    {
+     "item": "(18) core/import-other.js readOtherExport: ChatGPT conversations.json (the branch from current_node up by parent; hidden, system, tool and other-recipient messages and empty ones left out; picture parts counted in pictures; parts joined with a line break) and Claude.ai conversations.json (text blocks joined with an empty line, else the message's text; names of attachments and files as the last line 'Attached: …'). Ids are 'chatgpt-'/'claude-' + the service's id, or a stable hash when the sync would refuse it. Labels are ['chatgpt'] / ['claude-ai'], times come from the file, messages are text blocks with nothing else. skipped is counted as readChatsFile counts it; a file of neither kind gives null. Layer 0, pure, with its modulepreload line.",
+     "how": "On ab28056 all 7 failed with ERR_MODULE_NOT_FOUND (web/app/core/import-other.js did not exist). All 7 pass now."
+    },
+    {
+     "item": "(18) ui/backup.js importChats: reads .json or .zip (the zip opened with JSZip, or the pinned files/libs.js address when the page's copy did not load; conversations.json inflated piece by piece and stopped past 300 MB). Over 300 MB it says 'That file is too large to import here.'. For ChatGPT or Claude.ai it asks first with confirmDialog ('Import from ChatGPT?', 'Found N … conversations[, M of them already here]. They come in as chats labelled #…', 'Import K chats'). It then adds the chats as a Sleutel import does (app.chats, saveChats(ids), renderList) and toasts 'K chats imported from ChatGPT.' plus the leftOut words; when all are here already it says 'Nothing new to import: these N conversations are here already.'. A file of neither kind says 'That file is not a Sleutel export, nor a ChatGPT or Claude.ai export.' (cures c3). The Import input's accept is now 'application/json,.json,application/zip,.zip' and the Import row's help names the three kinds. There is a README section 'Export and import of chats'.",
+     "how": "On ab28056: test 1 failed because accept was 'application/json,.json'. A probe on the base showed the ChatGPT file gave 'Nothing new to import. 3 chats Sleutel could not read were left out.' with no question. Test 2 got 'Nothing new to import. 1 chat Sleutel could not read was left out.' (c3). Test 4 timed out waiting for the question, since the zip gave 'That file is not a Sleutel export.'. All pass now, in two runs in a row."
+    },
+    {
+     "item": "A chat deleted here and imported again (from ChatGPT, Claude.ai or a Sleutel export) meets its own delete on the server. It is now marked with SYNC.restored, as a restore from a backup marks its chats, so the page no longer says another device deleted it.",
+     "how": "Without the SYNC.restored line the test failed with the toast '“From a Sleutel export” was deleted on another device, but it had changes that were not on the server yet, so it was kept.' (a probe showed the same words for a re-imported ChatGPT chat). It passes with the line."
+    },
+    {
+     "item": "An expectation of another test changed on purpose: test/ui/data.test.js 'Export, Import, Sync now and Sign out still work from their new rows' pins the Import row's help. It is now 'Adds the chats and projects of an export that are not here yet. A Sleutel export, or the export of ChatGPT or Claude.ai (the zip or its conversations.json).'",
+     "how": "The text changed on purpose, so the expectation follows it."
+    },
+    {
+     "item": "person/should: a ChatGPT question made of a picture or a file alone was dropped, so the chat started with the answer and could not be continued (the Messages API returns 400 'First message must be user')",
+     "how": "web/app/core/import-other.js gptText counts the pictures of each message and reads the names in metadata.attachments (unique, trimmed). Their last line is 'Attached: report.pdf', or 'Attached: a picture' / 'Attached: N pictures' when a message has nothing else, through one helper that the Claude.ai reader uses too. readOtherExport puts '(The first question of this conversation could not be imported.)' first when a conversation would start with an answer. Before the cure the chats were ['assistant: That looks like a fern…'] and ['assistant: …', 'user: What is the total?', …]."
+    },
+    {
+     "item": "server-and-privacy/should: imported chats came in without titled, so the first reply asked a model for a new name and sent it the imported first question",
+     "how": "readOtherExport sets titled: true when the conversation has a non-empty name of its own. 'Imported chat' stays unnamed so the page can still name it."
+    },
+    {
+     "item": "person/should: a newer export said 'Nothing new to import: this conversation is here already.' and dropped the messages said since",
+     "how": "New pure export againstHere(here, there) in core/import-other.js compares role plus text. It gives 'more' (the chat is a prefix of the file's version), 'same' or 'changed'. ui/backup.js importOther plans each conversation as new, more, changed or same. The question says '1 conversation here has newer messages in this file, which are added to it' and '1 conversation here was changed since it was imported, so it stays as it is'. The button reads 'Update 1 chat' or 'Import N chats and update M', and the toast '1 chat updated from ChatGPT.'. After the question the state is checked again, and the f"
+    },
+    {
+     "item": "person/should: an export larger than this browser's storage filled it, and the import toast hid the notice that storage was full (the Sleutel path too)",
+     "how": "With an account and encryption off, the question adds 'They hold about N KB/MB of text, more than this browser has room for: they are kept on your Sleutel server and not in this browser, and until some chats are deleted, what changes here reaches only the server.' whenever the estimate says they do not fit. After saveChats, both import paths read SYNC.storeBehind() and end the toast with 'Browser storage is full, so they are kept on your Sleutel server and not in this browser; until some chats are deleted, what changes here reaches only the server' (without sync: '… could not be saved on this "
+    },
+    {
+     "item": "server-and-privacy/should: with encryption on, a modest export filled the vault, so Lock now and the idle lock refused to lock; without an account the chats lived only in the tab",
+     "how": "ui/backup.js roomHere() estimates the room from 5 MB, less a 256 KB margin, the other localStorage keys and the chats already here (encryption on: divided by 1.4 for the sealed copy, projects counted). When S.lock is set or there is no account, fitting() takes the newest conversations, and updates, that fit. The question says 'Only N of the M to bring in fit in this browser's storage (with encryption on, every chat is kept in it | without an account, it is the only place your chats are kept): the newest that fit come in, the other K are left out until there is room.' and the button counts the "
+    },
+    {
+     "item": "server-and-privacy/should: a chat deleted while the server could not be reached, then imported again, was sent along with its delete and dropped here at the next load",
+     "how": "notDeleted() in ui/backup.js calls SYNC.undelete(id) for every chat that SYNC.deleting(id) reports, just before SYNC.restored, in both importOther and the Sleutel path of importChats. Before the cure sync.deleting was still true after the import. With the cure the chat stays after a reload, the server keeps it, and a third import says 'Nothing new to import: these 3 conversations are here already.'"
+    },
+    {
+     "item": "person/should: a ChatGPT zip over 300 MB said only 'That file is too large to import here.'",
+     "how": "importText checks isZip first. A zip over 300 MB says 'That zip is too large to open here. Unzip it and import the conversations.json inside it.' A .json file over 300 MB keeps 'That file is too large to import here.'"
+    },
+    {
+     "item": "person/nit: large numbers had no thousands separator ('Found 2000 ChatGPT conversations')",
+     "how": "count() and the other numbers in ui/backup.js use toLocaleString('en'), so counts under 1,000 stay as before. The toast now reads '1,200 chats imported from ChatGPT.' and the pa-big probe shows 'Found 2,000 …' and 'Import 2,000 chats'."
+    },
+    {
+     "item": "server-and-privacy/should: with encryption on, an export in a script other than Latin filled the vault, so Lock now and the idle lock refused to lock (recheck r1-nonlatin-lock)",
+     "how": "In web/app/ui/backup.js the plan sizes, the chats and projects already here, and roomHere are now measured as the vault keeps them. Under S.lock each JSON text counts as Math.ceil(UTF-8 bytes / 3) × 4, because core/seal.js seals base64 of the UTF-8 bytes. Without the lock a text still counts in characters. The SEALED = 1.4 division is gone. README, under the import paragraph: sealed text in Cyrillic, Greek or Arabic takes twice the room of Latin text, and Chinese or Japanese three times. Seen failing on 30a5cc5 with the final test: 'Only 12 of the 30', and the assertion '12 conversations of at"
+    }
+   ],
+   "notDone": [],
+   "merge": "At the merge: with encryption on, the room of an import also counts the secrets the vault seals (ui/backup.js roomHere, sealedSecrets)."
+  }
+ }
+]
