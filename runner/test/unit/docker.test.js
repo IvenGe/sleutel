@@ -458,6 +458,22 @@ test('a Docker that does not answer is not taken for a server without its sandbo
   assert.ok(ms < 1600, `after one DOCKER_MS, not after ${ms} ms`);
 });
 
+// The time-out of Docker carries 504 as its code, as the runner's own refusals do, but it is no refusal of the runner's: an
+// installation of extra software that it ends is written to the log of the server, and its log says that the software
+// could not be installed, as for any other failure of Docker.
+test('an installation that Docker did not answer in time is logged and said as a failed installation', { todo: 'runner/lib/software.js tells a time-out of Docker from its own refusals (Lines for the merge, item 5)' }, async () => {
+  const createSoftware = require('../../lib/software');
+  const { fakeClock, fakeDocker, fakeLog, settle, aSpec } = require('./fakes');
+  const clock = fakeClock(), fake = fakeDocker({ clock }), log = fakeLog();
+  fake.answer('POST', '/containers/create', Object.assign(new Error('Docker did not answer within 60 seconds'), { status: 504, code: 504 }));
+  const software = createSoftware({ docker: fake, images: async () => new Map([['image-0', { key: 'image-0', print: 'p-base' }]]), memLimits: async () => ({ one: 4096, total: 9600 }), freeMb: () => 50000,
+    NET: 'sleutel_sandbox', MAX_CPUS: 2, MAX_BUILT: 12, BUILD_MAX_MIN: 20, BUILT_KEEP_DAYS: 30, MIN_FREE: 5120, clock, sleep: async ms => clock.tick(ms), log, randomHex: n => 'ab'.repeat(n) });
+  const hash = '1'.repeat(24), spec = aSpec({ id: 'tools', ref: `sleutel-sandbox-built:${hash}`, build: { apt: ['ffmpeg'], pip: [], npm: [], baseId: 'sha256:base', basePrint: 'p-base', hash } });
+  const st = await software.builtReady(spec); await settle();
+  assert.deepEqual([st.state, st.log], ['failed', '== The software could not be installed: Docker did not answer within 60 seconds']);
+  assert.deepEqual(log.lines, ['build Docker did not answer within 60 seconds']);
+});
+
 // A limit that does not fit a timer of Node (2^31 - 1 ms, about 24.8 days: a huge DOCKER_TIMEOUT_S or BUILD_MAX_MIN)
 // would print a warning at every call and be cut to a millisecond; the longest a call waits is that of a timer.
 test('a time of its own longer than a timer holds waits for the answer without a warning', async t => {
