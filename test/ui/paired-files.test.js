@@ -392,7 +392,7 @@ test('the device asks: the step waits for the OK there, and a No there is said a
 // too"): a file read on one device in one reply, then a command on another device in the next reply. The page learns
 // what earlier replies read from core/computers.js seenBefore, which counts commands and screens only; the line that
 // makes it count a read of device_files is a merge line of this step (core/computers.js is not this package's).
-test('a file read on one device in an earlier reply makes a command on another device ask in the page', { todo: 'needs the core/computers.js line of linesForMerge' }, async () => {
+test('a file read on one device in an earlier reply makes a command on another device ask in the page', async () => {
   desk.answer = ANSWER;
   await newChat([laptop.id, desk.id]);
   rounds([{ tools: [files({ action: 'read', folder: 'Documents', path: 'notes.md', computer: 'Laptop' })] }]);

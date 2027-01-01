@@ -172,12 +172,12 @@ export const carriesOut = (b, a) => !!a && a.net === 'device' && !!b && (['limit
 // names no computer (a reply with one computer, an older page) was on a sandbox that cannot be named now: UNNAMED, as no
 // device ever runs a command without its name on the step.
 export const UNNAMED = '?';
-const cameBack = st => !!st && typeof st === 'object' && (st.t === 'cmd' ? typeof st.output === 'string' : st.t === 'screen' && !!st.done && !st.error && !st.skipped && !st.stopped);
-export function seenBefore(chat, msg) {
+const cameBack = (st, files = true) => !!st && typeof st === 'object' && (st.t === 'cmd' ? typeof st.output === 'string' : st.t === 'screen' ? !!st.done && !st.error && !st.skipped && !st.stopped : files && st.t === 'files' && st.read === true);
+export function seenBefore(chat, msg, { files = true } = {}) {
   const list = chat && Array.isArray(chat.messages) ? chat.messages : [], end = msg && list.includes(msg) ? list.indexOf(msg) : list.length, out = [];
   for (const m of list.slice(0, end))
     for (const st of m && Array.isArray(m.steps) ? m.steps : [])
-      if (cameBack(st)) { const k = typeof st.computer === 'string' ? st.computer : UNNAMED; if (!out.includes(k)) out.push(k); }
+      if (cameBack(st, files)) { const k = typeof st.computer === 'string' ? st.computer : UNNAMED; if (!out.includes(k)) out.push(k); }
   return out;
 }
 
