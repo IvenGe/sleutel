@@ -881,6 +881,10 @@ make your release key once (`keytool -genkeypair -keystore ~/sleutel-android.p12
 a variable that holds its password>`. Two builds of one commit hold the same entries byte for byte; only the signature
 differs when the key is made per build.
 
+`node --test test/client/android-proto.test.js` (with `ANDROID_HOME`) pairs a phone built from the core with a real
+API, as `proto.test.js` does for the Go client: the check code, the confirm, two jobs through the phone's own agent
+(asked and allowed once), results signed over the bytes the core wrote, and the unpairing that stops it.
+
 Its dependencies, all named here with their versions: the build's Gradle 8.14.3 (the wrapper, pinned with its
 sha256), the Android Gradle Plugin 8.13.2 (`com.android.application`, and `com.android.lint` for the core), Kotlin
 2.4.21 (`org.jetbrains.kotlin.android`, `org.jetbrains.kotlin.jvm`, and its standard library in the app), and for the

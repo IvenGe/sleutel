@@ -35,3 +35,11 @@ tasks.test {
     inputs.dir(protocol).withPropertyName("protocol").withPathSensitivity(PathSensitivity.RELATIVE)
     testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
+
+// The classpath of the core with its tests, for test/client/android-proto.test.js: that test runs ProtoCheck (a test
+// source, never in the APK) with java against a real API, so the server that reads the phone's protocol checks it.
+tasks.register("protoCheckClasspath") {
+    dependsOn("testClasses")
+    val cp = sourceSets["test"].runtimeClasspath
+    doLast { println("CLASSPATH=" + cp.asPath) }
+}
