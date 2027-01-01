@@ -545,10 +545,12 @@ change.
 | `MAX_BUILT_IMAGES` | 12 | Images with extra packages the server keeps; 0 turns extra packages off |
 | `BUILD_MAX_MIN`, `BUILT_KEEP_DAYS` | 20, 30 | How long installing extra packages may take; days an unused image with packages is kept |
 | `ALLOW_OPEN_NET` | 1 | 0: no open internet for sandboxes |
-| `DOCKER_TIMEOUT_S` | 60 | Seconds a call to Docker may go without an answer; at least 5 |
+| `DOCKER_TIMEOUT_S` | 60 | Seconds a call to Docker may go without an answer; at least 5, at most 86,400 (a day) |
 
-A call to Docker that gets no answer within a minute (DOCKER_TIMEOUT_S) ends; a command then says that the sandbox
-computer did not answer and that it did not run.
+A call to Docker that gets no answer within a minute (DOCKER_TIMEOUT_S) ends, and so does one whose answer Docker breaks
+off (it restarted while it answered). A command whose sandbox or program Docker did not make in time then says that the
+sandbox computer did not answer and that the command did not run, and the stop of the sandboxes of a deleted environment
+or chat that Docker did not answer is sent again later.
 
 ## Deploy
 

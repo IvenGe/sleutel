@@ -55,6 +55,12 @@ test('a call to Docker waits a minute for an answer, or what the server says, bu
   for (const [value, ms] of [['3', 5000], ['5', 5000], ['30', 30000], ['600', 600000], ['7.5', 7500]]) assert.equal(readConfig({ DOCKER_TIMEOUT_S: value }).DOCKER_MS, ms, value);
 });
 
+// A timer of Node holds at most about 24.8 days: a longer limit would print a warning at every call to Docker and be cut
+// to a millisecond. No call needs more than a day.
+test('a call to Docker waits at most a day, however long the server says', () => {
+  for (const [value, ms] of [['86400', 86400000], ['86401', 86400000], ['3000000', 86400000], ['1e12', 86400000]]) assert.equal(readConfig({ DOCKER_TIMEOUT_S: value }).DOCKER_MS, ms, value);
+});
+
 test('the open network is only off when the server says 0', () => {
   for (const value of ['1', '', 'no', 'false', 'off']) assert.equal(readConfig({ ALLOW_OPEN_NET: value }).ALLOW_OPEN, true, value);
   assert.equal(readConfig({ ALLOW_OPEN_NET: '0' }).ALLOW_OPEN, false);

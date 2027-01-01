@@ -312,11 +312,159 @@ test('a run whose command Docker never made answers that it did not run, and the
   // Once the command ran, a Docker that stops answering is no proof that it did not: that error goes on as it was.
   ensure = async () => ({ name, gen: 'g1', up: 'u1' });
   const ran = await pretend(t, { DOCKER_MS: 1000, answers: { ...made('r1'), 'GET /exec/r1/json': [200, { ExitCode: 0 }] }, programs: { r1: { frames: [frame(1, 'hi\n')] } } });
-  const late = Object.assign(new Error('Docker did not answer within 1 second'), { status: 504 });
+  const late = Object.assign(new Error('Docker did not answer within 1 second'), { status: 504, code: 504 });
   notes.disks.set('sbx-1', { quota: 100, used: 1 }); report = async () => { throw late; };
   const run2 = createRun({ exec: createExec({ dockerExec: ran.exec }).exec, ensure: async () => ({ name: 'sbx-1', gen: 'g1', up: 'u1' }), builtReady: async () => null,
     bootState: async () => ({ state: 'ok' }), waitBoot: async () => ({ state: 'ok' }), putFiles: async () => '', outFiles: async () => ({ files: [] }), diskReport: w => report(w),
     diskWhy: () => '', crowded: async () => false, sweep: async () => {}, nets: createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress: fakeEgress() }), userEnv: () => [],
     disks: notes.disks, started: notes.started, lastUse: notes.lastUse, replaced: notes.replaced, clock: Date.now, randomHex: n => 'ab'.repeat(n) });
   await assert.rejects(run2({ ...b }, spec), e => { assert.equal(e, late); return true; });
+});
+
+/* ---------------- a Docker that breaks off, a run that asks once, a stop that is kept ---------------- */
+
+// A pretend Docker on a bare socket, for answers that no http server sends: how(method, path, socket) writes what it
+// likes (or nothing). /version is answered. Gives { sock, seen: 'METHOD /path' of every request after /version }.
+async function bare(t, how) {
+  const net = require('net'), sock = `docker-${++sockets}.sock`, seen = [], open = new Set();
+  const server = net.createServer(s => {
+    open.add(s); s.on('close', () => open.delete(s)); s.on('error', () => {});
+    let buf = '';
+    s.on('data', d => {
+      buf += d; if (buf.indexOf('\r\n\r\n') < 0) return;
+      const [, method, p] = /^(\S+) (\S+)/.exec(buf); buf = '';
+      const ok = b => s.write(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(b)}\r\n\r\n${b}`);
+      if (p === '/version') return ok('{"ApiVersion":"1.45"}');
+      seen.push(`${method} ${p.replace(/^\/v[\d.]+/, '')}`);
+      how(method, p.replace(/^\/v[\d.]+/, ''), s, ok);
+    });
+  });
+  await new Promise(done => server.listen(sock, done));
+  t.after(() => new Promise(done => { for (const s of open) s.destroy(); server.close(done); }));
+  return { sock, seen };
+}
+
+// Docker restarts or crashes while it writes an answer: the connection closes after the head and part of the body.
+// Nothing more comes on that socket, so the time limit cannot end the call: the break itself must, or the call (and a
+// clean-up pass that waits for it, which every later pass joins) would wait for good.
+test('an answer that Docker breaks off halfway ends the call at once, also one sent in chunks', async t => {
+  const { sock } = await bare(t, (m, p, s) => {
+    if (p.startsWith('/containers/cut/')) s.write('HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{"half":');
+    else s.write('HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n5\r\n{"a":\r\n');
+    setTimeout(() => s.destroy(), 50);
+  });
+  const { docker } = createDocker({ SOCK: sock, DOCKER_MS: 5000 });
+  for (const what of ['/containers/cut/json', '/containers/chunked/json']) {
+    const { e, ms } = await timed(Promise.race([docker('GET', what), pause(3000).then(() => 'still waiting')]));
+    assert.ok(e, `${what}: the call ends with an error, not with ${e}`);
+    assert.equal(e.status, 502, what);
+    assert.ok(ms < 2000, `${what}: at once, not after ${ms} ms`);
+  }
+});
+
+test('a clean-up pass whose list Docker broke off ends, and the next pass removes the idle sandbox', async t => {
+  const createInventory = require('../../lib/inventory'), createCleanup = require('../../lib/cleanup');
+  const idle = 'sbx-' + 'a'.repeat(20);
+  let lists = 0;
+  const { sock } = await bare(t, (m, p, s, ok) => {
+    if (p.startsWith('/containers/json') && ++lists === 1) { s.write('HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 500\r\n\r\n[{"Names":'); setTimeout(() => s.destroy(), 50); return; }
+    if (p.startsWith('/containers/json')) return ok(JSON.stringify([{ Names: ['/' + idle], Labels: { 'sleutel.scope': 'chat' }, State: 'exited' }]));
+    if (p.startsWith('/volumes')) return ok('{"Volumes":[]}');
+    ok('{}');
+  });
+  const { docker, exec } = createDocker({ SOCK: sock, DOCKER_MS: 5000 });
+  const { list, volumes } = createInventory({ docker });
+  const removed = [], now = Date.UTC(2027, 0, 1, 12);
+  const reap = createCleanup({ docker, exec, list, volumes, removeBox: async n => { removed.push(n); }, forget: () => {}, armDisk: async () => {}, tidySoftware: async () => {},
+    egress: { names: () => [] }, busy: { has: () => false }, lastUse: new Map([[idle, now - 7200e3]]), idleMin: new Map(), disks: new Map(), usage: new Map(),
+    making: new Set(), replaced: new Map(), IDLE_MIN: 30, JOB_MAX_MIN: 60, clock: () => now });
+  const first = await Promise.race([reap().then(() => 'ended', () => 'failed'), pause(3000).then(() => 'still waiting')]);
+  assert.equal(first, 'failed', 'the pass whose list broke off');
+  await reap();
+  assert.deepEqual(removed, [idle], 'the next pass did its work');
+});
+
+// A Docker that takes every request and never answers, at the first call of a run (boxes.js ensure asks for the
+// sandbox's container). Its time-out carries 504 as the code of the error too, the way the runner's own refusals do:
+// ensure then does not ask Docker a second time whether the container stopped under its hands, and the runner answers
+// that the command did not run after one DOCKER_MS (a minute), before the API gives up at 110 seconds and the page says
+// the command may have run.
+test('a run whose sandbox Docker never answers asks Docker once and answers within about DOCKER_MS that it did not run', async t => {
+  const createBoxes = require('../../lib/boxes'), createRun = require('../../lib/run'), createNotes = require('../../lib/notes');
+  const { aSpec } = require('./fakes');
+  const NOT_RUN = 'The sandbox computer did not answer in time (Docker is busy or stuck), so the command did not run. Try again in a moment.';
+  const { sock, seen } = await bare(t, () => {});                   // nothing but /version is ever answered
+  const DOCKER_MS = 1000, { docker, exec } = createDocker({ SOCK: sock, DOCKER_MS });
+  const notes = createNotes(), spec = aSpec();
+  const { ensure } = createBoxes({ docker, exec, list: async () => [], volumes: async () => [], memLimits: async () => ({ one: 1024, total: 8192 }),
+    nets: new Map([[spec.net, { use: async () => {} }]]), stores: new Map([[spec.storage, { arm: async () => {}, make: async () => true, gen: async () => 'g' }]]),
+    boxConfig: () => ({}), boot: async () => '', egress: { remove: () => {} }, busy: { has: () => false }, ...notes, MAX_PER_USER: 3, MEM: 1024, clock: Date.now });
+  const run = createRun({ exec, ensure, builtReady: async () => null, bootState: async () => ({ state: 'ok' }), waitBoot: async () => ({ state: 'ok' }), putFiles: async () => '',
+    outFiles: async () => ({ files: [] }), diskReport: async () => null, diskWhy: () => '', crowded: async () => false, sweep: async () => {}, nets: new Map([[spec.net, { refused: () => [] }]]),
+    userEnv: () => [], disks: notes.disks, started: notes.started, lastUse: notes.lastUse, replaced: notes.replaced, clock: Date.now, randomHex: n => 'ab'.repeat(n) });
+  const { e, ms } = await timed(run({ owner: 'aaaaaaaa1111', session: 'chat-1', command: 'echo hi', timeout: 30 }, spec));
+  assert.deepEqual([e && e.code, e && e.message], [504, NOT_RUN]);
+  assert.ok(ms < 1.6 * DOCKER_MS, `after one DOCKER_MS, not after ${ms} ms`);
+  assert.equal(seen.filter(q => /^GET \/containers\/[^/]+\/json$/.test(q)).length, 1, 'Docker is asked about the container once');
+});
+
+// A stop (Delete environment with wipe, the sandboxes of a deleted chat) while Docker does not answer. The page keeps a
+// stop that got no answer, a 502 or a 504, and sends it again when it can (web/app/sandbox/tool.js sendStop); a 500 it
+// takes for a refusal and drops. So the runner answers such a stop 504, as the time-out of Docker says.
+async function stopWith(t, how) {
+  const createBoxes = require('../../lib/boxes'), createInventory = require('../../lib/inventory'), createRoutes = require('../../lib/routes');
+  const createHttp = require('../../lib/http'), createNotes = require('../../lib/notes');
+  const { sock } = await bare(t, how);
+  const { docker, exec } = createDocker({ SOCK: sock, DOCKER_MS: 1000 });
+  const { list, volumes } = createInventory({ docker }), notes = createNotes();
+  const { stop } = createBoxes({ docker, exec, list, volumes, memLimits: async () => ({}), nets: new Map(), stores: new Map(), boxConfig: () => ({}), boot: async () => '',
+    egress: { remove: () => {} }, busy: { has: () => false }, ...notes, MAX_PER_USER: 3, MEM: 1024, clock: Date.now });
+  const routes = createRoutes({ status: async () => ({}), stop, readFile: async () => {}, bootLog: async () => ({}), normSpec: x => x, run: async () => ({}), queued: async (n, f) => f(), clock: Date.now });
+  const web = http.createServer(createHttp({ TOKEN: 'runner-token-of-the-test', routes, log: () => {} }));
+  await new Promise(done => web.listen(0, '127.0.0.1', done));
+  t.after(() => new Promise(done => { web.closeAllConnections(); web.close(done); }));
+  const res = await fetch(`http://127.0.0.1:${web.address().port}/stop`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-runner-token': 'runner-token-of-the-test' },
+    body: JSON.stringify({ owner: 'aaaaaaaa1111', env: 'e-test', wipe: true }), signal: AbortSignal.timeout(8000) });
+  return { status: res.status, body: await res.json() };
+}
+test('a stop while Docker does not answer its lists is answered 504, so the page keeps it and sends it again', async t => {
+  const r = await stopWith(t, () => {});
+  assert.equal(r.status, 504);
+  assert.equal(typeof r.body.error, 'string');
+});
+// Words for people: the page shows a refusal of 500 and more as the runner words it (Settings › Computer, Stop all).
+test('a stop while Docker does not answer says so in words for people', { todo: 'runner/lib/http.js words a time-out of Docker (Lines for the merge, item 2)' }, async t => {
+  const r = await stopWith(t, () => {});
+  assert.deepEqual(r, { status: 504, body: { error: 'The sandbox computer did not answer in time (Docker is busy or stuck). Try again in a moment.' } });
+});
+const SHARED = 'sbx-aaaaaaaa1111-etest-000000';
+test('a stop whose removals Docker does not answer is answered 504 too, not as done', { todo: 'boxes.js removeBox passes on a time-out of Docker (Lines for the merge, item 1)' }, async t => {
+  const r = await stopWith(t, (m, p, s, ok) => {
+    if (m === 'GET' && p.startsWith('/containers/json')) return ok(JSON.stringify([{ Names: ['/' + SHARED], Labels: { 'sleutel.env': 'e-test', 'sleutel.scope': 'shared', 'sleutel.owner': 'aaaaaaaa1111' } }]));
+    if (m === 'GET' && p.startsWith('/volumes')) return ok(JSON.stringify({ Volumes: [{ Name: SHARED + '-ws', Labels: { 'sleutel.env': 'e-test', 'sleutel.scope': 'shared' } }] }));
+  });                                                                 // a DELETE is never answered
+  assert.equal(r.status, 504);
+});
+
+// The images of the server are kept for 30 seconds (images.js). A Docker that did not answer is not a server without its
+// sandbox image: that would refuse every command for those 30 seconds with 'Run install.sh again', also once Docker is back.
+test('a Docker that does not answer is not taken for a server without its sandbox image', { todo: 'runner/lib/images.js passes on a time-out of Docker (Lines for the merge, item 3)' }, async t => {
+  const createImages = require('../../lib/images');
+  const { sock } = await bare(t, () => {});
+  const { docker } = createDocker({ SOCK: sock, DOCKER_MS: 1000 });
+  const images = createImages({ docker, IMAGE: 'sleutel-sandbox', clock: Date.now });
+  const { e, ms } = await timed(images());
+  assert.deepEqual([e && e.status, e && e.code], [504, 504], 'the time-out, not a map in which the base image is missing');
+  assert.ok(ms < 1600, `after one DOCKER_MS, not after ${ms} ms`);
+});
+
+// A limit that does not fit a timer of Node (2^31 - 1 ms, about 24.8 days: a huge DOCKER_TIMEOUT_S or BUILD_MAX_MIN)
+// would print a warning at every call and be cut to a millisecond; the longest a call waits is that of a timer.
+test('a time of its own longer than a timer holds waits for the answer without a warning', async t => {
+  const warned = [], see = w => warned.push(w.name);
+  process.on('warning', see); t.after(() => process.off('warning', see));
+  const r = await pretend(t, { answers: { 'POST /commit': async () => { await pause(300); return [201, { Id: 'sha256:made' }]; } } });
+  assert.deepEqual(await r.docker('POST', '/commit?container=sbx-build-1&repo=x&tag=y', {}, false, { ms: 99999 * 60000 }), { Id: 'sha256:made' });
+  await pause(50);
+  assert.deepEqual(warned, []);
 });

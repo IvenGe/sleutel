@@ -13,8 +13,13 @@ function unframe(buf) {
   return Buffer.concat(out).toString('utf8');
 }
 
-// How long a request may go without a byte from Docker, in words: 'Docker did not answer within 60 seconds'.
-const lateFor = ms => { const s = ms / 1000; return Object.assign(new Error(`Docker did not answer within ${s} second${s === 1 ? '' : 's'}`), { status: 504 }); };
+// How long a request may go without a byte from Docker, in words: 'Docker did not answer within 60 seconds'. Its
+// status is also its code, the way the runner's own refusals (util.js fail) carry theirs: the runner then answers it as
+// a 504 (http.js), which the page keeps as a request that got no answer (a stop is sent again), and a part that asks
+// Docker once more after a failure it does not know (boxes.js ensure) does not wait for a Docker that is stuck twice.
+const lateFor = ms => { const s = ms / 1000; return Object.assign(new Error(`Docker did not answer within ${s} second${s === 1 ? '' : 's'}`), { status: 504, code: 504 }); };
+// The longest a timer of Node holds (about 24.8 days); a longer one would fire at once, with a warning.
+const TIMER_MAX = 2 ** 31 - 1;
 
 // SOCK is the path of Docker's socket. DOCKER_MS: how long a request may go without a byte from Docker before it
 // ends with an error of status 504 (config.js, DOCKER_TIMEOUT_S): a Docker that is busy or stuck takes a request and
@@ -26,6 +31,9 @@ function createDocker({ SOCK, DOCKER_MS = 60000 }) {
       const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
       const req = http.request({ socketPath: SOCK, method, path: fullPath, headers: { host: 'docker', ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) } }, res => {
         const chunks = []; res.on('data', c => chunks.push(c));
+        // Docker broke off its answer (it restarted or crashed while it wrote): nothing more comes on that connection, so
+        // the time limit cannot end the call; the break does, at once.
+        res.on('error', e => reject(Object.assign(new Error(`Docker broke off its answer to ${method} ${fullPath.replace(/\?.*/, '')}: ${e.message}`), { status: 502 })));
         res.on('end', () => {
           const buf = Buffer.concat(chunks);
           if (res.statusCode >= 400) return reject(Object.assign(new Error(`docker ${method} ${fullPath.replace(/\?.*/, '')}: ${res.statusCode} ${buf.toString().slice(0, 300)}`), { status: res.statusCode }));
@@ -33,7 +41,7 @@ function createDocker({ SOCK, DOCKER_MS = 60000 }) {
           try { resolve(buf.length ? JSON.parse(buf) : {}); } catch { resolve({}); }
         });
       });
-      req.setTimeout(ms, () => req.destroy(lateFor(ms)));
+      req.setTimeout(Math.min(ms, TIMER_MAX), () => req.destroy(lateFor(ms)));
       req.on('error', reject); if (data) req.write(data); req.end();
     });
   }

@@ -53,7 +53,7 @@ const NOT_PLAIN = /^(?:LD_[A-Za-z0-9_]*|GCONV_PATH|BASH_ENV|ENV|SHELLOPTS|BASHOP
 // was never made, so the command did not run, and the answer says so (the page then never says it may have run). Once
 // the command started, a Docker that stops answering proves nothing of the kind: that error goes on as it is.
 const NOT_RUN = 'The sandbox computer did not answer in time (Docker is busy or stuck), so the command did not run. Try again in a moment.';
-const notRun = (e, at) => (e && e.status === 504 && !Number.isInteger(e.code) && !at.ran ? fail(504, NOT_RUN) : e);
+const notRun = (e, at) => (e && e.status === 504 && !at.ran ? fail(504, NOT_RUN) : e);
 module.exports = function createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv,
   boxEnv = async () => [], boot = async () => '', disks, started, lastUse, replaced, clock, randomHex }) {
   // The one who asked can leave while a command waits or runs (the user pressed Stop, the page was closed). ctl says

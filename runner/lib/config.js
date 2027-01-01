@@ -33,7 +33,7 @@ module.exports = function readConfig(env) {
     // long installing may take, and after how many days without use one is removed.
     MAX_BUILT: envNum('MAX_BUILT_IMAGES', 12), BUILD_MAX_MIN: envNum('BUILD_MAX_MIN', 20), BUILT_KEEP_DAYS: envNum('BUILT_KEEP_DAYS', 30),
     // How long a call to Docker may go without an answer before it ends (docker.js), in ms: DOCKER_TIMEOUT_S seconds,
-    // a minute when it is not set or not above zero, and never less than five seconds.
-    DOCKER_MS: (DOCKER_S > 0 ? Math.max(5, DOCKER_S) : 60) * 1000,
+    // a minute when it is not set or not above zero, never less than five seconds and never more than a day.
+    DOCKER_MS: (DOCKER_S > 0 ? Math.min(86400, Math.max(5, DOCKER_S)) : 60) * 1000,
   };
 };
