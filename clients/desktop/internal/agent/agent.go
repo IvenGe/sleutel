@@ -691,7 +691,8 @@ func grantsFor(list []terms.ChatGrant, j proto.Job) []terms.ChatGrant {
 // decide reads the terms for a job now. planted is the file the command's first word runs when it is one that commands
 // can change and a standing grant would allow the command but for that, for the question to say why it asks; filesOpen
 // says it asks because Files may write without asking, which can change what any command reads (its Makefile, its
-// conftest.py, the script it is given), so a grant of some commands is then no grant of those alone.
+// conftest.py, the script it is given, the program itself), so a grant of some commands is then no grant of those
+// alone, whatever the first word names (terms.Job.FilesOpen).
 func (a *Agent) decide(j proto.Job) (d terms.Decision, planted string, filesOpen bool) {
 	a.mu.Lock()
 	t := a.st.Terms.Terms
@@ -701,24 +702,28 @@ func (a *Agent) decide(j proto.Job) (d terms.Decision, planted string, filesOpen
 	fam := shell.Family(a.Runner.ShellPath())
 	job := terms.Job{Kind: terms.Commands, Command: j.Act.Command, Shell: fam, Chat: grantChat(j), Tainted: j.Tainted}
 	var path string
-	changeable := false
 	if words := terms.Plain(j.Act.Command, fam); len(words) > 0 {
-		path, changeable = a.Runner.Program(words[0])
+		path, job.Changeable = a.Runner.Program(words[0])
 	}
-	grants := a.Grants.List(now)
-	filesOpen = filesUnasked(t, grants, now)
-	job.Changeable = changeable || filesOpen
-	d = terms.Decide(t, grantsFor(grants, j), job, terms.Step{}, now)
-	if d.Result == terms.Asks && job.Changeable {
-		job.Changeable = false
-		if was := terms.Decide(t, grantsFor(grants, j), job, terms.Step{}, now); was.Result == terms.Allowed && was.Via == "standing" {
-			if changeable {
-				planted = a.shown(path)
+	all := a.Grants.List(now)
+	grants := grantsFor(all, j)
+	job.FilesOpen = filesUnasked(t, all, now)
+	d = terms.Decide(t, grants, job, terms.Step{}, now)
+	if d.Result == terms.Asks && (job.Changeable || job.FilesOpen) {
+		bare := job
+		bare.Changeable, bare.FilesOpen = false, false
+		if was := terms.Decide(t, grants, bare, terms.Step{}, now); was.Result == terms.Allowed && was.Via == "standing" {
+			// A standing grant would allow it but for these: the question says which, the program found through the PATH
+			// first, as one note of the kind is enough.
+			byPath := job
+			byPath.FilesOpen = false
+			if terms.Decide(t, grants, byPath, terms.Step{}, now).Result == terms.Asks {
+				return d, a.shown(path), false
 			}
-			return d, planted, !changeable
+			return d, "", job.FilesOpen
 		}
 	}
-	return d, planted, false
+	return d, "", false
 }
 
 // filesUnasked says whether Files may write here now without a question in some chat: by a standing grant, whatever a

@@ -125,6 +125,34 @@ class AgentTest {
         assertEquals(Questions.plantedNote("git"), f.asker.asked.single().notes.last())
     }
 
+    // Files allowed without asking can write what a granted command reads: the AI writes a Makefile in Documents, then
+    // runs the granted "…/usr/bin/make build -C Documents", which names make by its folder. Before, that ran under the
+    // grant without a question, as whatever the Makefile said; now a grant of some commands holds only while Files asks.
+    @Test fun aGrantOfAProgramNamedByItsFolderIsAskedAboutWhileFilesMayWriteWithoutAsking() {
+        val now = FakeClock().now
+        val make = "/data/data/com.termux/files/usr/bin/make"
+        val f = Fixture(Terms(commands = Grant(Scope.ALLOW, set = now, until = now + hour, prefixes = listOf("$make build")),
+            files = Grant(Scope.ALLOW, set = now, until = now + 20 * 24 * hour)))
+        f.asker.answer = Answer.NO
+        f.run(job(command = "$make build -C /storage/emulated/0/Documents"))
+        assertEquals("denied", f.server.last()["status"])
+        assertTrue(f.runner.runs.isEmpty())
+        assertEquals("Sleutel asks although you allowed commands that start with “$make”, because Files may write in your folders without asking now, and a file there can change what “$make” does.",
+            f.asker.asked.single().notes.last())
+        // A chat grant of Files in any chat counts too: the server names the chat of a job.
+        val cur = f.agent.state().terms
+        assertNull(f.agent.changeTerms(cur.copy(terms = cur.terms.copy(files = Grant(Scope.ASK))), Source.APP))
+        f.agent.grants.add("chat-2", Kind.FILES, f.clock.now, 15 * 60_000L)
+        f.run(job(id = "j-3f9k2m8qa1b3", command = "$make build -C /storage/emulated/0/Documents"))
+        assertEquals("denied", f.server.last()["status"])
+        assertEquals(2, f.asker.asked.size)
+        // Files asking every time: the grant holds again, for the program the person named by its folder.
+        f.agent.grants.endAll()
+        f.run(job(id = "j-3f9k2m8qa1b4", command = "$make build -C /storage/emulated/0/Documents"))
+        assertEquals("standing", f.server.last()["decision"])
+        assertEquals(2, f.asker.asked.size)
+    }
+
     @Test fun commandsNeedTermuxAndTheResultSaysHow() {
         val f = Fixture()
         f.runner.next = { Ran(null, refusal = Termux.Refusal("no-termux", Termux.NO_TERMUX)) }

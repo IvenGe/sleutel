@@ -304,12 +304,16 @@ minute for the whole server and 30 per caller address, then 429 for a minute.
    `install -D x.sh ../.local/bin/ls`) matches no prefix of a standing grant: it is asked about. A prefix that names the
    file by its folder (`./build.sh`) names that very file, and is never `ok` (Prefixes), so its grant lasts 24 hours at
    most, as one for `make`, whose Makefile commands can change too. A chat grant allows any command of its chat, so it
-   does not read `job.changeable`. While Files may write on the device without a question (a standing grant of Files,
-   or a chat grant of Files in any chat: the server names a job's chat), every command is `changeable`: Files can write
-   what a granted command reads (its Makefile, conftest.py, manage.py, package.json, the script it is given), so a grant
-   of some commands would be one of any command. The question says so: `Sleutel asks although you allowed commands that
-   start with “make”, because Files may write in your folders without asking now, and a file there can change what
-   “make” does.` A phone reads every command as `changeable` already.
+   does not read `job.changeable`. `job.filesOpen`, which the client works out for each command too, says whether Files
+   may write on the device without a question now (a standing grant of Files, or a chat grant of Files in any chat: the
+   server names a job's chat). While it does, no prefix holds a standing grant, whatever the command's first word names,
+   a program found through the PATH or one named by its folder (`/usr/bin/make build`, `./build.sh`): Files can write
+   what a granted command reads (its Makefile, conftest.py, manage.py, package.json, the script it is given, the
+   program itself when it lies in a chosen folder), so a grant of some commands would be one of any command. A standing
+   grant of any command, and a chat grant, do not read `job.filesOpen`: they allow any command already. The question
+   says why it asks: `Sleutel asks although you allowed commands that start with “make”, because Files may write in
+   your folders without asking now, and a file there can change what “make” does.` A phone works it out as a computer
+   does.
 5. A **chat grant** for this chat and kind holds before its end, the command is not flagged, and for a terminal there
    is a chat grant for commands too → allow, `chat`. A chat grant holds for a tainted job: a person chose it.
    A chat grant chosen at the question about a job `from: terminal` holds for the terminal jobs of that chat only,

@@ -335,13 +335,13 @@ class Agent(
             "files" -> return files(j)
             else -> return refuse(j, "bad-job", Kind.COMMANDS)
         }
-        val (d, planted) = decide(j)
+        val (d, planted, filesOpen) = decide(j)
         if (d.result == "refuse") return refuse(j, d.reason!!, Kind.COMMANDS)
         var via = d.via ?: ""
         val asked = d.result == "ask"
         val s = settings()
         if (asked) {
-            val (answer, wasStopped) = ask(j, s, planted)
+            val (answer, wasStopped) = ask(j, s, planted, filesOpen)
             if (notAllowed(j, answer, wasStopped)) return
             via = answer.id
             if (answer == Answer.CHAT) grants.add(ChatGrants.chatOf(j.chatId, j.from), Kind.COMMANDS, clock(), s.chatMinutes * 60_000L)
@@ -353,29 +353,41 @@ class Agent(
     }
 
     /**
-     * decide() for a command now. planted: the program a standing grant with prefixes would allow but for Termux's files,
-     * for the question to say why it asks. A standing grant's only sign on a phone is the notice that the command ran
-     * (§1.8): while Android shows none of this app's notifications, it asks instead, so nothing runs unseen.
+     * decide() for a command now. planted: the program a standing grant with prefixes would allow but for Termux's files;
+     * filesOpen: that word when the grant would allow it but that Files may write without asking now (a file it wrote can
+     * change what any command does, whatever the first word names); each for the question to say why it asks. A standing
+     * grant's only sign on a phone is the notice that the command ran (§1.8): while Android shows none of this app's
+     * notifications, it asks instead, so nothing runs unseen.
      */
-    private fun decide(j: ServerJob): Pair<Decision, String?> {
+    private fun decide(j: ServerJob): Triple<Decision, String?, String?> {
         val t = synchronized(lock) { st.terms.terms.copy(cloned = cloned) }
         val now = clock()
         val words = Plain.words(j.command, SHELL)
-        val job = Job(Kind.COMMANDS, j.command, SHELL, ChatGrants.chatOf(j.chatId, j.from), j.tainted, changeable = Termux.PROGRAMS_CHANGEABLE && !words.isNullOrEmpty())
+        val job = Job(Kind.COMMANDS, j.command, SHELL, ChatGrants.chatOf(j.chatId, j.from), j.tainted,
+            changeable = Termux.PROGRAMS_CHANGEABLE && !words.isNullOrEmpty(), filesOpen = filesUnasked(t, now))
         val list = grants.forJob(j.chatId, j.from, now)
         val d = Decide.decide(t, list, job, Step(), now)
-        var planted: String? = null
-        if (d.result == "ask" && job.changeable) {
-            val was = Decide.decide(t, list, job.copy(changeable = false), Step(), now)
-            if (was.result == "allow" && was.via == "standing") planted = words!![0]
+        if (d.result == "ask" && (job.changeable || job.filesOpen)) {
+            val was = Decide.decide(t, list, job.copy(changeable = false, filesOpen = false), Step(), now)
+            if (was.result == "allow" && was.via == "standing") {
+                // One note of the kind is enough: Termux's files first, as on every phone.
+                val word = words?.firstOrNull()
+                return if (Decide.decide(t, list, job.copy(filesOpen = false), Step(), now).result == "ask") Triple(d, word, null)
+                else Triple(d, null, word)
+            }
         }
-        if (d.result == "allow" && d.via == "standing" && !phone.notifies()) return Decision.ASK to null
-        return d to planted
+        if (d.result == "allow" && d.via == "standing" && !phone.notifies()) return Triple(Decision.ASK, null, null)
+        return Triple(d, null, null)
     }
 
-    private fun ask(j: ServerJob, s: Settings, planted: String?): Pair<Answer, Boolean> {
+    /** Whether Files may write on this phone now without a question in some chat: by a standing grant, or a chat grant of any chat (the server names a job's chat). */
+    private fun filesUnasked(t: Terms, now: Long): Boolean =
+        Decide.decide(t, emptyList(), Job(Kind.FILES), Step(), now).result == "allow" ||
+            (t.files.scope != Scope.OFF && grants.list(now).any { it.kind == Kind.FILES && it.until > now })
+
+    private fun ask(j: ServerJob, s: Settings, planted: String?, filesOpen: String?): Pair<Answer, Boolean> {
         postState(j.id, "asking")
-        val q = Questions.command(JobInfo(j.chatTitle, j.to, j.from, j.tainted), host(), j.command, s, planted)
+        val q = Questions.command(JobInfo(j.chatTitle, j.to, j.from, j.tainted), host(), j.command, s, planted, filesOpen)
         val stop = stopFor(j.id)
         synchronized(lock) { asking = true }
         pushStatus()

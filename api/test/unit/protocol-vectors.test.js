@@ -354,7 +354,9 @@ function decide(c, risk, ra) {
   // A program the shell finds by its name in the PATH, as a file that commands can change (job.changeable), may have been
   // put there by another command: the prefix that names it holds only when it names the file by its folder.
   const planted = !!job.changeable && (plain(job.command, job.shell) || []).length > 0 && !hasFolder(plain(job.command, job.shell)[0], job.shell);
-  if (standing && kind === 'commands' && t.prefixes && t.prefixes.length) standing = t.prefixes.some(p => grantable(p, job.shell, ra) && matches(p, job.command, job.shell)) && !planted;
+  // While Files may write on the device without a question (job.filesOpen), a file it wrote can change what any granted
+  // command does, whatever its first word names: a grant of some commands allows nothing without asking then.
+  if (standing && kind === 'commands' && t.prefixes && t.prefixes.length) standing = t.prefixes.some(p => grantable(p, job.shell, ra) && matches(p, job.command, job.shell)) && !planted && !job.filesOpen;
   if (standing && step.terminal) standing = standingHolds(cmd, 'commands') && !(cmd.prefixes && cmd.prefixes.length);
   if (standing) return { result: 'allow', via: 'standing' };
   const chatGrant = k => grants.some(g => g.chat === job.chat && g.kind === k && g.until > now);
@@ -641,7 +643,12 @@ test('every row of decide.json gives what decide() of §2.3 gives, and covers ea
   for (const [what, test] of [['a standing grant after its end', c => /after its end/.test(c.name)], ['a standing grant longer than its kind may last', c => /longer than/.test(c.name)],
     ['a tainted job under a standing grant asks', c => c.job.tainted && c.job.tainted.length && c.out.result === 'ask'], ['a tainted job under a chat grant is allowed', c => c.job.tainted && c.job.tainted.length && c.out.via === 'chat'],
     ['a flagged command under a standing grant', c => /flagged/.test(c.name) && c.terms.commands.scope === 'allow'], ['a flagged command under a chat grant', c => /flagged/.test(c.name) && (c.grants || []).length],
-    ['a chat grant of another chat', c => /another chat/.test(c.name)], ['a chat grant of another kind', c => /another kind/.test(c.name)], ['a chat grant after its end', c => /chat grant after/.test(c.name)]])
+    ['a chat grant of another chat', c => /another chat/.test(c.name)], ['a chat grant of another kind', c => /another kind/.test(c.name)], ['a chat grant after its end', c => /chat grant after/.test(c.name)],
+    // Files allowed without asking can write what a granted command reads: it ends every grant of some commands, also one
+    // whose program is named by its folder, but not a grant of any command or a chat grant.
+    ['a grant of some commands while Files may write without asking asks, whatever the first word names', c => c.job.filesOpen && (c.terms.commands.prefixes || []).length && c.job.changeable === false && /^\//.test(c.job.command) && c.out.result === 'ask'],
+    ['a grant of any command while Files may write without asking', c => c.job.filesOpen && c.terms.commands.scope === 'allow' && !(c.terms.commands.prefixes || []).length && c.out.via === 'standing'],
+    ['a chat grant while Files may write without asking', c => c.job.filesOpen && c.out.via === 'chat']])
     assert.ok(d.decide.some(test), what);
 });
 

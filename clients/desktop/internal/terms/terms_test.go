@@ -183,6 +183,34 @@ func TestEveryDecideRowOfTheVectors(t *testing.T) {
 	}
 }
 
+// Every key of a job and a step in decide.json is one this client reads: a key it passed over (filesOpen, before the
+// client read it) left the row deciding as if the key were not there, and the vectors then asked nothing of it.
+func TestEveryKeyOfAJobOrStepOfTheVectorsIsRead(t *testing.T) {
+	var v struct {
+		Decide []struct {
+			Name string
+			Job  json.RawMessage
+			Step json.RawMessage
+		}
+	}
+	vectors(t, "decide.json", &v)
+	for _, c := range v.Decide {
+		for _, part := range []struct {
+			raw  json.RawMessage
+			into any
+		}{{c.Job, &Job{}}, {c.Step, &Step{}}} {
+			if len(part.raw) == 0 {
+				continue
+			}
+			dec := json.NewDecoder(strings.NewReader(string(part.raw)))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(part.into); err != nil {
+				t.Errorf("%s: %v", c.Name, err)
+			}
+		}
+	}
+}
+
 func TestEveryBatchCaseOfTheVectors(t *testing.T) {
 	var v struct {
 		Cases []struct {

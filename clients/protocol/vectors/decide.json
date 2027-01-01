@@ -1,5 +1,5 @@
 {
- "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands (a grant lasts at most 30 days only when every prefix starts with a program under alone of runs-anything.json; one whose prefixes name any other program, under warn or one the client does not know, lasts at most 24 hours, as one for any command, and a prefix that the Terms page refuses, as one that starts with a program that starts others or with a word that holds =, allows nothing without asking), apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted, changeable: the file its first word runs, as the shell finds it, is one that commands can change), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
+ "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands (a grant lasts at most 30 days only when every prefix starts with a program under alone of runs-anything.json; one whose prefixes name any other program, under warn or one the client does not know, lasts at most 24 hours, as one for any command, and a prefix that the Terms page refuses, as one that starts with a program that starts others or with a word that holds =, allows nothing without asking), apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted, changeable: the file its first word runs, as the shell finds it, is one that commands can change; filesOpen: Files may write on the device without a question now, by a standing grant of Files or a chat grant of Files in any chat, which ends every grant of some commands, whatever the first word names), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
  "plain": [
   {
    "shell": "bash",
@@ -7042,6 +7042,258 @@
    "out": {
     "result": "allow",
     "via": "chat"
+   }
+  },
+  {
+   "name": "a standing grant of 24 hours of /usr/bin/make build asks for /usr/bin/make build -C Documents while Files may write without asking (filesOpen): Files can write the Makefile it runs, although the prefix names make by its folder",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "/usr/bin/make build"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "/usr/bin/make build -C Documents",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": false,
+    "filesOpen": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 24 hours of ./build.sh asks for ./build.sh --fast while Files may write without asking (filesOpen): Files can write that very file",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "./build.sh"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "./build.sh --fast",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": true,
+    "filesOpen": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 30 days of ls asks for ls -l while Files may write without asking (filesOpen), although the ls the shell finds is no file commands can change",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "ls"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls -l",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": false,
+    "filesOpen": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "PowerShell: a standing grant of 24 hours of C:/Python312/Scripts/pytest.exe asks for C:/Python312/Scripts/pytest.exe tests while Files may write without asking (filesOpen): Files can write the conftest.py it loads",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "C:/Python312/Scripts/pytest.exe"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "C:/Python312/Scripts/pytest.exe tests",
+    "shell": "powershell",
+    "chat": "c1",
+    "changeable": false,
+    "filesOpen": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of any command for 24 hours allows make build while Files may write without asking (filesOpen): it allows any command already",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "make build",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": false,
+    "filesOpen": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a chat grant allows /usr/bin/make build while Files may write without asking (filesOpen): a chat grant allows any command of that chat",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "commands",
+     "until": 1766650600000
+    }
+   ],
+   "job": {
+    "kind": "commands",
+    "command": "/usr/bin/make build",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": false,
+    "filesOpen": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "chat"
+   }
+  },
+  {
+   "name": "a standing grant of 30 days of ls allows ls -l when Files asks every time (filesOpen false)",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "ls"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "ask"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls -l",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": false,
+    "filesOpen": false
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
    }
   },
   {

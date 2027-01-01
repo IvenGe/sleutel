@@ -109,7 +109,7 @@ class DecideTest {
         @Suppress("UNCHECKED_CAST")
         fun grantsOf(v: Any?): List<ChatGrant> = (v as List<Map<String, Any?>>?).orEmpty().map { ChatGrant(it.str("chat"), Kind.of(it.str("kind")), it.long("until")) }
 
-        fun jobOf(m: Map<String, Any?>) = Job(Kind.of(m.str("kind")), m.str("command"), m.str("shell"), m.str("chat"), m.strings("tainted"), m.bool("changeable"))
+        fun jobOf(m: Map<String, Any?>) = Job(Kind.of(m.str("kind")), m.str("command"), m.str("shell"), m.str("chat"), m.strings("tainted"), m.bool("changeable"), m.bool("filesOpen"))
 
         @Suppress("UNCHECKED_CAST")
         fun stepOf(v: Any?): Step {
@@ -123,6 +123,14 @@ class DecideTest {
         // A key the Kotlin reader does not know would be passed over here and read in Go: every key of every row is one of these.
         val known = setOf("name", "terms", "grants", "job", "step", "now", "out")
         for (r in Vectors.cases("decide.json", "decide")) assertTrue(r.str("name"), known.containsAll(r.keys))
+        // And every key of a job and a step: filesOpen was passed over before this reader read it, and its rows decided
+        // here as if it were not there.
+        val jobKeys = setOf("kind", "command", "shell", "chat", "tainted", "changeable", "filesOpen")
+        val stepKeys = setOf("app", "terminal", "typed", "locked", "secureDesktop", "elevated", "blanked", "own", "asked")
+        for (r in Vectors.cases("decide.json", "decide")) {
+            assertTrue(r.str("name"), jobKeys.containsAll(r.map("job").keys))
+            @Suppress("UNCHECKED_CAST") (r["step"] as Map<String, Any?>?)?.let { assertTrue(r.str("name"), stepKeys.containsAll(it.keys)) }
+        }
         assertNotNull(Vectors.read("decide.json")["about"])
     }
 }

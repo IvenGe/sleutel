@@ -10,9 +10,10 @@ type ChatGrant struct {
 }
 
 // A Job, as decide reads it: its kind, for commands the command and the shell it runs in, the chat, what the chat has
-// read from outside this device (tainted: sandbox, device, web, files), and whether the file the command's first word
+// read from outside this device (tainted: sandbox, device, web, files), whether the file the command's first word
 // runs, as the shell finds it, is one that commands can change (Changeable: in the home folder or the working folder, or
-// the person's to write; the platform finds it, shell.Runner.Program on Linux).
+// the person's to write; the platform finds it, shell.Runner.Program on Linux), and whether Files may write on this
+// device without a question now (FilesOpen: by a standing grant of Files, or a chat grant of Files in any chat).
 type Job struct {
 	Kind       string   `json:"kind"`
 	Command    string   `json:"command"`
@@ -20,6 +21,7 @@ type Job struct {
 	Chat       string   `json:"chat"`
 	Tainted    []string `json:"tainted"`
 	Changeable bool     `json:"changeable"`
+	FilesOpen  bool     `json:"filesOpen"`
 }
 
 // A Step is what the platform found for one step of the mouse and keyboard (or the screen): the app at the point or in
@@ -121,8 +123,12 @@ func Decide(t Terms, grants []ChatGrant, job Job, step Step, now int64) Decision
 	}
 	isFlagged := (job.Kind == Commands || step.Terminal) && len(RisksOf(text, job.Shell)) > 0
 	standing := standingHolds(g, job.Kind, job.Shell, now) && len(job.Tainted) == 0 && !isFlagged
+	// While Files may write without asking, a file it wrote can change what any granted command does (its Makefile,
+	// conftest.py, the script it is given, the program itself when it lies in a chosen folder), whatever the first word
+	// names: a grant of some commands would then be one of any command, so it allows nothing without a question. A grant
+	// of any command is that already.
 	if standing && job.Kind == Commands && len(g.Prefixes) > 0 {
-		standing = slices.ContainsFunc(g.Prefixes, func(p string) bool { return Grantable(p, job.Shell) && Matches(p, job.Command, job.Shell) }) && !planted(job)
+		standing = slices.ContainsFunc(g.Prefixes, func(p string) bool { return Grantable(p, job.Shell) && Matches(p, job.Command, job.Shell) }) && !planted(job) && !job.FilesOpen
 	}
 	if standing && step.Terminal {
 		standing = standingHolds(cmd, Commands, job.Shell, now) && len(cmd.Prefixes) == 0

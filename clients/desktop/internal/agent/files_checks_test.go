@@ -126,3 +126,58 @@ func TestAGrantOfSomeCommandsAsksWhileFilesMayWriteWithoutAsking(t *testing.T) {
 		t.Errorf("a granted ls while Files asks: %+v", r)
 	}
 }
+
+// The same when the granted command names its program by its folder ("/usr/bin/make build"): the AI wrote a Makefile
+// with Files allowed without asking, then "/usr/bin/make build -C <Documents>" ran it under the grant without a
+// question, as if the person had allowed whatever the Makefile says. Before, only a program found through the PATH was
+// asked about; now Files allowed without asking ends every grant of some commands, whatever the first word names.
+func TestAGrantOfAProgramNamedByItsFolderAsksWhileFilesMayWriteWithoutAsking(t *testing.T) {
+	const make = "/usr/bin/make"
+	if _, err := os.Stat(make); err != nil {
+		t.Skip("no " + make + " on this computer")
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	w := newWorld(t, func(f *terms.File) {
+		f.Terms.Files = terms.Grant{Scope: terms.Allow, Set: now(), Until: now() + 20*86400e3}
+		f.Terms.Commands = terms.Grant{Scope: terms.Allow, Set: now(), Until: now() + 3600e3, Prefixes: []string{make + " build"}}
+	})
+	docs := filepath.Join(w.home, "Documents")
+	if err := os.MkdirAll(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.a.mu.Lock()
+	w.a.st.Terms.Settings.Folders = []terms.Folder{{Name: "Documents", Path: docs}}
+	w.a.mu.Unlock()
+	w.who.answer = func(context.Context, ui.Question) terms.Answer { return terms.No }
+	w.a.Jobs([]proto.Job{filesJob("j-wwwwwwwwwwww", `{"do":"files","op":"write","folder":"Documents","path":"Makefile","text":"build:\n\ttouch `+marker+`\n"}`)})
+	if r := w.srv.result(t, "j-wwwwwwwwwwww"); r.Status != "done" || r.Decision == nil || *r.Decision != "standing" {
+		t.Fatalf("the Makefile written without a question: %+v", r)
+	}
+	w.a.Jobs([]proto.Job{job("j-xxxxxxxxxxxx", make+" build -C "+docs)})
+	r := w.srv.result(t, "j-xxxxxxxxxxxx")
+	if r.Status != "denied" {
+		t.Errorf("the granted %s build while Files writes without asking: %+v", make, r)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the Makefile Files wrote ran")
+	}
+	w.who.mu.Lock()
+	asked := append([]ui.Question(nil), w.who.asked...)
+	w.who.mu.Unlock()
+	want := "Sleutel asks although you allowed commands that start with “" + make + "”, because Files may write in your folders without asking now, and a file there can change what “" + make + "” does."
+	if len(asked) != 1 || !slices.Contains(asked[0].Notes, want) {
+		t.Errorf("the question says why it asks: %+v", asked)
+	}
+	// Files asking every time: the grant holds again, and its program, named by its folder, is the one the person listed.
+	w.a.mu.Lock()
+	w.a.st.Terms.Terms.Files = terms.Grant{Scope: terms.Ask}
+	w.a.mu.Unlock()
+	os.Remove(filepath.Join(docs, "Makefile"))
+	if err := os.WriteFile(filepath.Join(docs, "Makefile"), []byte("build:\n\ttrue\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.a.Jobs([]proto.Job{job("j-yyyyyyyyyyyy", make+" build -C "+docs)})
+	if r := w.srv.result(t, "j-yyyyyyyyyyyy"); r.Status != "done" || r.Decision == nil || *r.Decision != "standing" {
+		t.Errorf("the granted %s build while Files asks: %+v", make, r)
+	}
+}

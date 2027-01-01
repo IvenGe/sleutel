@@ -53,10 +53,14 @@ data class TermsFile(val terms: Terms, val settings: Settings) {
     }
 }
 
-/** A job as decide reads it (PROTOCOL.md, Deciding). changeable: the file the command's first word runs is one other commands can change. */
+/**
+ * A job as decide reads it (PROTOCOL.md, Deciding). changeable: the file the command's first word runs is one other commands
+ * can change. filesOpen: Files may write on this phone without a question now (a standing grant of Files, or a chat grant of
+ * Files in any chat).
+ */
 data class Job(
     val kind: Kind, val command: String = "", val shell: String = "bash", val chat: String = "",
-    val tainted: List<String> = emptyList(), val changeable: Boolean = false,
+    val tainted: List<String> = emptyList(), val changeable: Boolean = false, val filesOpen: Boolean = false,
 )
 
 /** What the phone found for one step: the app there, a terminal and the text typed into it, the lock, a blanked app, the app itself. */
@@ -143,8 +147,11 @@ object Decide {
         val text = job.command.ifEmpty { step.typed }
         val flagged = (job.kind == Kind.COMMANDS || step.terminal) && Risk.of(text, job.shell).isNotEmpty()
         var standing = standingHolds(g, job.kind, job.shell, now) && job.tainted.isEmpty() && !flagged
+        // While Files may write without asking, a file it wrote can change what any granted command does (its Makefile, the
+        // script it is given, the program itself in a chosen folder), whatever the first word names: a grant of some
+        // commands would then be one of any command, so it allows nothing without a question.
         if (standing && job.kind == Kind.COMMANDS && !g.prefixes.isNullOrEmpty()) {
-            standing = g.prefixes.any { Plain.grantable(it, job.shell) && Plain.matches(it, job.command, job.shell) } && !planted(job)
+            standing = g.prefixes.any { Plain.grantable(it, job.shell) && Plain.matches(it, job.command, job.shell) } && !planted(job) && !job.filesOpen
         }
         if (standing && step.terminal) standing = standingHolds(cmd, Kind.COMMANDS, job.shell, now) && cmd.prefixes.isNullOrEmpty()
         if (standing) return Decision("allow", via = "standing")

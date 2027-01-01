@@ -1128,7 +1128,8 @@ in a box, `Sleutel wants to list the folder Documents › Projects.`, or, for se
 line. A file that is there already says `It replaces the file “report.md” that is there now (9 bytes).` **Allow without
 asking** lasts at most 30 days and never covers a chat that has read text from outside this computer (the web, the
 sandbox, another computer). While Files may write without asking, a grant of **Only commands that start with** asks
-again: Files could change what such a command reads (a Makefile, conftest.py, the script it runs), and the question
+again, whatever the command names, also a program named by its folder (`/usr/bin/make build`), on a phone as on a
+computer: Files could change what such a command reads (a Makefile, conftest.py, the script it runs), and the question
 says so.
 
 What the client never does, whatever the terms say: follow a path out of the folder (`..`, a whole path, a symlink, a

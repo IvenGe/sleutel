@@ -44,13 +44,17 @@ object Questions {
     /** Why a command that a standing grant with prefixes would allow is asked: Termux's programs are files other commands can change. */
     fun plantedNote(word: String) = "Sleutel asks although you allowed commands that start with “${Show.oneLine(word)}”, because the programs in Termux are files that other commands can change."
 
-    fun command(j: JobInfo, host: String, command: String, s: Settings, planted: String? = null): Question {
+    /** Why a command that a standing grant with prefixes would allow is asked: Files may write without asking, and a file can change what it does. */
+    fun filesOpenNote(word: String) = "Sleutel asks although you allowed commands that start with “${Show.oneLine(word)}”, because Files may write in your folders without asking now, and a file there can change what “${Show.oneLine(word)}” does."
+
+    fun command(j: JobInfo, host: String, command: String, s: Settings, planted: String? = null, filesOpen: String? = null): Question {
         val first = if (j.from == "terminal") "Sleutel says this was typed in its terminal, not by the AI."
         else "For the chat “${Show.oneLine(j.chatTitle)}”, from ${Show.oneLine(host)}. What it prints goes to ${to(j)}."
         val box = Show.show(command)
         val notes = ArrayList(box.warnings)
         Risk.line(Risk.of(command, "bash")).takeIf { it.isNotEmpty() }?.let { notes += it }
         planted?.let { notes += plantedNote(it) }
+        filesOpen?.let { notes += filesOpenNote(it) }
         taintLine(j).takeIf { it.isNotEmpty() }?.let { notes += it }
         return Question("Sleutel asks to run a command", listOf(first, "Termux, in ~:"), box, notes, buttons("Allow once", s), footer(s), s.questionSeconds * 1000L)
     }
@@ -174,7 +178,7 @@ object Questions {
         val q = listOf(command(j, "sleutel.example.org", "ls", s, planted = "ls"), command(j.copy(from = "terminal"), "h", "ls", s), screen(j, s, listOf("1Password")),
             files(j, "h", listOf(read), listOf(0), emptyMap(), s), files(j, "h", listOf(read, write), listOf(0, 1), mapOf(1 to FileDisk.Look(8, 3000)), s),
             files(j, "h", listOf(read.copy(forWhat = "download")), listOf(0), mapOf(0 to FileDisk.Look(12)), s))
-        return q.flatMap { listOf(it.title, it.footer) + it.lines + it.notes + it.buttons } + listOf(CHANNEL, PUBLIC_TEXT, STOPS_IF_CHANGED, notification().text, plantedNote("ls"))
+        return q.flatMap { listOf(it.title, it.footer) + it.lines + it.notes + it.buttons } + listOf(CHANNEL, PUBLIC_TEXT, STOPS_IF_CHANGED, notification().text, plantedNote("ls"), filesOpenNote("make"))
     }
 }
 
