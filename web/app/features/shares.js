@@ -4,7 +4,8 @@ import { el } from '../core/dom.js';
 import { emit, on } from '../core/events.js';
 import { S } from '../core/settings.js';
 import { app } from '../core/app.js';
-import { answerOf, plainText } from '../core/chats.js';
+import { answerOf } from '../core/chats.js';
+import { ownText, pastedText } from '../core/message.js';
 import { SYNC } from '../core/sync.js';
 import { serverWords } from '../core/server.js';
 import { confirmDialog, toast } from '../ui/toast.js';
@@ -48,9 +49,11 @@ export function chatsDeleted(ids) {
 on('chats-deleted', chatsDeleted);
 const shareUrl = x => location.origin + '/share/' + x.id;
 // What a copy shows of the chat as the page shows it now: the file names but not their contents, and nothing else (no
-// reasoning, steps, sources, memory blocks, or a message that is still being written).
+// reasoning, steps, sources, memory blocks, or a message that is still being written). A text pasted into a question is
+// part of what the person wrote (core/message.js ownText), as it was before a long paste became an attachment: it is in
+// the text of the question, and its name is not among the files.
 const shownOf = c => c.messages.filter(m => !m.pending).map(m => m.role === 'user'
-  ? { role: 'user', text: plainText(m), files: (m.content || []).filter(b => b.fileName).map(b => b.fileName) }
+  ? { role: 'user', text: ownText(m), files: (m.content || []).filter(b => b.fileName && pastedText(b) === null).map(b => b.fileName) }
   : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) }).filter(m => m.text || (m.files && m.files.length));
 // The rules of a copy, the same numbers as the server's (api/lib/shares.js cleanOf, which applies them again): the last
 // messages of the chat, at most 500 of them and at most 8,000,000 characters of text in all, each text counted as the

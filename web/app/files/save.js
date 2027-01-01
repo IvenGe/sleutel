@@ -3,6 +3,7 @@ import { I } from '../core/icons.js';
 import { el, esc } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { answerOf, plainText } from '../core/chats.js';
+import { pastedText } from '../core/message.js';
 import { toast } from '../ui/toast.js';
 import { modelName } from '../chat/models.js';
 import { canDocx, mdToDocx } from './docx.js';
@@ -11,6 +12,7 @@ import { mdToPptx } from './pptx.js';
 import { toXlsx } from './xlsx.js';
 import { closeFence } from './fences.js';
 import { mdToHtml } from '../ui/markdown.js';
+import { linesOf } from '../ui/composer.js';
 
 /* ---- Markdown -> standalone web page ---- */
 // The page is the person's own file: its pictures keep their addresses (in Sleutel they wait for a click, ui/markdown.js),
@@ -48,15 +50,23 @@ export async function saveAll(files, zipName) {
   toast(`${files.length} files downloaded`);
 }
 export const slug = t => (t || 'chat').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 50) || 'chat';
+// A chat as Markdown: the downloads as Markdown, Word and PDF, and the chats of a backup, are made of it. A question has
+// the names of its files, what was typed, and each text pasted into it (core/message.js pastedText) under a line that
+// names it as its chip did ('_Pasted text · 600 lines:_'), in a code block whose fence is longer than any run of
+// backticks in it, so that nothing in the text ends the block or is read as Markdown.
+const fenced = t => { const f = '`'.repeat((t.match(/`+/g) || []).reduce((n, r) => Math.max(n, r.length + 1), 3)); return `${f}\n${t}\n${f}`; };
+const linesWord = n => `${n.toLocaleString('en-US')} ${n === 1 ? 'line' : 'lines'}`;
 export function chatToMarkdown(c) {
   const out = [`# ${c.title}`, ''];
   c.messages.forEach(m => {
-    const who = m.role === 'user' ? (S.name.trim() || 'You') : (modelName(m.provider || 'anthropic', m.model) || 'Assistant');
-    const names = m.content.filter(b => b.fileName).map(b => b.fileName);
-    const text = m.role === 'user' ? plainText(m) : answerOf(m);
+    const user = m.role === 'user', who = user ? (S.name.trim() || 'You') : (modelName(m.provider || 'anthropic', m.model) || 'Assistant');
+    const pasted = user ? m.content.map(b => [b, pastedText(b)]).filter(([, t]) => t !== null) : [];
+    const names = m.content.filter(b => b.fileName && !pasted.some(([p]) => p === b)).map(b => b.fileName);
+    const text = user ? plainText(m) : answerOf(m);
     out.push(`## ${who}`, '');
     if (names.length) out.push(names.map(n => `_Attached: ${n}_`).join('\n'), '');
     if (text) out.push(closeFence(text), '');      // a reply that stopped inside a code block would make code of the rest
+    for (const [b, t] of pasted) out.push(`_${b.fileName.replace(/\.txt$/, '')} · ${linesWord(linesOf(t))}:_`, '', fenced(t), '');
   });
   return out.join('\n');
 }
