@@ -61,7 +61,7 @@ test('the editor of a project names the computer its chats use', { skip }, async
   });
   const envs = await ui.sl(() => window.__sl.sbxEnvs().map(e => e.name));
   assert.deepEqual(field, { label: 'Computer for chats in this project', options: ['Same as other chats', 'Default', ...envs],
-    help: 'Chats in this project run their commands on this computer, unless another is switched on for the chat in + › Computer. It is used while the computer is on.' });
+    help: 'Chats in this project run their commands on this computer, unless another is switched on for the chat in +\u00a0›\u00a0Computer. It is used while the computer is on. A chat that already ran commands keeps the computer it used.' });
   assert.ok(envs.includes('Build'), envs.join(', '));
   assert.equal(await picked(), 'Same as other chats');
   await page.selectOption('#ed-computer', { label: 'Build' });

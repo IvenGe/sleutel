@@ -115,14 +115,16 @@ const forgetProject = text => { if (forgetSeen([text])) saveSettings(); };
 // With a Sleutel server the project can name the computer its chats use (its envId, which sandbox/envs.js forNew reads):
 // Same as other chats (no envId), Default (''), or an environment by its name, in the order of Settings › Computer. An
 // environment that is gone shows as Same as other chats, as it acts; the choice changes only when another is picked, so
-// that saving the name keeps an environment that was made on another device and is not here yet.
+// that saving the name keeps an environment that was made on another device and is not here yet. Its help says too that
+// a chat that ran commands keeps the computer it ran them on (core/computers.js: the first command pins it), and keeps
+// + › Computer on one line (no break spaces).
 const SAME = '#same', DEFAULT = '#default';          // '#' is in no id of an environment (core/computers.js)
 const computerOf = pr => !pr || typeof pr.envId !== 'string' ? SAME : pr.envId === '' ? DEFAULT : envById(pr.envId) ? pr.envId : SAME;
 export function editProject(pr, then) {
   const server = SYNC.on(), was = computerOf(pr);
   const computer = server ? [{ id: 'computer', label: 'Computer for chats in this project', type: 'select',
     options: [[SAME, 'Same as other chats'], [DEFAULT, 'Default'], ...sbxEnvs().filter(e => e && e.id).map(e => [e.id, envName(e)])],
-    help: 'Chats in this project run their commands on this computer, unless another is switched on for the chat in + › Computer. It is used while the computer is on.' }] : [];
+    help: 'Chats in this project run their commands on this computer, unless another is switched on for the chat in +\u00a0›\u00a0Computer. It is used while the computer is on. A chat that already ran commands keeps the computer it used.' }] : [];
   openEditor({ title: pr ? 'Edit project' : 'New project', saveLabel: pr ? 'Save project' : 'Create project',
     fields: [{ id: 'name', label: 'Project name', placeholder: 'For example: SSCP exam' },
       { id: 'instructions', label: 'Instructions for chats in this project', type: 'textarea', placeholder: 'What should the model know or do in every chat in this project?', help: 'Sent with every message in this project, on top of your general instructions.' },
