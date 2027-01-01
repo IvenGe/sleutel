@@ -113,6 +113,52 @@ object Questions {
     }
 
     /**
+     * The question of a files job (§1.6; PROTOCOL.md, Files), as the Go client's FilesQuestionFor: what happens to each file
+     * it asks about, literally, the chat and where what is read goes, the text a write brings in its box, and the three
+     * answers. todo are the items it asks about, with what each looked like (the size a write brings or replaces).
+     */
+    fun files(j: JobInfo, host: String, items: List<FileItem>, todo: List<Int>, looks: Map<Int, FileDisk.Look>, s: Settings): Question {
+        fun size(i: Int) = if (items[i].op == "write") items[i].bytes.size.toLong() else looks[i]?.size ?: 0
+        fun replaces(i: Int) = maxOf(looks[i]?.replaces ?: -1, 0)
+        val reads = todo.any { items[it].op != "write" && items[it].forWhat != "download" }
+        val downloads = todo.any { items[it].op == "read" && items[it].forWhat == "download" }
+        var chat = "For the chat “${Show.oneLine(j.chatTitle)}”, from ${Show.oneLine(host)}."
+        when {
+            reads -> chat += " What Sleutel reads goes to ${to(j)}."
+            downloads -> chat += " Sleutel says the file goes to your browser, not to the AI."
+        }
+        val lines = arrayListOf(chat)
+        val notes = ArrayList<String>()
+        var title: String
+        var first = "Allow once"
+        if (todo.size == 1) {
+            val i = todo[0]
+            val (line, note, _) = Files.words(items[i], size(i), replaces(i))
+            title = Show.oneLine(line)
+            items[i].attachment?.let { lines += "It writes the file “${Show.oneLine(it.name)}” that was attached to the chat." }
+            if (note.isNotEmpty()) notes += Show.oneLine(note)
+        } else {
+            title = "Sleutel wants to use ${todo.size} files in your folders"
+            first = "Allow these ${todo.size}"
+            for ((n, i) in todo.withIndex()) lines += "${n + 1}. " + Show.oneLine(Files.words(items[i], size(i), replaces(i)).third)
+        }
+        // The text a write brings is shown in full, as a command is: through show(), in a box.
+        val texts = todo.filter { items[it].op == "write" && items[it].text != null }
+        var box: Shown? = null
+        if (texts.isNotEmpty()) {
+            val b = StringBuilder()
+            for ((n, i) in texts.withIndex()) {
+                if (texts.size > 1) { if (n > 0) b.append('\n'); b.append("── ").append(Files.place(items[i]).second).append(" ──\n") }
+                b.append(items[i].text)
+            }
+            box = Show.show(b.toString())
+            notes += box.warnings
+        }
+        taintLine(j).takeIf { it.isNotEmpty() }?.let { notes += it }
+        return Question(title, lines, box, notes, buttons(first, s), footer(s), s.questionSeconds * 1000L)
+    }
+
+    /**
      * The heads-up notification that announces a question: tapping it opens the question screen; Allow is never one of
      * its actions. It names no chat and no command, because Android shows a notification's text on the lock screen unless
      * the person chose to hide sensitive content; the question screen, which needs an unlocked phone, names them.
@@ -123,7 +169,11 @@ object Questions {
     fun all(): List<String> {
         val j = JobInfo("Plan the trip", "Anthropic", "model", listOf("sandbox", "device", "web", "files"))
         val s = Settings()
-        val q = listOf(command(j, "sleutel.example.org", "ls", s, planted = "ls"), command(j.copy(from = "terminal"), "h", "ls", s), screen(j, s, listOf("1Password")))
+        val read = FileItem("read", "Documents", "notes.md")
+        val write = FileItem("write", "Documents", "Sleutel out/report.md", text = "# Report", bytes = "# Report".toByteArray())
+        val q = listOf(command(j, "sleutel.example.org", "ls", s, planted = "ls"), command(j.copy(from = "terminal"), "h", "ls", s), screen(j, s, listOf("1Password")),
+            files(j, "h", listOf(read), listOf(0), emptyMap(), s), files(j, "h", listOf(read, write), listOf(0, 1), mapOf(1 to FileDisk.Look(8, 3000)), s),
+            files(j, "h", listOf(read.copy(forWhat = "download")), listOf(0), mapOf(0 to FileDisk.Look(12)), s))
         return q.flatMap { listOf(it.title, it.footer) + it.lines + it.notes + it.buttons } + listOf(CHANNEL, PUBLIC_TEXT, STOPS_IF_CHANGED, notification().text, plantedNote("ls"))
     }
 }

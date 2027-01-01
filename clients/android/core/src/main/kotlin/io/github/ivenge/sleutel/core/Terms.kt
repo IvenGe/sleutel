@@ -40,6 +40,7 @@ data class Terms(
 data class Settings(
     val questionSeconds: Int = 60, val chatMinutes: Int = 15, val hideSecrets: Boolean = true,
     val blanked: List<String> = emptyList(), val stayConnected: Boolean = true, val leaveTypedOut: Boolean = false, val logDays: Int = 30,
+    val folders: List<Folder> = emptyList(),
 )
 
 data class TermsFile(val terms: Terms, val settings: Settings) {

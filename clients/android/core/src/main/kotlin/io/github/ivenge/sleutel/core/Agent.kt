@@ -43,6 +43,8 @@ class Agent(
     private val screen: () -> PhoneScreen? = { null },
     /** The app's own package: its windows are black in screenshots and never tapped or typed in (§2.8). */
     private val own: String = "io.github.ivenge.sleutel",
+    /** The documents of the folders the person chose for Files (the Android layer's DocumentsContract); null: Files is not on this phone. */
+    private val docs: Docs? = null,
 ) : LoopHandler {
     /** Whether a question or a confirmation of the app is open now: the service sends nothing meanwhile (§2.8). */
     @Volatile var pending: () -> Boolean = { false }
@@ -158,11 +160,13 @@ class Agent(
         // The screen and tapping only while the Sleutel client accessibility service is on.
         val ps = screen()
         val rep = linkedMapOf<String, Any?>("terms" to scopes, "standing" to standing, "paused" to (t.paused || synchronized(lock) { cloned }), "locked" to phone.locked(),
-            "shell" to SHELL, "workdir" to "~", "can" to listOf(Kind.COMMANDS.id))
+            "shell" to SHELL, "workdir" to "~", "can" to listOfNotNull(Kind.COMMANDS.id, Kind.FILES.id.takeIf { docs != null }))
         if (ps != null) {
-            rep["can"] = listOf(Kind.COMMANDS.id, Kind.INPUT.id, Kind.SCREEN.id)
+            rep["can"] = listOfNotNull(Kind.COMMANDS.id, Kind.INPUT.id, Kind.FILES.id.takeIf { docs != null }, Kind.SCREEN.id)
             ps.bounds().let { rep["screen"] = listOf(it.width, it.height) }
         }
+        // The folders of Files by the names the app gave them, never their places or addresses: the page names them to the AI.
+        state().terms.settings.folders.takeIf { it.isNotEmpty() }?.let { fs -> rep["folders"] = fs.map { it.name } }
         return rep
     }
 
@@ -328,7 +332,7 @@ class Agent(
         when (j.doing) {
             "run" -> if (j.command.isBlank() || !Protocol.isJobId(j.id)) return refuse(j, "bad-job", Kind.COMMANDS)
             "screenshot", "batch" -> return screen(j)
-            "files" -> return refuse(j, "off", Kind.FILES)
+            "files" -> return files(j)
             else -> return refuse(j, "bad-job", Kind.COMMANDS)
         }
         val (d, planted) = decide(j)
@@ -506,6 +510,173 @@ class Agent(
         refuseWords(j, "no-accessibility", Texts.stepWords("no-accessibility"), kind)
     }
 
+    // ---- files (DESIGN device-control P11; PROTOCOL.md, Files) ----
+
+    private val fileReasons = mapOf(
+        Files.NOT_IN_FOLDERS to "not in a folder chosen for Files", Files.BAD_PATH to "no path a file can have here", Files.NEVER_WRITTEN to "Sleutel never writes there",
+        Files.NOT_A_FILE to "no file that Sleutel reads or writes", Files.NOT_A_FOLDER to "no folder", Files.NOT_FOUND to "not there",
+        Files.TOO_LARGE to "larger than 2 MB", Files.TOO_MANY to "more than 20 files in one job", "bad-job" to "this client does not know that job",
+    )
+
+    private fun fileReasonWords(r: FileResult) = fileReasons[r.reason] ?: if (r.status == "stopped") "stopped in Sleutel" else r.words ?: r.reason ?: r.status
+
+    // The phone's documents as Files sees them now: the root of its storage as its home folder, and the hiding of keys
+    // and tokens in text that is read when the terms say so.
+    private fun disk(s: Settings) = FileDisk(docs!!, TreePath.PHONE_HOME, if (s.hideSecrets) Redact::hide else null)
+
+    /** decide() for a files job now: Files, in its chat, with what the chat has read from elsewhere; as for commands, a standing grant asks while Android shows no notice of it. */
+    private fun decideFiles(j: ServerJob): Decision {
+        val t = synchronized(lock) { st.terms.terms.copy(cloned = cloned) }
+        val now = clock()
+        val d = Decide.decide(t, grants.forJob(j.chatId, j.from, now), Job(Kind.FILES, chat = ChatGrants.chatOf(j.chatId, j.from), tainted = j.tainted), Step(), now)
+        if (d.result == "allow" && d.via == "standing" && !phone.notifies()) return Decision.ASK
+        return d
+    }
+
+    /** A files job: its items, the kind's decision, each item's path, one question, then each item in turn, answered file by file (as the Go agent's filesJob). */
+    private fun files(j: ServerJob) {
+        if (docs == null) return refuse(j, "off", Kind.FILES)
+        val (items, reason) = Files.itemsOf(j.act)
+        if (reason != null) {
+            post(mapOf("job" to j.id, "status" to "refused", "reason" to reason))
+            note(entry(j, Kind.FILES).copy(decision = "Not allowed: " + (fileReasons[reason] ?: reason)))
+            return
+        }
+        val d = decideFiles(j)
+        if (d.result == "refuse") return refuse(j, d.reason!!, Kind.FILES)
+        val s = settings()
+        val results = arrayOfNulls<FileResult>(items.size)
+        val looks = HashMap<Int, FileDisk.Look>()
+        val todo = ArrayList<Int>()
+        // Each item's path is looked at before anything is asked: one that leads nowhere it may go is refused without a question.
+        val before = disk(s)
+        for ((i, it) in items.withIndex()) {
+            val (look, r) = before.check(s.folders, it)
+            if (look != null) { looks[i] = look; todo += i } else results[i] = r
+        }
+        val e = entry(j, Kind.FILES).copy(what = items.indices.joinToString("; ") { i ->
+            Files.words(items[i], if (items[i].op == "write") items[i].bytes.size.toLong() else looks[i]?.size ?: 0, maxOf(looks[i]?.replaces ?: -1, 0)).third
+        })
+        if (todo.isEmpty()) return filesRefused(j, results.map { it!! }, e)
+        var via = d.via ?: ""
+        val asked = d.result == "ask"
+        if (asked) {
+            postState(j.id, "asking")
+            val q = Questions.files(JobInfo(j.chatTitle, j.to, j.from, j.tainted), host(), items, todo, looks, s)
+            val stop = stopFor(j.id)
+            synchronized(lock) { asking = true }
+            pushStatus()
+            val a = try { asker.ask(q, j, stop) } finally { synchronized(lock) { asking = false; stops -= j.id } }
+            pushStatus()
+            val answer = a ?: Answer.NO
+            if (notAllowed(j, answer, a == null || isStopped(j.id), Kind.FILES)) return
+            via = answer.id
+            if (answer == Answer.CHAT) grants.add(ChatGrants.chatOf(j.chatId, j.from), Kind.FILES, clock(), s.chatMinutes * 60_000L)
+            // Paused, turned off or unpaired while the question was open: the answer no longer counts.
+            decideFiles(j).takeIf { it.result == "refuse" }?.let { return refuse(j, it.reason!!, Kind.FILES) }
+        }
+        postState(j.id, "running")
+        // The folders as they are now: one taken away while the question was open is no longer there to read or write in.
+        val now = settings()
+        val disk = disk(now)
+        var done = 0
+        var brought = 0L
+        for (i in todo) {
+            val it = items[i]
+            if (isStopped(j.id)) { results[i] = FileResult("stopped", op = it.op, folder = it.folder, path = it.path); continue }
+            var r = disk.run(now.folders, it)
+            // One answer must fit in what the relay takes from a device: a read past ANSWER_BYTES is left out, and says so.
+            if (brought + r.brought() > Files.ANSWER_BYTES) r = FileResult("refused", Files.TOO_LARGE, Files.ANSWER_FULL_WORDS, it.op, it.folder, it.path)
+            else brought += r.brought()
+            results[i] = r
+            if (r.status == "done") done++
+        }
+        ended()
+        val all = results.map { it!! }
+        if (done == 0) return filesRefused(j, all, e)
+        post(linkedMapOf("job" to j.id, "status" to "done", "decision" to via, "files" to all.map { it.json() }))
+        note(e.copy(decision = decisionWords(via, asked, s.chatMinutes), result = filesResult(all)))
+        if (!asked) notify.say(filesText(j, items, todo, via))
+    }
+
+    /** A files job none of whose files was done: it ends as its first file that was not done. */
+    private fun filesRefused(j: ServerJob, results: List<FileResult>, e: LogEntry) {
+        val first = results.firstOrNull { it.status.isNotEmpty() && it.status != "done" } ?: results[0]
+        val r = linkedMapOf<String, Any?>("job" to j.id, "status" to first.status)
+        first.reason?.let { r["reason"] = it }
+        first.words?.let { r["words"] = it }
+        r["files"] = results.map { it.json() }
+        post(r)
+        note(e.copy(decision = "Not allowed: " + fileReasonWords(first), result = filesResult(results)))
+    }
+
+    /** What the files of a job came to, as the log writes it. */
+    private fun filesResult(results: List<FileResult>) = results.joinToString("; ") { r ->
+        when {
+            r.status == "done" && r.op == "list" -> "listed ${(r.entries?.size ?: 0) + (r.more ?: 0)} entries"
+            r.status == "done" && r.op == "read" -> "read " + Files.sizeText(r.size ?: 0)
+            r.status == "done" -> "wrote " + Files.sizeText(r.size ?: 0)
+            else -> r.status + ": " + fileReasonWords(r)
+        }
+    }
+
+    /** The notification of files used under a grant, without a question (§1.8). */
+    private fun filesText(j: ServerJob, items: List<FileItem>, todo: List<Int>, via: String): String {
+        var what = "used ${todo.size} files in your folders"
+        if (todo.size == 1) {
+            val it = items[todo[0]]
+            val (place, name) = Files.place(it)
+            what = when (it.op) { "list" -> "listed the folder $place"; "read" -> "read “$name” in $place"; else -> "wrote “$name” in $place" }
+        }
+        val now = clock()
+        val how = if (via == "chat") {
+            grants.forJob(j.chatId, j.from, now).firstOrNull { it.chat == ChatGrants.chatOf(j.chatId, j.from) && it.kind == Kind.FILES }
+                ?.let { "allowed in this chat until " + TermsChange.whenText(it.until, now, zone) } ?: "allowed in this chat for a while"
+        } else "allowed until " + TermsChange.whenText(state().terms.terms.files.until, now, zone)
+        return "Sleutel $what for “${Show.oneLine(j.chatTitle)}” ($how)."
+    }
+
+    /**
+     * Adds a folder the system's folder picker gave to Files, from the app's own screen: named as every client names a
+     * folder, and, when it is the root of the phone's storage or holds it, taken only once home says the person confirmed
+     * the warning (the screen shows Files.HOME_WARNING first). Adding a folder widens the terms, so the app's own
+     * confirmation asks for it too. Gives why not, or null.
+     */
+    fun addFolder(chosen: ChosenFolder, home: Boolean): String? {
+        val cur = state().terms
+        if (cur.settings.folders.any { it.uri == chosen.uri || (chosen.path.startsWith("/storage/") && it.path == chosen.path) }) return "This folder is chosen already."
+        val c = Files.choose(chosen.path, TreePath.PHONE_HOME, emptyList(), cur.settings.folders.map { it.name }, "android")
+        if (c.refuse != null) return Files.OWN_WORDS
+        if (c.warn != null && !home) return Files.HOME_WARNING
+        return changeTerms(cur.copy(settings = cur.settings.copy(folders = cur.settings.folders + Folder(c.name, chosen.uri, chosen.path))), Source.APP)
+    }
+
+    /** Takes a folder away from Files: it narrows the terms, so it works at once, from any source. Gives why not, or null. */
+    fun removeFolder(name: String, src: Source): String? {
+        val cur = state().terms
+        val left = cur.settings.folders.filter { it.name != name }
+        if (left.size == cur.settings.folders.size) return "“${Show.oneLine(name)}” is not a folder of Files here."
+        return changeTerms(cur.copy(settings = cur.settings.copy(folders = left)), src)
+    }
+
+    /**
+     * The folders a change of the terms adds, checked whatever sent it: each named as addFolder names it. Gives the lines
+     * the app's confirmation adds (the warning of a folder that is the root of the phone's storage or holds it), or why not.
+     */
+    private fun checkFolders(cur: TermsFile, next: TermsFile): Pair<List<String>, String?> {
+        val lines = ArrayList<String>()
+        val taken = ArrayList<String>()
+        for (f in next.settings.folders) {
+            if (f in cur.settings.folders) { taken += f.name; continue }
+            val c = Files.choose(f.path, TreePath.PHONE_HOME, emptyList(), taken, "android")
+            if (c.refuse != null) return lines to Files.OWN_WORDS
+            if (c.name != f.name) return lines to "The folder “${Show.oneLine(f.name)}” is not one the app can name so. Add it with + Add folder."
+            c.warn?.let { lines += it }
+            taken += c.name
+        }
+        return lines to null
+    }
+
     // ---- the person at the phone ----
 
     /** The persistent notification's state and line (§1.8). */
@@ -550,7 +721,7 @@ class Agent(
     fun resume(): String? = changeTerms(state().terms.let { it.copy(terms = it.terms.copy(paused = false)) }, Source.APP)
 
     /** Whether "Allow without asking until…" is offered for a kind here: for the screen and tapping only while the service that draws the frame is on (§1.8). */
-    fun standing(kind: Kind) = kind == Kind.COMMANDS || screen() != null
+    fun standing(kind: Kind) = kind == Kind.COMMANDS || kind == Kind.FILES || screen() != null
 
     /** Why "Allow without asking until…" is not offered for the screen or tapping here (§1.8, §1.9). */
     fun noStanding(kind: Kind) = "Sleutel cannot show here when it acts, so it does not " + (if (kind == Kind.INPUT) "tap and type" else "see the screen") + " without asking."
@@ -568,6 +739,9 @@ class Agent(
         val changes = TermsChange.changes(cur, next, now, zone)
         if (changes.isEmpty()) return null
         TermsChange.validateSettings(next.settings)?.let { return it }
+        // A folder of Files that is added is checked here whatever sent it: named as the app names it, with the warning of §1.9.
+        val (warnings, wrong) = checkFolders(cur, next)
+        wrong?.let { return it }
         if (changes.any { it.widens }) {
             for (k in listOf(Kind.SCREEN, Kind.INPUT)) {
                 val was = cur.terms.of(k); val g = next.terms.of(k)
@@ -577,7 +751,7 @@ class Agent(
             busy()?.let { return it }
             TermsChange.validate(next, now)?.let { return it }
             val c = if (cur.terms.paused && !next.terms.paused && changes.size == 1) Confirmation(Texts.RESUME_QUESTION, emptyList(), Texts.RESUME_BUTTONS[0], Texts.RESUME_BUTTONS[1])
-            else Confirmation("Change what Sleutel may do on this phone?", TermsChange.confirmation(cur, next, now, zone), "Allow", "Cancel")
+            else Confirmation("Change what Sleutel may do on this phone?", TermsChange.confirmation(cur, next, now, zone) + warnings, "Allow", "Cancel")
             if (!asker.confirm(c)) return NOT_CHANGED
             busy()?.let { return it } // Sleutel began to work here while the confirmation was open
         }

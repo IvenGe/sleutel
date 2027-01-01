@@ -22,7 +22,7 @@ object TermsChange {
     const val BUSY = "Wait until Sleutel is done here (or stop it in its notification), then change this."
     const val WIDEN_IN_APP = "Widen the terms in the app."
 
-    data class Change(val what: String, val from: String, val to: String, val widens: Boolean, val kind: Kind? = null, val pause: Boolean = false) {
+    data class Change(val what: String, val from: String, val to: String, val widens: Boolean, val kind: Kind? = null, val pause: Boolean = false, val folders: Boolean = false) {
         /** The change as the log writes it, with where it was made. */
         fun line(src: Source): String = when {
             pause && to == "paused" -> "Paused (${src.where})"
@@ -93,6 +93,11 @@ object TermsChange {
         flag(Texts.HIDE_SECRETS, sa.hideSecrets, sb.hideSecrets, false)
         flag(Texts.STAY_CONNECTED, sa.stayConnected, sb.stayConnected, true)
         if (sa.leaveTypedOut != sb.leaveTypedOut) out += Change("Leave typed text out of this log", onOff(sa.leaveTypedOut), onOff(sb.leaveTypedOut), true)
+        if (sa.folders != sb.folders) {
+            // A folder added widens Files, whatever Files allows now: it is there the next time Files is on.
+            fun names(xs: List<Folder>) = if (xs.isEmpty()) "none" else xs.joinToString(", ") { it.name }
+            out += Change("Folders of Files", names(sa.folders), names(sb.folders), sb.folders.any { it !in sa.folders }, folders = true)
+        }
         if (sa.blanked != sb.blanked) {
             fun list(xs: List<String>) = if (xs.isEmpty()) "none" else xs.joinToString(", ")
             out += Change("Blank these apps", list(sa.blanked), list(sb.blanked), sa.blanked.any { it !in sb.blanked })
@@ -113,6 +118,10 @@ object TermsChange {
             val k = c.kind
             when {
                 c.pause -> lines += Texts.RESUME_QUESTION
+                c.folders -> {
+                    for (f in b.settings.folders) if (f !in a.settings.folders) lines += "Let Sleutel read and write files in the folder “${f.name}” (${f.path}) when Files allows it?"
+                    if (b.terms.files.scope == Scope.ALLOW) lines += "Anyone who can use your Sleutel account can then read and write files there while you are away."
+                }
                 k != null -> {
                     val g = b.terms.of(k)
                     when {
@@ -153,12 +162,28 @@ object TermsChange {
         return validateSettings(f.settings)
     }
 
-    /** The settings' ranges: a question's time, a chat grant's, the log's days. */
+    /** The settings' ranges: a question's time, a chat grant's, the log's days, and the folders of Files. */
     fun validateSettings(s: Settings): String? = when {
         s.questionSeconds !in 30..300 -> "A question waits 30 to 300 seconds for an answer."
         s.chatMinutes !in listOf(5, 15, 60) -> "“Allow this chat” lasts 5, 15 or 60 minutes."
         s.logDays !in 1..365 -> "The log is kept 1 to 365 days."
-        else -> null
+        else -> validFolders(s.folders)
+    }
+
+    /** How many folders Files may have: enough for a person's own folders, few enough to read in one question (as on every computer). */
+    const val MAX_FOLDERS = 20
+
+    // The folders of Files as the terms hold them: a name and a tree the folder picker gave each, no name twice. Whether a
+    // tree may be chosen, the agent checks when one is added (Agent.addFolder).
+    private fun validFolders(fs: List<Folder>): String? {
+        if (fs.size > MAX_FOLDERS) return "Files has at most 20 folders."
+        val seen = HashSet<String>()
+        for (f in fs) {
+            if (f.name.isBlank() || f.name.toByteArray(Charsets.UTF_8).size > 255 || f.name.any { it.isISOControl() }) return "A folder of Files needs a name."
+            if (!f.uri.startsWith("content://") || f.path.isEmpty() || f.path.any { it.isISOControl() }) return "The folder “${f.name}” has no whole path."
+            if (!seen.add(f.name)) return "Two folders of Files are named “${f.name}”."
+        }
+        return null
     }
 
     /** Whether a widening from this source may go on to the app's confirmation: only from the app, and not while a job runs or within 30 seconds after one. */
