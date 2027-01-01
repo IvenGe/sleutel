@@ -1792,6 +1792,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .main.is-home .topbar{position:sticky;top:0;z-index:5;background:var(--bg)}
 .main.is-home .home{margin-top:auto}
 .main.is-home .composer-wrap{margin-bottom:auto}
+/* The bar stands over the top of the start screen while it scrolls, so a control the keyboard's focus brings into view
+   is kept under the bar, not behind it (52 px, and the safe area on a phone). */
+.main.is-home{scroll-padding-top:52px}
+@media (max-width:820px){.main.is-home{scroll-padding-top:calc(52px + env(safe-area-inset-top))}}
 /* The cells of a table in a reply keep their words whole: a column is at least as wide as its longest word and long
    text wraps at its spaces, where the text of a reply breaks a word anywhere to fit (Owne|r). A table wider than the
    reply scrolls in its box (.table-wrap), as on a phone. A link in a cell still breaks anywhere, as in the text of a

@@ -242,3 +242,32 @@ test('the top bar of the start screen stays in sight while the start screen scro
     }
   } finally { await own.stop(); }
 });
+
+// With the top bar sticky on the start screen, a control that the keyboard's focus brings into view while the start
+// screen scrolls is never left under the bar, where it could not be seen (WCAG 2.4.11): the start screen keeps the
+// bar's height free at its top when it scrolls to a control (scroll-padding-top). Merge of IMPROVE2 part 4, the recheck's
+// nit. This test has a Sleutel of its own, whose account has no chat, so that the welcome shows.
+test('on a short phone the keyboard never leaves the focused control under the top bar of the start screen', async () => {
+  const own = await stack();
+  try {
+    const ui = await open(own, { viewport: { width: 360, height: 400 }, context: { isMobile: true, hasTouch: true }, welcome: true }), p = ui.page;
+    try {
+      await ui.sl(async () => { const sl = window.__sl; sl.S.name = 'Alexandra Example'; sl.saveSettings(); await sl.sync.pull(); });
+      await ui.reload();
+      await p.waitForFunction(() => { const w = document.getElementById('welcome'); return w && w.getClientRects().length && /Alexandra Example$/.test(document.getElementById('greetText').textContent); }, null, { timeout: 30000 });
+      await sleep(300);
+      const where = () => p.evaluate(() => {
+        const a = document.activeElement, r = a.getBoundingClientRect(), bar = document.querySelector('#main > .topbar').getBoundingClientRect();
+        return { name: a.id || a.getAttribute('aria-label') || a.textContent.trim().slice(0, 30), top: Math.round(r.top), bar: Math.round(bar.bottom), inBar: !!a.closest('.topbar') };
+      });
+      await p.focus('#input'); await sleep(150);
+      const seen = [];
+      for (let i = 0; i < 6; i++) {
+        await p.keyboard.press('Shift+Tab'); await sleep(120);
+        const w = await where(); seen.push(w);
+        if (!w.inBar) assert.ok(w.top >= w.bar - 1, `Shift+Tab ${i + 1} left ${w.name} at ${w.top} px, under the top bar that ends at ${w.bar} px: ${JSON.stringify(seen)}`);
+      }
+      assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []);
+    } finally { await ui.close(); }
+  } finally { await own.stop(); }
+});
