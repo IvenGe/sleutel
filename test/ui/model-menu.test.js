@@ -375,8 +375,11 @@ test('Usage & costs names the service and the price it used for each model', asy
 // menu and the text of the page keep the whole name. On wider phones and on a computer it shows as before.
 test('on the smallest phones the model button shows the whole short name of the model', async () => {
   const seen = p => p.evaluate(() => {
-    const n = document.getElementById('modelName'), before = getComputedStyle(n, '::before').content, short = before && !/^(none|normal)$/.test(before);
-    return { shown: short ? JSON.parse(before) : n.textContent, whole: n.scrollWidth <= n.clientWidth + 1, text: n.textContent, label: document.getElementById('modelBtn').getAttribute('aria-label') };
+    const n = document.getElementById('modelName'), b = getComputedStyle(n, '::before'), before = b.content, short = before && !/^(none|normal)$/.test(before);
+    // The short name is cut inside its own box (with its own …), so it is measured in its font against the room it has.
+    const m = document.createElement('span'); m.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font:${b.font}`;
+    m.textContent = short ? JSON.parse(before) : ''; document.body.append(m); const needs = m.getBoundingClientRect().width; m.remove();
+    return { shown: short ? JSON.parse(before) : n.textContent, whole: short ? needs <= n.clientWidth + 0.5 : n.scrollWidth <= n.clientWidth + 1, text: n.textContent, label: document.getElementById('modelBtn').getAttribute('aria-label') };
   });
   const got = {};
   for (const width of [320, 360, 390, 412, 1280]) {
@@ -396,6 +399,36 @@ test('on the smallest phones the model button shows the whole short name of the 
     412: { shown: 'Claude Haiku 5.5', whole: true, text: 'Claude Haiku 5.5', label: LABEL },
     1280: { shown: 'Claude Haiku 5.5', whole: true, text: 'Claude Haiku 5.5', label: LABEL },
   });
+});
+
+// A short name that still does not fit the button (a longer Claude name on a 320 px phone) is cut with a … that can be
+// seen, as the names of other services are, never clipped without a sign: 'Sonnet 5.' would read as another model. The
+// name is measured in the font of the button: it either stands whole in the room of #modelName, or the short name has a
+// … of its own (#modelName, whose font size is 0 there, draws none) and #modelName clips nothing of it.
+test('on the smallest phones a short model name that does not fit ends with a … that can be seen', async () => {
+  const seen = p => p.evaluate(() => {
+    const n = document.getElementById('modelName'), b = getComputedStyle(n, '::before'), m = document.createElement('span');
+    m.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font:${b.font}`; m.textContent = n.dataset.short; document.body.append(m);
+    const needs = m.getBoundingClientRect().width; m.remove();
+    return { short: n.dataset.short, fits: needs <= n.clientWidth + 0.5, ellipsis: b.display === 'block' && b.overflow === 'hidden' && b.textOverflow === 'ellipsis', clipped: n.scrollWidth > n.clientWidth + 1 };
+  });
+  const got = {};
+  for (const width of [320, 360]) {
+    const tab = await open(app, { viewport: { width, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = tab.page;
+    try {
+      await tab.use('anthropic', 'claude-haiku-5-5');
+      await p.waitForFunction(() => document.getElementById('modelName').dataset.short === 'Haiku 5.5');
+      got[width + ' Haiku'] = await seen(p);
+      // A model the list of the service names 'Claude Sonnet 5.5' (kept in this page only, never saved).
+      await p.evaluate(async () => { const S = window.__sl.S; S.models.anthropic = [...S.models.anthropic, { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' }]; S.model = 'claude-sonnet-5-5'; (await import('/app/ui/modelname.js')).paintModel(); });
+      got[width + ' Sonnet'] = await seen(p);
+      assert.deepEqual(tab.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally { await tab.close(); }
+  }
+  const { short, fits, clipped } = got['320 Haiku'];
+  assert.deepEqual({ short, fits, clipped }, { short: 'Haiku 5.5', fits: true, clipped: false }, 'Haiku 5.5 stands whole at 320 px');
+  assert.equal(got['320 Sonnet'].fits, false, 'Sonnet 5.5 does not fit at 320 px');
+  for (const [k, v] of Object.entries(got)) assert.ok(v.fits || (v.ellipsis && !v.clipped), `${k}: cut without a … that can be seen: ${JSON.stringify(v)}`);
 });
 
 test('the page logged no errors', () => {

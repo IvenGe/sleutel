@@ -1825,8 +1825,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 /* On the smallest phones (380 px and less) the model button shows a Claude model without the word Claude
    (ui/modelname.js paintModel sets data-short), so that the rest of the name stands whole; the text of the button, its
    name for a screen reader and the model menu keep the whole name. The spacer before the button has no room left there
-   at 320 px, so the button gives 4 px of its own side room to the name ('Haiku 5.5' needs 58 px). */
-@media (max-width:380px){#modelName[data-short]{font-size:0}#modelName[data-short]::before{content:attr(data-short);font-size:13.5px}#modelBtn{padding:0 4px}}
+   at 320 px, so the button gives 4 px of its own side room to the name ('Haiku 5.5' needs 58 px). A short name that
+   still does not fit ('Sonnet 5.5' at 320 px) ends with a … of its own, as other names do: the … of #modelName, whose
+   font size is 0 there, would not be seen, and 'Sonnet 5.' would read as another model. */
+@media (max-width:380px){#modelName[data-short]{font-size:0}#modelName[data-short]::before{content:attr(data-short);font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis}#modelBtn{padding:0 4px}}
 </style>
 </head>
 <body>
