@@ -20,7 +20,8 @@ import { allSecrets, chatComputers, cleanHost, envById, envName, envNet, envPkgs
 import { namesFor, RUN_TOOL } from './hint.js';
 import { offerText, SCREEN_TOOLS } from '../paired/hint.js';
 import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from '../paired/registry.js';
-import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf, screenOutcomes, SHOT_WORDS, tainted } from '../paired/run.js';
+import { actOnDevice, downloadFromDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf, screenOutcomes, SHOT_WORDS, tainted } from '../paired/run.js';
+import { ACT_MAX, describeItem, FILES_TOOL, fileOutcome, filesJob, filesOn, filesTool, foldersOf, itemOf, jobsOf, keepOut, nameOf, notDownloaded, outOf, sizeText, tooLargeText } from '../paired/files.js';
 import { batchesOf, capText, clearingFor, clearingRefused, describe, fullText, isScreenCall, jobOf, LATER, normalize, outside, pastText, PICTURES_MAX, screenTool, SHOTS_MAX,
   SHOTS_UNCLEARED, showsScreen, TOOLSET, toolsetFor, toolsetRefused } from '../paired/actions.js';
 import { saveSettings } from '../core/save.js';
@@ -107,8 +108,13 @@ function offerNow(chat, prov, masking, down = sbxDown, model) {
   // unless the service refused that for its model earlier while this page is open (CLEARING_REFUSED).
   const clear = !!plan.key && !CLEARING_REFUSED.has(plan.model);
   const screen = plan.key ? { key: plan.key, name: names[keys.indexOf(plan.key)], toolset: !!plan.toolset, cap: clear ? SHOTS_MAX : SHOTS_UNCLEARED, clear } : null;
-  const offer = { keys, main: keys[keys.length - 1], tool, tools: [tool, ...(screen ? [plan.toolset || screenTool(screen.name)] : [])], hint, names, shown: namesFor(raw), envs,
-    several: keys.length > 1, multi: keys.length > 1 || earlier.length > 0, devices: keys.filter(isDevice), screen };
+  // The files of the devices that allow Files and chose folders (design device-control P11): one device_files tool for
+  // all of them, named as the model knows them (masked under the privacy mask, as in the text and the enum of commands).
+  const files = keys.flatMap((k, i) => isDevice(k) && deviceState(k) === 'paired' && filesOn(deviceById(k)) ? [{ key: k, name: names[i], device: deviceById(k) }] : []);
+  const filesT = files.length ? filesTool(files) : null;
+  if (filesT && masking) filesT.description = maskText(chat, filesT.description);
+  const offer = { keys, main: keys[keys.length - 1], tool, tools: [tool, ...(screen ? [plan.toolset || screenTool(screen.name)] : []), ...(filesT ? [filesT] : [])], hint, names, shown: namesFor(raw), envs,
+    several: keys.length > 1, multi: keys.length > 1 || earlier.length > 0, devices: keys.filter(isDevice), screen, files: files.map(f => f.key) };
   // A model that refused the toolset (chat/send.js, paired/actions.js toolsetRefused) gets the screen tool in its place for
   // the rest of the reply, and the text says the tool it has.
   offer.withoutToolset = () => {
@@ -217,7 +223,7 @@ const whereNow = e => e && !envById(e.id) ? `“${envName(e)}” was deleted, so
 // from Settings, and every drawing has the same.
 export function sandboxAskEl(st) {
   if (uiOf(st).hold) return holdEl(st);
-  if (st.t === 'screen') return screenAskEl(st);
+  if (st.t === 'screen' || st.t === 'files') return screenAskEl(st);
   const u = uiOf(st), w = el('div', u.device ? 'cmd-ask cmd-device' : 'cmd-ask'), why = el('span');
   if (!u.askId) u.askId = 'ask-' + uid();
   why.id = u.askId; w.setAttribute('role', 'group'); w.setAttribute('aria-labelledby', why.id);
@@ -324,12 +330,15 @@ function skipWithNote(u, skip) {
 // under the first of their steps: why it asks, each action as the device will do it, and Run, Skip, Run all and When to
 // ask… as under a command. What is typed is shown in full, with the characters that are hard to see marked: the person
 // approves what goes to their computer. It lives in the page's memory (uiOf(st).acts), never in the stored chat.
+// The files of a turn on a device (files) are asked about the same way, each file as the device will name it.
 function screenAskEl(st) {
-  const u = uiOf(st), w = el('div', 'cmd-ask cmd-device screen-ask'), why = el('span'), acts = u.acts || [], many = acts.length > 1;
+  const u = uiOf(st), w = el('div', 'cmd-ask cmd-device screen-ask'), why = el('span'), acts = u.acts || [], many = acts.length > 1, files = st.t === 'files';
   if (!u.askId) u.askId = 'ask-' + uid();
   why.id = u.askId; w.setAttribute('role', 'group'); w.setAttribute('aria-labelledby', why.id);
-  why.textContent = st.ask === true ? `Sleutel asks before it uses the screen of “${st.computerName || 'the device'}”.`
-    : `Sleutel asks first, because ${many ? 'these actions' : 'this action'} ${many ? String(st.ask).replace(/^runs /, 'run ') : st.ask}.`;
+  why.textContent = files ? (st.ask === true ? `Sleutel asks before it uses the files of “${st.computerName || 'the device'}”.`
+    : `Sleutel asks first, because ${many ? 'these files are' : 'this file is'} on ${String(st.ask).replace(/^runs on /, '')}.`)
+    : st.ask === true ? `Sleutel asks before it uses the screen of “${st.computerName || 'the device'}”.`
+      : `Sleutel asks first, because ${many ? 'these actions' : 'this action'} ${many ? String(st.ask).replace(/^runs /, 'run ') : st.ask}.`;
   const list = el('ol', 'screen-acts');
   for (const a of acts) list.appendChild(el('li')).textContent = commandAsShown(a);
   w.append(why, list);
@@ -347,7 +356,7 @@ function screenAskEl(st) {
     $('settings').addEventListener('close', () => { if (u.answer && u.how.isConnected && !document.querySelector('dialog[open]')) u.how.focus(); }, { once: true });
   }, 'btn-link');
   const all = u.allOn ? pbtn(`Run all on “${u.allOn}”`, go('all')) : pbtn('Run all in this reply', go('all'));
-  if (u.allOn) all.title = `Runs the further commands and actions of this reply on “${u.allOn}” without asking`;
+  if (u.allOn) all.title = files ? `Uses the files of “${u.allOn}” for the rest of this reply without asking` : `Runs the further commands and actions of this reply on “${u.allOn}” without asking`;
   w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, how);
   keepFocus(w, u);
   firstDrawn(u, [why.textContent, ...acts.map((a, i) => `${i + 1}. ${commandAsShown(a)}`)].join(' '));
@@ -467,8 +476,8 @@ function parkFocus() {
 function holdEl(st) {
   if (uiOf(st).hold === 'screen') return shotHoldEl(st);
   const u = uiOf(st), w = el('div', 'cmd-ask cmd-hold'), why = el('span'), ask = el('p', 'sbx-context');
-  why.textContent = u.hold === 'putBack' ? HOLD_WORDS.putBack : HOLD_WORDS.encoded;
-  ask.textContent = HOLD_WORDS.ask(u.service);
+  why.textContent = { putBack: HOLD_WORDS.putBack, filesBack: HOLD_WORDS.filesBack, filesEncoded: HOLD_WORDS.filesEncoded }[u.hold] || HOLD_WORDS.encoded;
+  ask.textContent = u.hold === 'filesBack' || u.hold === 'filesEncoded' ? HOLD_WORDS.filesAsk(u.service) : HOLD_WORDS.ask(u.service);
   const go = v => () => {
     if (!u.answer) return;
     const next = w.contains(document.activeElement) ? [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w) : null;
@@ -699,7 +708,12 @@ function askReach(chat, at) {
 // rounds every call is answered without running, and its step is done at once.
 export async function sandboxCalls(chat, prov, calls, offer, signal, queue, msg, { limit = false } = {}) {
   if (limit) {
-    calls.forEach(c => { if (!c.st) return; if (isScreenCall(c)) Object.assign(asScreen(c.st, offer), { label: `Not done on “${c.st.computerName || 'the device'}”`, error: 'Past the most rounds one reply may take' }); c.st.done = true; });
+    calls.forEach(c => {
+      if (!c.st) return;
+      if (isScreenCall(c)) Object.assign(asScreen(c.st, offer), { label: `Not done on “${c.st.computerName || 'the device'}”`, error: 'Past the most rounds one reply may take' });
+      if (c.name === FILES_TOOL) Object.assign(asFiles(c.st), { label: 'Not done', error: 'Past the most rounds one reply may take' });
+      c.st.done = true;
+    });
     queue(); return calls.map(() => offer && offer.screen ? SCREEN_LIMIT_TEXT : LIMIT_TEXT);
   }
   const reach = readBy(chat, msg), round = { got: new Set() }, results = new Array(calls.length), groups = new Map();
@@ -711,6 +725,15 @@ export async function sandboxCalls(chat, prov, calls, offer, signal, queue, msg,
       if (c.st) asScreen(c.st, offer);
       if (!groups.has(offer.screen.key)) groups.set(offer.screen.key, []);
       groups.get(offer.screen.key).push(i);
+      return;
+    }
+    // A call of the files of a device goes to the device it names, or to the one device whose files the reply offers.
+    if (c.name === FILES_TOOL) {
+      const k = filesKeyFor(chat, offer, c.input && c.input.computer);
+      if (k === null) { results[i] = noFiles(chat, offer, c, queue); return; }
+      if (c.st) asFiles(c.st, offer, k);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(i);
       return;
     }
     const asked = c.name === RUN_TOOL.name && c.input ? c.input.computer : undefined, key = computerFor(chat, offer, asked);
@@ -734,6 +757,7 @@ export async function sandboxCalls(chat, prov, calls, offer, signal, queue, msg,
           const idx = part.calls.map(j => list[j]);
           idx.forEach(i => { if (calls[i].st) delete calls[i].st.queued; });
           if (part.screen) (await onScreen(chat, prov, idx.map(i => calls[i]), ctl.signal, queue, msg, { key, offer, reach, round })).forEach((r, k) => { results[idx[k]] = r; });
+          else if (part.files) (await onFiles(chat, prov, idx.map(i => calls[i]), ctl.signal, queue, msg, { key, offer, reach, round })).forEach((r, k) => { results[idx[k]] = r; });
           else results[idx[0]] = await runOn(chat, prov, calls[idx[0]], ctl.signal, queue, msg, { key, offer, reach, round });
         }
       } catch (e) { stop(); throw e; }
@@ -1421,6 +1445,167 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
   later(0);
   return finish();
 }
+/* ---- the files of a paired device (design device-control 2.2, 4.6, 5.2; build step P11) ---- */
+// The device decides whether a file is listed, read or written (it asks there, as its terms say, and never reaches
+// outside the folders the person chose there); the page sends the device_files calls of a round as one job (at most 20,
+// each job within the relay's size) and hands each call the answer for its file. Run all under the page's question of a
+// turn covers the files of that device for the rest of the reply, kept as the key with FILES after it.
+const FILES = '\u0000files';
+// The device a call of device_files goes to: the one it names (by name as the model knows it), else the main computer
+// when it offers its files, else the one device of the reply that does. null: none does, or it named none of them.
+function filesKeyFor(chat, offer, asked) {
+  const files = offer.files || [];
+  if (asked == null || asked === '') return files.includes(offer.main) ? offer.main : files.length === 1 ? files[0] : null;
+  const k = computerFor(chat, offer, asked);
+  return k && files.includes(k) ? k : null;
+}
+// The step of a call of the files (formats/shared.js makes it so when the name is known in time), on its device.
+function asFiles(st, offer, key) {
+  if (st.t !== 'files') st.t = 'files';
+  delete st.command;
+  if (offer && key) Object.assign(st, { computer: key, computerName: offer.shown[offer.keys.indexOf(key)] });
+  return st;
+}
+function noFiles(chat, offer, c, queue) {
+  const st = asFiles(c.st || {}), asked = c.input && typeof c.input.computer === 'string' ? c.input.computer : '';
+  const named = (offer.files || []).map(k => `“${offer.names[offer.keys.indexOf(k)]}”`).join(', ');
+  const text = !named ? 'Not done: no device offers its files in this reply.'
+    : asked ? `Not done: “${asked}” is no device whose files this reply offers. Use one of: ${named}.` : `Not done: name the device in computer, one of: ${named}.`;
+  Object.assign(st, { label: 'Not done', error: asked ? `No device called “${unmaskText(chat, asked)}” offers its files here` : 'The call named no device', done: true }); queue();
+  return text;
+}
+// The files attached to the chat by name, as a write takes one (features/python.js runFiles gives them as the sandbox
+// gets them; under the privacy mask only what the mask lets go): { data: base64 }, or { tooLarge } past what one job
+// can carry, or null. Their bytes are read once, when a write names them.
+async function attachedOf(chat, masked, names, signal) {
+  const out = new Map();
+  if (!names.length) return out;
+  const all = runFiles(chat, masked);
+  for (const n of names) {
+    const f = all.find(x => x.name === n || x.raw === n);
+    if (!f) continue;
+    if (f.size > ACT_MAX) { out.set(n, { tooLarge: true }); continue; }
+    const bytes = f.bytes || (typeof f.load === 'function' ? await f.load(signal) : null);
+    if (bytes) out.set(n, bytes.length > ACT_MAX ? { tooLarge: true } : { data: bytesToB64(bytes) });
+  }
+  return out;
+}
+async function onFiles(chat, prov, cs, signal, queue, msg, at) {
+  const { key, offer } = at, called = offer.names[offer.keys.indexOf(key)], named = offer.shown[offer.keys.indexOf(key)];
+  const p = prov === undefined ? S.provider : prov, masked = maskOn(chat, p), service = (PROVIDERS[p] || {}).name || '';
+  const sts = cs.map(c => asFiles(c.st || (c.st = {}), offer, key)), results = new Array(cs.length), words = { name: called, shown: named, act: 'files', at: atText };
+  const end = (k, o) => {
+    const st = sts[k];
+    Object.assign(st, { label: o.label, done: true }); delete st.deviceAsks;
+    if (o.error) st.error = o.line || 'Not done'; else delete st.error;
+    for (const f of ['stopped', 'lost', 'skipped']) if (o[f]) st[f] = true;
+    if (o.note) st.note = [st.note, o.note].filter(Boolean).join(' · ');
+    results[k] = o.text;
+  };
+  const d = deviceById(key), real = t => unmaskText(chat, t);
+  // Each call as the file of a job, with the real values of the privacy mask's placeholders (the device holds the real
+  // files), or refused here with words: an action of three, a folder the device chose, a write of text or of an attached
+  // file that one job can carry.
+  const names = cs.map(c => c.input && c.input.action === 'write' && typeof c.input.attachment === 'string' ? real(c.input.attachment.trim()) : '').filter(Boolean);
+  const att = await attachedOf(chat, masked, names, signal);
+  const items = cs.map((c, k) => {
+    const it = itemOf(c.input, { folders: foldersOf(d), attached: n => att.get(n) || null, unmask: real, name: called });
+    if (it.error) { end(k, { text: it.error, label: `Not done on “${named}”`, line: it.error.replace(/^Not done: /, ''), error: true }); return null; }
+    const dsc = describeItem(it, { name: named });
+    Object.assign(sts[k], { op: it.op, folder: it.folder, path: it.path, label: dsc.working, sub: dsc.sub, done: false });
+    return it;
+  });
+  queue();
+  const send = items.flatMap((it, k) => (it ? [k] : []));
+  if (!send.length) return results;
+  const all = o => { for (const k of send) end(k, o); queue(); return results; };
+  if (deviceState(key) === 'unknown') await ensureDevices();
+  if (deviceState(key) === 'unknown') return all({ label: `Not done on “${named}”`, line: 'Sleutel could not reach the list of your paired devices', error: true,
+    text: `Not done: Sleutel could not reach the list of the user's paired devices, so nothing was sent to “${called}”. Try again in a moment.` });
+  const refused = r => { const no = refusalOf(r, words); return { label: no.label.replace(/^Command (?:failed|not run) on/, 'Not done on'), line: no.error, text: no.text.replace(/\bthis command\b/g, 'this'), error: true }; };
+  if (!d || deviceState(key) === 'unpaired') return all(refused({ status: 'refused', reason: 'unpaired' }));
+  if (d.state === 'cloned') return all(refused({ status: 'refused', reason: 'cloned' }));
+  if (noAnswers(msg, key) >= 2) return all({ label: `No answer on “${named}”`, line: 'Not sent: nobody answered there twice in this reply', error: true,
+    text: `Not sent: the device “${called}” did not answer twice in this reply, so Sleutel asks it nothing more now. Tell the user.` });
+  const pin = pinOf(chat, offer.keys); if (pin) Object.assign(chat, pin);
+  // The page's questions on top of the device's (§2.5, §2.6), once for the files of this turn, under the first of them:
+  // Before every command and action, and the reach question in every mode and after Run all.
+  const crossing = askReach(chat, at), why = crossing ? crossing.text : d.pageAsks === 'always' ? true : '';
+  if (why && (crossing || !allowed(msg, key + FILES))) {
+    const first = sts[send[0]];
+    Object.assign(uiOf(first), { allOn: offer.several ? named : '', device: d.id, acts: send.map(k => describeItem(items[k]).ask) });
+    for (const k of send) sts[k].label = `Wants to use the files of “${named}”`;
+    first.ask = why;
+    const answer = await answerOf(chat, first, signal, queue);
+    if (answer === 'all') allow(msg, key + FILES);
+    if (answer === 'skip') return all({ label: `Skipped on “${named}”`, line: 'You chose not to do this', error: true, skipped: true,
+      text: `The user looked at this on “${called}” and chose not to do it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.` });
+    for (const k of send) sts[k].label = describeItem(items[k], { name: named }).working;
+    if (crossing) { const was = at.reach.ok.get(key) || new Set(); crossing.from.forEach(a => was.add(a)); at.reach.ok.set(key, was); }
+    queue();
+  }
+  // A write too large for one job is refused in words; the others go in jobs of at most 20 within the relay's size.
+  const { jobs, too } = jobsOf(send.map(k => items[k]));
+  for (const j of too) end(send[j], { text: tooLargeText, label: `Not done on “${named}”`, line: 'Too large to send to the device in one job', error: true });
+  // A path or a text whose placeholders were put back makes later text of this device wait for Send under the mask (§5.2).
+  const hold = holdOf(msg);
+  if (masked && send.some(k => { const i = cs[k].input || {}; return ['folder', 'path', 'text', 'attachment'].some(f => typeof i[f] === 'string' && real(i[f]) !== i[f]); })) hold.back.add(key);
+  toldKept(d);
+  for (const group of jobs) {
+    const ks = group.map(j => send[j]);
+    let r, waiting = false;
+    const onState = state => {
+      const asks = state === 'asking';
+      if (asks && !waiting) { waiting = true; waitOn(chat.id); renderList(); notifyWaiting(chat.id); }
+      if (!asks && waiting) { waiting = false; waitOff(chat.id); renderList(); }
+      for (const k of ks) { if (asks) Object.assign(sts[k], { label: `Waiting for your OK on “${named}”`, deviceAsks: true }); else { sts[k].label = describeItem(items[k], { name: named }).working; delete sts[k].deviceAsks; } }
+      queue();
+    };
+    try {
+      r = await actOnDevice(d, { chat: { id: chat.id, title: chat.private ? '' : chat.title || '', private: !!chat.private }, from: 'model', to: service, tainted: tainted(chat, key), job: filesJob(ks.map(k => items[k])) }, signal, onState);
+    } catch (e) {
+      for (const k of ks) { delete sts[k].deviceAsks; sts[k].label = describeItem(items[k], { name: named }).working; }
+      if (e.name === 'AbortError') { if (e.started) ks.forEach(k => { sts[k].stopped = true; }); queue(); throw e; }
+      if (e.lost) {
+        for (const k of ks) end(k, { label: `Answer lost from “${named}”`, line: 'Sleutel lost the answer of the device, so this may have been done', error: true, stopped: true, lost: true,
+          text: `Sleutel did not get the answer of the device “${called}” (${e.message}): this may have been done, or not at all. List the folder to see before you write again.` });
+        continue;
+      }
+      for (const k of ks) end(k, { label: `Not done on “${named}”`, line: `Sleutel could not send it: ${e.message}`, error: true, text: `Not done: Sleutel could not send this to the device “${called}”: ${e.message}. Try again in a moment.` });
+      continue;
+    } finally { if (waiting) { waitOff(chat.id); renderList(); } }
+    if (r && r.status === 'stopped' && signal.aborted) { ks.forEach(k => { sts[k].stopped = true; }); throw aborted(); }
+    if (r.status === 'timeout') noAnswer(msg, key);
+    // The job was not done as a whole (not allowed, no answer, Files off, paused, offline): each file says so.
+    if (!Array.isArray(r.files)) { const no = refused(r); for (const k of ks) end(k, { ...no, ...(r.status === 'stopped' ? { stopped: true } : {}) }); queue(); continue; }
+    const secrets = allSecrets();
+    for (let j = 0; j < ks.length; j++) {
+      const k = ks[j], st = sts[k], o = fileOutcome(r.files[j], items[k], { name: called, shown: named });
+      if (o.out) keepOut(msg, key, named, o.out);
+      // What came back is the device's data (a listing, a file's text): the step shows it with every saved secret hidden,
+      // later rounds count it as read from the device (askReach, carriesOut), and it taints other devices' jobs.
+      if (o.read) { at.round.got.add(key); st.read = true; const shownText = hideSecrets(o.output || '', secrets); st.output = shownText.length > 8000 ? shownText.slice(0, 4400) + `\n… [${shownText.length - 8000} characters left out] …\n` + shownText.slice(-3200) : shownText; }
+      let text = hideSecrets(o.text, secrets);
+      if (masked && (o.read || o.words)) {
+        // Under the privacy mask what the mask cannot vouch for waits for Send (§5.2), as a command's output does: every
+        // later text of a device whose values were put back, and a file that looks encoded.
+        const doubt = !o.read ? '' : hold.back.has(key) ? 'filesBack' : looksEncoded(o.output || '') ? 'filesEncoded' : '';
+        if (doubt && !hold.all) {
+          Object.assign(uiOf(st), { hold: doubt, service: service || 'the service' });
+          st.ask = 'hold';
+          let answer;
+          try { answer = await answerOf(chat, st, signal, queue); } finally { uiOf(st).hold = ''; }
+          if (answer === 'all') hold.all = true;
+          if (answer === 'no') { end(k, { ...o, text: HOLD_WORDS.filesKept, note: `Not sent to ${service || 'the service'}: you chose not to send it` }); continue; }
+        }
+        text = await maskOutput(chat, prov, msg, st, signal, queue)(text);
+      }
+      end(k, { ...o, text });
+    }
+    queue();
+  }
+  return results;
+}
 // The box and the files a command left in /workspace/out, under the reply. With one computer in play: the box of every
 // answer that has one and the files of every answer with a list, as before. With more: per computer (computerOut: its
 // box, its name, and the list of its last answer that had one), and sandboxBox and sandboxFiles, which older pages
@@ -1729,11 +1914,47 @@ function keepAllowFocus(w, u) {
 // with several computers in play keeps them per computer (computerOut): a line for each computer that has files, in the
 // order its steps ran, each downloading from that computer's own sandbox. Otherwise the line of before, from the box
 // the reply kept, which is also what an older page wrote.
+// The files the AI wrote in Sleutel out of a paired device come after them, a line per device (From “Laptop”:), each
+// downloaded through the server when it is pressed, which asks the device again (deviceDownload).
 export const sandboxFilesPart = ({ chat, m }) => {
-  const per = filesPerComputer(m);
-  if (per.length) { const w = el('div'); per.forEach(([name, o]) => w.appendChild(filesLine(chat, `From “${name}”:`, o.box, o.files))); return w; }
-  return m.sandboxFiles && m.sandboxFiles.length ? sandboxFilesEl(chat, m) : null;
+  const per = filesPerComputer(m), devices = outOf(m);
+  const box = per.length ? el('div') : m.sandboxFiles && m.sandboxFiles.length ? sandboxFilesEl(chat, m) : null;
+  if (per.length) per.forEach(([name, o]) => box.appendChild(filesLine(chat, `From “${name}”:`, o.box, o.files)));
+  if (!devices.length) return box;
+  const w = el('div');
+  if (box) w.appendChild(box);
+  devices.forEach(([key, o]) => w.appendChild(deviceFilesLine(chat, key, o)));
+  return w;
 };
+function deviceFilesLine(chat, key, o) {
+  const w = el('div', 'sbx-files'), t = el('span'); t.textContent = `From “${o.name}”:`; w.appendChild(t);
+  o.files.forEach(f => {
+    const b = el('button', 'code-copy', I.down + '<span></span>'); b.type = 'button';
+    b.querySelector('span').textContent = `${nameOf(f.path)}${Number.isSafeInteger(f.size) ? ` (${sizeText(f.size)})` : ''}`;
+    b.title = `Download it from “${o.name}”; the device may ask first`;
+    b.addEventListener('click', () => deviceDownload(chat, key, o.name, f, b));
+    w.appendChild(b);
+  });
+  return w;
+}
+// A file of Sleutel out, fetched from the device through the server when it is pressed: the device decides it again, as
+// a read for the person's browser, and may ask there; nothing of it goes to the AI, so no service is named. A No, no
+// answer or a file that is gone there says why, in the device's words where it gave them.
+async function deviceDownload(chat, key, shown, f, b) {
+  if (b.getAttribute('aria-busy') === 'true') return;
+  const file = nameOf(f.path);
+  if (deviceState(key) === 'unknown') await ensureDevices();
+  const d = deviceById(key);
+  if (!d || deviceState(key) === 'unpaired') { toast(notDownloaded({ status: 'refused', reason: 'unpaired' }, { shown, file })); return; }
+  b.setAttribute('aria-busy', 'true');
+  toast(`Asking “${shown}” for “${file}”…`);
+  try {
+    const got = await downloadFromDevice(d, { chat: { id: chat.id, title: chat.private ? '' : chat.title || '', private: !!chat.private }, folder: f.folder, path: f.path });
+    if (got.no) { toast(notDownloaded(got.no, { shown, file })); return; }
+    const url = URL.createObjectURL(got.blob), a = el('a'); a.href = url; a.download = got.name || file; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast(`“${file}” came from “${shown}”.`);
+  } catch (e) { toast(`“${file}” did not come from “${shown}”: ${e.message}.`); } finally { b.removeAttribute('aria-busy'); }
+}
 // The computers of a reply that left files, as [name, { box, files }], in the order of its steps.
 function filesPerComputer(m) {
   const out = m.computerOut && typeof m.computerOut === 'object' ? m.computerOut : {};

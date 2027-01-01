@@ -85,6 +85,24 @@ function commandsHold(mine) {
 const nothing = () => '';
 const unlessDone = text => st => st.done ? '' : text;
 
+/* ---- the files of a paired device (sandbox/tool.js onFiles; design device-control 2.2, build step P11) ---- */
+// What was done with the files of a device, by what was done ('Read 2 files and wrote 1 file on “Laptop”'), then how many
+// were not done; a turn the person skipped, or that did nothing, says so. The device of the first step names them all:
+// the tool names the device of each call, and a reply rarely uses the files of two.
+const FILE_DONE = [['list', 'listed', 'folder'], ['read', 'read', 'file'], ['write', 'wrote', 'file']];
+// A file the reply ended while it still worked or waited (its label says what it was about to do) was not done.
+export const filesWorking = st => /^(?:Listing|Reading|Writing|Wants to use the files of|Waiting for your OK on) /.test(st.label || '');
+function filesSum(mine) {
+  const name = (mine.find(x => x.computerName) || {}).computerName, on = name ? ` on “${name}”` : ' on the device';
+  const done = mine.filter(x => x.done && !x.error && !x.skipped && !x.stopped && !filesWorking(x)), skipped = mine.filter(x => x.skipped).length, rest = mine.length - done.length - skipped;
+  const did = FILE_DONE.map(([op, word, what]) => { const n = done.filter(x => x.op === op).length; return n ? `${word} ${plural(n, what)}` : ''; }).filter(Boolean);
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  if (did.length) return cap(`${did.length > 1 ? `${did.slice(0, -1).join(', ')} and ${did[did.length - 1]}` : did[0]}${on}${rest ? `, ${rest} not done` : ''}${skipped ? `, ${skipped} skipped` : ''}`);
+  if (skipped && !rest) return `Skipped ${plural(skipped, 'file')}${on}`;
+  return mine.some(x => x.stopped) ? `Stopped${on}` : `Could not use the files${name ? ` of “${name}”` : ' of the device'}`;
+}
+const filesLive = (st, mine) => st.done ? '' : `Using the files${(mine.find(x => x.computerName) || {}).computerName ? ` of “${mine.find(x => x.computerName).computerName}”` : ''}…`;
+
 /* ---- the steps of the route: the router, the privacy mask, what was remembered ---- */
 // Why the local model did not read all that went out under the privacy mask, as the step about the mask says it
 // (features/mask.js): 'your local model was too slow, so only the built-in patterns were used', or that none looks
@@ -165,6 +183,7 @@ const LINES = [
   { t: 'tool', sum: mine => `Used ${plural(mine.length, 'tool')}`, live: unlessDone('Using a tool…'), hold: nothing },
   { t: 'cmd', sum: commands, live: commandsLive, hold: commandsHold, lasting: true },        // commands on several computers run at once
   { t: 'screen', sum: screenSum, live: screenLive, hold: screenHold, lasting: true },        // the screen of a paired device: a batch of actions
+  { t: 'files', sum: filesSum, live: filesLive, hold: screenHold, lasting: true },         // the files of a paired device: the files of a turn
   { t: 'think', sum: () => 'Thought it through', live: unlessDone('Thinking…'), hold: nothing },
 ];
 const ofKind = (steps, k) => steps.filter(x => x.t === k.t);

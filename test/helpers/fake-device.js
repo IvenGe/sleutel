@@ -149,7 +149,7 @@ function denied(parts, os) {
 }
 const isFolder = v => v && typeof v === 'object' && !Buffer.isBuffer(v);
 const bytesOf = v => (Buffer.isBuffer(v) ? v : Buffer.from(String(v), 'utf8'));
-const sizeText = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1000 ? `${Math.round(n / 1000)} KB` : n === 1 ? '1 byte' : `${n} bytes`);
+const sizeText = n => (n < 1000 ? (n === 1 ? '1 byte' : `${n} bytes`) : Math.round(n / 1000) < 1000 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);      // vectors/files.json sizes
 const place = (folder, parts) => [folder, ...parts].join(' › ');
 // What the device asks for one file, in its words (PROTOCOL.md, Files: The question).
 function fileWords(it, size) {

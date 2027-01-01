@@ -242,7 +242,7 @@ const TYPES = { txt: 'text/plain; charset=utf-8', md: 'text/markdown; charset=ut
 const typeOf = name => { const m = /\.([A-Za-z0-9]{1,8})$/.exec(name); return (m && Object.hasOwn(TYPES, m[1].toLowerCase()) && TYPES[m[1].toLowerCase()]) || 'application/octet-stream'; };
 // The name in Content-Disposition: quoted in plain ASCII (what is not, and quotes, as _), and whole in UTF-8.
 const dispositionOf = name => `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`;
-const sizeText = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1000 ? `${Math.round(n / 1000)} KB` : `${n} bytes`);
+const sizeText = n => (n < 1000 ? (n === 1 ? '1 byte' : `${n} bytes`) : Math.round(n / 1000) < 1000 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);      // vectors/files.json sizes
 
 // ---- where the request came from ----
 
@@ -636,7 +636,7 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     const over = typeof b.job === 'string' && JOB.test(b.job) && (j ? j.dev === who.id && !!j.done : true) ? [b.job] : [];
     return ctx.reply(200, { cancel: [...cancelsOf(h), ...over], now: now() });
   }
-  // The answer of a download, for the page: the file's name, size and type, and its bytes kept with the job (in memory
+  // The answer of a download, for the page: the file's name, size and type, and the job that holds its bytes (in memory
   // only) for the one fetch that takes them (/paired/fetch); or why there is none, in the device's words.
   function downloadOf(j, r) {
     const f = r.files && r.files[0], name = j.act.path.split(/[\\/]/).filter(Boolean).pop();
@@ -646,7 +646,7 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     if (typeof f.data !== 'string') return { status: 'refused', decision: r.decision, reason: 'too-large', words: `“${name}” is ${sizeText(f.size || f.left || 0)}; Sleutel brings at most 2 MB from a device.` };
     const bytes = Buffer.from(f.data, 'base64');
     j.file = { name, type: typeOf(name), bytes };
-    return { status: 'done', decision: r.decision, file: { name, size: bytes.length, type: j.file.type } };
+    return { status: 'done', decision: r.decision, file: { name, size: bytes.length, type: j.file.type, job: j.id } };
   }
   function result(ctx, who, b) {
     const h = hubOf(who.id), j = typeof b.job === 'string' ? jobs.get(b.job) : null;

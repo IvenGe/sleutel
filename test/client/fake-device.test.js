@@ -92,9 +92,9 @@ test('a fake device lists, reads and writes in its made-up folders, refuses a do
     'Sleutel wants to write “report.md” (9 bytes) in Documents › Sleutel out.'], 'one question for the three it took, in its own words; the dot folder was refused before');
 
   const dl = await settle(await call(app, 'POST', '/api/paired/download', { device: dev.id, chat, to: 'Anthropic', folder: 'Documents', path: 'Sleutel out/report.md' }));
-  assert.deepEqual(dl.done, { status: 'done', decision: 'once', file: { name: 'report.md', size: 9, type: 'text/markdown; charset=utf-8' } });
-  assert.equal(dev.questions.slice(-1)[0].files[0], 'Sleutel wants to send “report.md” (9 bytes) in Documents › Sleutel out to your browser.');
   const jobId = dev.jobs.slice(-1)[0].id;
+  assert.deepEqual(dl.done, { status: 'done', decision: 'once', file: { name: 'report.md', size: 9, type: 'text/markdown; charset=utf-8', job: jobId } });
+  assert.equal(dev.questions.slice(-1)[0].files[0], 'Sleutel wants to send “report.md” (9 bytes) in Documents › Sleutel out to your browser.');
   const got = await call(app, 'POST', '/api/paired/fetch', { job: jobId });
   assert.deepEqual([got.status, got.text, got.headers['content-disposition'], got.headers['x-content-type-options']], [200, '# Report\n', 'attachment; filename="report.md"; filename*=UTF-8\'\'report.md', 'nosniff']);
   assert.equal((await call(app, 'POST', '/api/paired/fetch', { job: jobId })).status, 404, 'once');

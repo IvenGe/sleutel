@@ -1210,7 +1210,7 @@ test('a download of a file in Sleutel out: a read job the device decides, then t
   assert.deepEqual([jobs[0].from, jobs[0].tainted, jobs[0].to, jobs[0].chat.title], ['model', [], 'Anthropic', 'Plan the trip'], 'a download is asked for by the person: no AI reads it, so nothing taints it');
   await d.ask('result', { job: jobs[0].id, status: 'done', decision: 'once', files: [{ status: 'done', op: 'read', folder: 'Documents', path: 'Sleutel out/report.md', size: MARK.length, modified: 1, data: B64(MARK), left: 0 }] });
   const done = (await s.after(2000, asked)).body.done;
-  assert.deepEqual(done, { status: 'done', decision: 'once', file: { name: 'report.md', size: MARK.length, type: 'text/markdown; charset=utf-8' } }, 'the page hears of the file, not its bytes');
+  assert.deepEqual(done, { status: 'done', decision: 'once', file: { name: 'report.md', size: MARK.length, type: 'text/markdown; charset=utf-8', job: jobs[0].id } }, 'the page hears of the file, not its bytes');
   // Nothing of it on the disk of the server: not in the activity log, not in the records.
   const onDisk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? onDisk(path.join(dir, e.name)) : [fs.readFileSync(path.join(dir, e.name), 'utf8')]);
   assert.ok(onDisk(s.data).every(t => !t.includes(MARK) && !t.includes(B64(MARK))), 'no file of the data folder holds the file');
@@ -1244,7 +1244,7 @@ test('a download of a file in Sleutel out: a read job the device decides, then t
   const odd = download('Sleutel out/page "one".html');
   const fourth = await take(d, third.next);
   await d.ask('result', { job: fourth.jobs[0].id, status: 'done', decision: 'standing', files: [{ status: 'done', op: 'read', folder: 'Documents', path: 'Sleutel out/page "one".html', size: 4, data: B64('<b>'), left: 0 }] });
-  assert.deepEqual((await s.after(2000, odd)).body.done.file, { name: 'page "one".html', size: 3, type: 'application/octet-stream' });
+  assert.deepEqual((await s.after(2000, odd)).body.done.file, { name: 'page "one".html', size: 3, type: 'application/octet-stream', job: fourth.jobs[0].id });
   const got = await fetchIt(fourth.jobs[0].id);
   assert.equal(got.res.headers['content-disposition'], 'attachment; filename="page _one_.html"; filename*=UTF-8\'\'page%20%22one%22.html');
   assert.equal(got.res.headers['content-type'], 'application/octet-stream');

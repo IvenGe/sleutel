@@ -5,7 +5,7 @@ import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { reasoningOf } from '../core/chats.js';
-import { holding, liveLabel, rowWords, screenWorking, STOP_WORDS, summary } from './step-lines.js';
+import { filesWorking, holding, liveLabel, rowWords, screenWorking, STOP_WORDS, summary } from './step-lines.js';
 
 export const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
@@ -118,6 +118,20 @@ function drawScreen(st, { live }) {
   if (st.done && st.note) { const nt = el('span', 'cmd-note'); nt.textContent = st.note; body.appendChild(nt); }
   return { label, sub: st.sub || '', body: body.childNodes.length ? body : null, asks: asking, cls: 'is-screen' };
 }
+// A file of a paired device (sandbox/tool.js onFiles; design device-control P11): what was done with which file, on which
+// device, and the line under it where it is; what came back (a listing, as much of a file's text as the chat keeps) is
+// folded under it, with a refusal's words or a note. The page's question of a turn waits under its first file, as under
+// a screen action. One the reply ended while it still worked or waited did nothing there: it says Not done.
+function drawFiles(st, { live }) {
+  const asking = !!st.ask && !!live && !st.done, where = st.computerName ? `“${st.computerName}”` : 'the device';
+  const label = st.stopped && !st.lost ? `Stopped on ${where}` : st.done && !filesWorking(st) ? st.label || `Not done on ${where}` : live && !st.done ? st.label || `Using the files of ${where}` : `Not done on ${where}`;
+  const body = el('div', 'step-body cmd-body');
+  if (st.output) body.appendChild(pre(st.output));
+  if (asking && commandAsk) body.appendChild(commandAsk(st));
+  if (st.done && st.error) { const ex = el('span', 'cmd-exit is-bad'); ex.textContent = st.error; body.appendChild(ex); }
+  if (st.done && st.note) { const nt = el('span', 'cmd-note'); nt.textContent = st.note; body.appendChild(nt); }
+  return { label, sub: st.sub || '', body: body.childNodes.length ? body : null, asks: asking, cls: 'is-files' };
+}
 // One agent of a discussion: its colour, its name, its model and where that runs, and how far it is, under a heading
 // per round when there are more rounds. An agent step of a reply from before steps knew all that is drawn as it was.
 const agentsOf = (steps, round) => steps.filter(x => x.t === 'agent' && typeof x.idx === 'number' && x.round === round);
@@ -152,6 +166,7 @@ const KINDS = [
   { t: 'tool', draw: drawTool },
   { t: 'cmd', parallel: true, draw: drawCommand },          // commands on several computers run at once
   { t: 'screen', parallel: true, draw: drawScreen },        // the actions of one turn on the screen of a paired device
+  { t: 'files', parallel: true, draw: drawFiles },          // the files of one turn on a paired device
   { t: 'think', draw: drawThink },
 ];
 const TOOL = KINDS.find(k => k.t === 'tool');

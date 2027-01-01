@@ -74,6 +74,26 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
   }
 }
 
+// A download of a file the AI wrote in <folder>/Sleutel out of a device (design device-control P11): the server asks the
+// device for it as a read for the person's browser (/api/paired/download), which the device decides by its own terms
+// (it may ask), then gives its bytes once (/api/paired/fetch). Gives { blob, name } or { no: the device's answer } (as a
+// job's: denied, timeout, offline, refused with its reason and words). onState hears the states as actOnDevice's does.
+export async function downloadFromDevice(device, { chat, to = '', folder, path }, signal, onState = () => {}) {
+  let a = await post('download', { device: device.id, chat, to, folder, path }, signal), state = 'queued';
+  while (!a.done) {
+    if (a.state !== state) { state = a.state; onState(a.state); }
+    a = await post('wait', { job: a.job, state: a.state }, signal);
+  }
+  if (a.done.status !== 'done' || !a.done.file) return { no: a.done };
+  let res;
+  try {
+    res = await fetch('/api/paired/fetch', { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal,
+      headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify({ job: a.done.file.job }) });
+  } catch (e) { if (signal && signal.aborted) throw aborted(); throw new Error('the Sleutel server could not be reached'); }
+  if (!res.ok) { let j = null; try { j = await res.json(); } catch {} return { no: { status: 'failed', words: j && typeof j.error === 'string' ? j.error : `the Sleutel server answered ${res.status}` } }; }
+  return { blob: await res.blob(), name: a.done.file.name };
+}
+
 // What a job for the device key says the chat has read from outside it (design device-control 2.6), from the chat as it
 // is stored, this reply included: 'sandbox' (the output of a sandbox), 'device' (the output or screen of another paired
 // device), 'web' (a web search or a tool the service ran itself, the pages it cited, a page Sleutel read for a link in a
@@ -84,7 +104,8 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
 export const TAINTS = ['sandbox', 'device', 'web', 'files'];
 export function tainted(chat, key) {
   const got = new Set(), list = chat && Array.isArray(chat.messages) ? chat.messages : [];
-  for (const k of seenBefore(chat)) if (k !== key) got.add(kindOf(k) === 'device' ? 'device' : 'sandbox');
+  // A file read through device_files counts as files below, not as the output of that device (files: false).
+  for (const k of seenBefore(chat, undefined, { files: false })) if (k !== key) got.add(kindOf(k) === 'device' ? 'device' : 'sandbox');
   for (const m of list) {
     if (!m || typeof m !== 'object') continue;
     if ((Array.isArray(m.steps) && m.steps.some(st => st && (st.t === 'search' || st.t === 'tool'))) || (Array.isArray(m.sources) && m.sources.length)) got.add('web');
@@ -96,6 +117,9 @@ export function tainted(chat, key) {
     // features/memory.js outsideOf reads them.
     if (m.role === 'assistant' && m.task && m.web !== false) got.add('web');
     if (Array.isArray(m.steps) && m.steps.some(st => st && (st.kb === true || (st.t === 'route' && /^Used \d+ passages? from the project files$/.test(st.label || ''))))) got.add('files');
+    // What the chat read through device_files (a listing, a file's text) taints as files the jobs of every other device
+    // (design device-control P11, decision 7), as an attached file does; never those of the device it came from.
+    if (Array.isArray(m.steps) && m.steps.some(st => st && st.t === 'files' && st.read === true && st.computer !== key)) got.add('files');
     for (const b of Array.isArray(m.content) ? m.content : []) {
       if (!b || typeof b !== 'object') continue;
       if (b.web) got.add('web');
@@ -223,6 +247,11 @@ export const HOLD_WORDS = {
   encoded: 'This output holds text that looks encoded, which the privacy mask cannot read.',
   ask: service => `Send the output to ${service}?`,
   kept: '[The output was not sent: the privacy mask is on, and the user chose not to send it. Ask them, or go on without it.]',
+  // A file read on the device (design device-control P11), held back for the same reasons as an output.
+  filesBack: 'A command or a file on this device used private values in this reply; what this file holds may show them in a form the privacy mask cannot find.',
+  filesEncoded: 'This file holds text that looks encoded, which the privacy mask cannot read.',
+  filesAsk: service => `Send what the file holds to ${service}?`,
+  filesKept: '[What the file holds was not sent: the privacy mask is on, and the user chose not to send it. Ask them, or go on without it.]',
 };
 
 /* ---- the screen of a device (design device-control 1.7, 2.3, 4.6; build step P5) ---- */
