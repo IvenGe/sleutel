@@ -153,3 +153,20 @@ test('a batch of the activity log that only looked at the screen says so, and on
   assert.strictEqual(batch(undefined).what, 'Used the mouse and keyboard');
   assert.strictEqual(logLine({ t: 1, what: 'paired', name: 'Laptop', do: 'batch', acts: ['screenshot', 'type'], typed: 3, status: 'done' }).what, 'Typed 3 characters');
 });
+
+// The time of a step on a paired computer (atText, in the browser's own words): the time alone today, the day and month
+// with it on another day, and the year too on a day of another year, so that a step of 1 January 2026 in an old chat
+// does not read as one of this year. The clock is the page's Date.now, set here; the zone is Brussels.
+test('a step time of another year says its year, one of another day its day, one of today the time alone', async () => {
+  const { atText } = await load(), real = Date.now, tz = process.env.TZ;
+  try {
+    process.env.TZ = 'Europe/Brussels';
+    Date.now = () => Date.UTC(2027, 2, 15, 13);                  // 14:00 on Monday 15 March 2027 in Brussels
+    const at = (y, mo, d) => new Date(y, mo - 1, d, 9, 20).getTime();
+    const today = atText(at(2027, 3, 15)), day = atText(at(2027, 3, 10)), year = atText(at(2026, 3, 10)), eve = atText(at(2026, 12, 31));
+    assert.doesNotMatch(today, /Mar|15|2027/, today);
+    assert.match(day, /10/); assert.match(day, /Mar/); assert.doesNotMatch(day, /2027/, day);
+    assert.match(year, /10/); assert.match(year, /Mar/); assert.match(year, /2026/, year);
+    assert.match(eve, /2026/, eve);
+  } finally { Date.now = real; if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz; }
+});
