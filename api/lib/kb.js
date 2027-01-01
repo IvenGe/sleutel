@@ -23,9 +23,15 @@ module.exports = function createKb({ files, nextRev, free = null, minFree = 0, q
   // lock now is: sealed as encryption is turned on it goes up again about a third larger (core/seal.js), and refused, its
   // readable copy would stay on the server after the person was told that encryption is on. Such a record is held to the
   // floor of sync on what it adds (storage.js: the last SYNC_FLOOR bytes, or minFree if that is lower), and may take the
-  // account to half again its quota; the disk is still never written full.
-  function noRoom(a, id, bytes) {
-    const old = files.size(fileOf(a, id)), again = old > 0 && bytes <= old * 1.5 + 4096;
+  // account to half again its quota; the disk is still never written full. Only such a record has it: a readable record
+  // saved again sealed (data.enc, as core/wire.js wrap sends it), or one saved again no larger than it was (past the few
+  // bytes of its revision: readable again as encryption is turned off, sealed again with a new passphrase). A readable
+  // record saved again and again a little larger, never sealed, is checked as a new one is, so that it cannot pass the
+  // quota nor write the disk under its minimum by steps. The old record is read only when that decides it.
+  const wasSealed = f => { const r = files.readJson(f, null); return !!(r && r.data && typeof r.data === 'object' && r.data.enc); };
+  function noRoom(a, id, bytes, sealed) {
+    const f = fileOf(a, id), old = files.size(f);
+    const again = old > 0 && bytes <= old * 1.5 + 4096 && (bytes <= old + 64 || (sealed && !wasSealed(f)));
     if (free && free(a.dir) - (again ? Math.max(0, bytes - old) : bytes) < (again ? Math.min(SYNC_FLOOR, minFree) : minFree)) return 'disk';
     const dir = path.join(a.dir, 'kb'), others = files.names(dir).filter(f => f.endsWith('.json') && f !== id + '.json');
     if (others.length + 1 > MAX_DOCS) return 'quota';
@@ -46,7 +52,7 @@ module.exports = function createKb({ files, nextRev, free = null, minFree = 0, q
     ['PUT', ONE, async ({ account: a, match, body, reply }) => {
       const b = await body(); if (b.data === undefined) return reply(400, { error: 'data missing' });
       const rec = { rev: nextRev(), size: JSON.stringify(b.data).length, data: b.data };
-      const full = noRoom(a, match[1], Buffer.byteLength(JSON.stringify(rec)));
+      const full = noRoom(a, match[1], Buffer.byteLength(JSON.stringify(rec)), !!(b.data && typeof b.data === 'object' && b.data.enc));
       if (full) return reply(507, { error: full });
       files.writeJson(fileOf(a, match[1]), rec); return reply(200, { rev: rec.rev });
     }],

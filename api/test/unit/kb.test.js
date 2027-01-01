@@ -191,3 +191,56 @@ test('past half again the quota a copy sealed again is refused, and with no mini
   room.files.disk.set('/users/ann/kb/doc-1.json', { rev: 1, size: 1, data: { text: one } });
   assert.equal((await call(room.kb, 'PUT', '/kb/doc-1', { account: room.account, body: { data: sealedOf(one) } })).status, 200);
 });
+
+// The allowance above is for a file kept again as the lock now is, and for nothing else: a readable file saved again
+// sealed, or one saved again no larger (readable again as encryption is turned off, sealed again with a new passphrase).
+// A readable file saved again and again, each time a little larger but never sealed, is held to the minimum of the disk
+// and the quota as a new one is: growing by steps of less than half again, it would pass the quota and write the disk
+// down to its last 64 MB, under FILES_MIN_FREE_MB, where the server files and new project files of everyone are refused.
+test('a readable project file grown by steps, never sealed, stops at the quota and at the minimum of the disk', async () => {
+  let free = 10 * 1024 * MB;
+  const { files, kb, account } = roomy({ free: () => free, minFree: 500 * MB, quota: 1 * MB });
+  const put = (id, n) => call(kb, 'PUT', '/kb/' + id, { account, body: { data: { text: 'k'.repeat(n) } } });
+  const onDisk = () => [...files.disk.keys()].filter(f => f.startsWith('/users/ann/kb/')).reduce((n, f) => n + files.size(f), 0);
+  const steps = [];
+  let n = 100000; steps.push((await put('grow', n)).status);
+  for (let i = 0; i < 8; i++) { n = Math.floor(n * 1.4); steps.push((await put('grow', n)).status); }
+  assert.deepEqual(steps, [200, 200, 200, 200, 200, 200, 200, 507, 507], 'grown past the quota of 1 MB it is refused');
+  assert.ok(onDisk() <= MB, `the account keeps ${onDisk()} bytes of project files, at most the quota`);
+  assert.equal(files.disk.get('/users/ann/kb/grow.json').data.text.length, 752953, 'the file as it was last taken stays');
+  // Under FILES_MIN_FREE_MB (500 MB) a new file is refused, and so is a readable one saved again larger.
+  const big = roomy({ free: () => free, minFree: 500 * MB, quota: 2048 * MB });
+  const bput = (id, k) => call(big.kb, 'PUT', '/kb/' + id, { account: big.account, body: { data: { text: 'k'.repeat(k) } } });
+  assert.equal((await bput('grow2', 1000000)).status, 200);
+  free = 480 * MB;
+  let r = await bput('new-one', 10);
+  assert.deepEqual([r.status, r.body], [507, { error: 'disk' }]);
+  const grown = [];
+  n = 1000000;
+  for (let i = 0; i < 4; i++) { n = Math.floor(n * 1.45); r = await bput('grow2', n); grown.push([r.status, r.body.error]); }
+  assert.deepEqual(grown, [[507, 'disk'], [507, 'disk'], [507, 'disk'], [507, 'disk']]);
+  assert.equal(big.files.disk.get('/users/ann/kb/grow2.json').data.text.length, 1000000);
+  // The same file saved again as it is, or smaller, is taken there (what it adds is nothing), and so is its sealed copy.
+  assert.equal((await bput('grow2', 1000000)).status, 200, 'saved again at the same size');
+  assert.equal((await bput('grow2', 900000)).status, 200, 'saved again smaller');
+  r = await call(big.kb, 'PUT', '/kb/grow2', { account: big.account, body: { data: sealedOf('k'.repeat(900000)) } });
+  assert.equal(r.status, 200, 'sealed as encryption is turned on');
+  assert.ok(big.files.disk.get('/users/ann/kb/grow2.json').data.enc);
+  // A sealed file saved again sealed and larger (it was sealed already) is no seal of a readable copy: refused.
+  r = await call(big.kb, 'PUT', '/kb/grow2', { account: big.account, body: { data: sealedOf('k'.repeat(1200000)) } });
+  assert.deepEqual([r.status, r.body], [507, { error: 'disk' }]);
+  r = await call(big.kb, 'PUT', '/kb/grow2', { account: big.account, body: { data: sealedOf('k'.repeat(900000)) } });
+  assert.equal(r.status, 200, 'sealed again at the same size (a new passphrase)');
+});
+
+test('the old record is read only when a sealed copy that is larger decides it', async () => {
+  const { files, kb, account } = roomy({ quota: 1024 * MB });
+  let reads = 0; const read = files.readJson; files.readJson = (...a) => { reads++; return read(...a); };
+  const put = data => call(kb, 'PUT', '/kb/doc-1', { account, body: { data } });
+  assert.equal((await put({ text: 'a'.repeat(1000) })).status, 200);
+  assert.equal((await put({ text: 'b'.repeat(1000) })).status, 200);
+  assert.equal((await put({ text: 'c'.repeat(3000) })).status, 200);
+  assert.equal(reads, 0, 'a readable record saved again is not read');
+  assert.equal((await put(sealedOf('c'.repeat(3000)))).status, 200);
+  assert.equal(reads, 1, 'a larger sealed copy reads the old record once, to see that it was readable');
+});
