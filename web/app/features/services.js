@@ -70,8 +70,8 @@ export async function detectHarnesses() {
     // In the words of the sandbox's places (sandbox/api.js sbxWords), a sentence of its own. A sentence the sandbox
     // computer said itself is given as it is, as the steps of a command give it: its 507s say what to do (the workspaces
     // a person may keep, a sandbox stopped for its disk: runner/lib/disk.js and run.js), where the words of a server
-    // without room would not help.
-    return { list: [], note: 'The sandbox computer could not be asked. ' + (sentenceOf(err && err.said) ? err.said : sbxWords(err)) };
+    // without room would not help. failed: nothing was looked at (sandbox/agents.js says only why).
+    return { list: [], failed: true, note: 'The sandbox computer could not be asked. ' + (sentenceOf(err && err.said) ? err.said : sbxWords(err)) };
   }
 }
 // Detect on Models & keys: the model servers on this computer.

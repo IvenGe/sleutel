@@ -1248,10 +1248,22 @@ test('Look for agent programs that could not ask the sandbox computer says why i
       try {
         await computer();
         await page.click('#agentsDetect');
-        await page.waitForFunction(() => /^Found/.test(document.querySelector('#agentsFound').textContent));
-        assert.equal(await page.textContent('#agentsFound'), 'Found no agent program on the sandbox computer. The sandbox computer could not be asked. ' + want, `answered ${answer.status}`);
+        await page.waitForFunction(() => { const n = document.querySelector('#agentsFound'); return !!n.textContent && !/^Looking/.test(n.textContent); });
+        // Changed on purpose by the merge line of sandbox/agents.js: a look that could not ask the sandbox computer says
+        // only why, and the empty list says to look again, never that nothing was found.
+        assert.equal(await page.textContent('#agentsFound'), 'The sandbox computer could not be asked. ' + want, `answered ${answer.status}`);
+        assert.equal(await page.locator('#setAgents .list-empty').innerText(), 'Choose Look for agent programs again once the sandbox computer answers.', `the list, answered ${answer.status}`);
       } finally { await page.unroute('**/api/sandbox/run'); await closeSettings(); }
     }
+    // The next look that reaches the sandbox computer says what it found there again, with the empty list's own words.
+    await page.route('**/api/sandbox/run', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stdout: '', stderr: '', exit: 0 }) }));
+    try {
+      await computer();
+      await page.click('#agentsDetect');
+      await page.waitForFunction(() => /^Found/.test(document.querySelector('#agentsFound').textContent));
+      assert.equal(await page.textContent('#agentsFound'), 'Found no agent program on the sandbox computer.', 'answered after the failures');
+      assert.equal(await page.locator('#setAgents .list-empty').innerText(), 'No agent programs found. Add one to an environment as an npm package, then choose Look for agent programs.', 'the list after the failures');
+    } finally { await page.unroute('**/api/sandbox/run'); await closeSettings(); }
   } finally {
     await S(() => { const sl = window.__sl; sl.S.sandbox.on = false; sl.saveSettings(); sl.renderModes(); });
     await closeSettings();

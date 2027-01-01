@@ -11,17 +11,20 @@ import { editEnv } from './editor.js';
 import { openTerminal } from './terminal.js';
 import { allHarnesses, detectHarnesses, found } from '../features/services.js';
 
-// Look for agent programs here: whether it was asked, is asking, and what it said.
-const look = { asked: false, busy: false, note: '' };
+// Look for agent programs here: whether it was asked, is asking, whether the sandbox computer could not be asked (failed:
+// nothing was looked at), and what it said.
+const look = { asked: false, busy: false, failed: false, note: '' };
 const computerOn = () => SYNC.on() && !!(S.sandbox && S.sandbox.on);
 
 async function detect() {
   if (look.busy) return;
   look.busy = true; look.note = computerOn() ? 'Looking on the sandbox computer…' : ''; repaintAgents();
   const h = await detectHarnesses();
-  found.harnesses = h.list; Object.assign(look, { asked: true, busy: false });
+  found.harnesses = h.list; Object.assign(look, { asked: true, busy: false, failed: !!h.failed });
   const n = allHarnesses().length;
-  look.note = computerOn() ? [`Found ${n ? n + ' agent program' + (n > 1 ? 's' : '') : 'no agent program'} on the sandbox computer.`, h.note].filter(Boolean).join(' ') : '';
+  // A look that could not ask the sandbox computer says only why: nothing was looked at, so nothing was found either.
+  look.note = !computerOn() ? '' : h.failed ? h.note
+    : [`Found ${n ? n + ' agent program' + (n > 1 ? 's' : '') : 'no agent program'} on the sandbox computer.`, h.note].filter(Boolean).join(' ');
   repaintAgents();
 }
 // A program, where it is and how to try it. An environment of your own can be edited from its row; the default one has
@@ -36,6 +39,7 @@ function row({ harness: h, env, at }) {
 }
 const empty = () => !SYNC.on() ? 'Agent programs run on the sandbox computer of your Sleutel server. Open Sleutel through its own web address to use them.'
   : !computerOn() ? 'Agent programs run on the sandbox computer. Turn the computer on above, then choose Look for agent programs.'
+  : look.asked && look.failed ? 'Choose Look for agent programs again once the sandbox computer answers.'
   : look.asked ? 'No agent programs found. Add one to an environment as an npm package, then choose Look for agent programs.'
   : 'Choose Look for agent programs to see which ones the sandbox computer has.';
 function fillAgents(box) {
