@@ -2808,3 +2808,22 @@ test('Sign out from a private chat sends the stop of its sandboxes before the si
     assert.ok(await gone(box), 'the sandbox of the private chat is gone');
   } finally { await stop(); }
 });
+
+/* ---------------- a Docker that did not answer in time (IMPROVE3) ---------------- */
+// The runner answers a command whose sandbox or program Docker never made 504 with words of its own that say the command
+// did not run (runner/lib/run.js), and the server passes them on as it passes any refusal. The step and the model get
+// those words as they are, not after 'The sandbox could not run it:', which would say it twice.
+test('a command Docker did not start in time says so once, in the words of the sandbox computer', { skip }, async () => {
+  await stop();
+  await start();
+  try {
+    const NOT_RUN = 'The sandbox computer did not answer in time (Docker is busy or stuck), so the command did not run. Try again in a moment.';
+    await page.click('#newChat');
+    await pick('Default');
+    await page.route('**/api/sandbox/run', r => r.fulfill({ status: 504, contentType: 'application/json', body: JSON.stringify({ error: NOT_RUN }) }));
+    await ask('run: echo did-it-run');
+    const [s] = await steps();
+    assert.deepEqual([await head(), s.exit], ['Could not run 1 command', NOT_RUN]);
+    assert.deepEqual(results(), [NOT_RUN]);
+  } finally { await stop(); }
+});

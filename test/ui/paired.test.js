@@ -434,3 +434,19 @@ test('on a 360x640 phone the address in Pair a device stands on one line', async
     assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await touch.close(); }
 });
+
+// The server's disk is full (IMPROVE3: a write the disk refuses answers 507 { error: 'disk' }, a word for the page): the
+// paired devices say so in words for people, never the bare word of the answer.
+test('a change of the paired devices that the server has no room for says so in words for people', async () => {
+  await computer();
+  const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
+  const full = r => r.fulfill({ status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'disk' }) });
+  await page.route('**/api/paired/pause', full);
+  try {
+    const sw = section().getByRole('switch', { name: 'Pause all paired devices' }), was = await sw.isChecked();
+    await sw.click();
+    await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on'), null, { timeout: 10000, polling: 50 });
+    assert.equal(await page.locator('#toast').textContent(), NO_ROOM);
+    assert.equal(await sw.isChecked(), was, 'the switch is as the server keeps it');
+  } finally { await page.unroute('**/api/paired/pause', full); }
+});

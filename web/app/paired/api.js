@@ -6,9 +6,12 @@ import { SYNC } from '../core/sync.js';
 
 const LIST_MS = 30e3;
 const failed = status => Object.assign(new Error('The server could not be reached.'), { status });
+// A write the server's disk refused (api/lib/http.js answers it 507 { error: 'disk' }, a word for the page, not for people).
+const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
 
 // A route of the page. Gives the answer, or throws with the server's own words (they are written for people: 'You made
 // 10 pairing codes in the last hour…') and the status; a sign-in that ran out counts as a failure like any other here.
+// A full disk has words of the page's own.
 export async function pairedCall(route, body = {}) {
   let res;
   try {
@@ -16,7 +19,7 @@ export async function pairedCall(route, body = {}) {
       headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) });
   } catch { throw failed(0); }
   const j = await res.json().catch(() => null);
-  if (!res.ok || !j || typeof j !== 'object') throw Object.assign(failed(res.status), j && typeof j.error === 'string' ? { message: j.error } : {});
+  if (!res.ok || !j || typeof j !== 'object') throw Object.assign(failed(res.status), res.status === 507 ? { message: NO_ROOM } : j && typeof j.error === 'string' ? { message: j.error } : {});
   return j;
 }
 

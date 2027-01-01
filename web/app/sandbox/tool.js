@@ -992,8 +992,11 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
       if (whyReplaced()) st.note = whyReplaced(); queue();
       return `${lead}Sleutel did not get the answer of the sandbox (${why}): the command may have run, in part or to its end, or not at all. Check what it did (look at its files, or at what runs) before you run it again.`;
     }
-    st.error = 'The sandbox could not run it: ' + err.message; if (whyReplaced()) st.note = whyReplaced(); st.done = true; queue();
-    return `${lead}The sandbox could not run the command: ${err.message}`;
+    // The runner's own words for a sandbox or program that Docker did not make in time (runner/lib/run.js answers 504
+    // with them) say already that the command did not run: they go as they are, not after the words that say it again.
+    const whole = err.status === 504 && /^The sandbox computer did not answer in time\b/.test(err.message);
+    st.error = whole ? err.message : 'The sandbox could not run it: ' + err.message; if (whyReplaced()) st.note = whyReplaced(); st.done = true; queue();
+    return whole ? `${lead}${err.message}` : `${lead}The sandbox could not run the command: ${err.message}`;
   }
   delete st.wait;
   if (sweptFirst) r.swept = true;
