@@ -1962,6 +1962,19 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .q-line:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 @media (pointer:coarse){.q-line{min-height:40px}}
 @media (forced-colors:active){#thread > .msg-user:focus-visible,#thread > .msg-user.is-stepped:focus,.q-line:focus-visible{outline-color:Highlight}}
+/* ==== improve4 ==== */
+/* The heading Projects of the list at the side is a button that folds the projects away (features/projects.js
+   projectsPart), in the look of the heading, with its arrow turned while they are folded; on touch it is the whole
+   40 px of the heading's row, and no more, so that it never reaches into the first project. Under the rows, All
+   projects (n) and Fewer projects stand as a quieter row of the list. */
+.list-head .list-fold{display:inline-flex;align-items:center;gap:3px;margin:-3px -6px;padding:3px 6px;border-radius:6px;font:inherit;color:inherit}
+.list-head .list-fold:hover{color:var(--text);background:var(--hover)}
+.list-head .list-fold svg{flex:none;transition:transform .15s}
+.list-head .list-fold[aria-expanded="false"] svg{transform:rotate(-90deg)}
+@media (pointer:coarse){.list-head:has(> .list-fold){padding-top:0;padding-bottom:0}.list-head .list-fold{min-height:40px;margin-block:0}}
+@media (prefers-reduced-motion:reduce){.list-head .list-fold svg{transition:none}}
+.chat-item.proj-more .chat-link{color:var(--muted);font-size:13px}
+.chat-item.proj-more .chat-link:hover{color:var(--text)}
 </style>
 </head>
 <body>

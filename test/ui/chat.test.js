@@ -352,4 +352,92 @@ test('the tab of a private chat stays private when its conversation or the list 
   } finally { app.model.script(null); await ui.page.click('#newChat'); }
 });
 
+// A model the service no longer offers, in each service's own words (IMPROVE4 errors-3): DeepSeek answers 400 'Model
+// Not Exist', OpenRouter 400 '… is not a valid model ID' for a model taken into the menu from its catalog. Both are said
+// as a model that is gone, with Choose a model; a 400 about a feature the model lacks stays in the service's words, and
+// a 404 of OpenAI is said as before. All answers come from the pretend models.
+test('a model the service no longer offers says to pick another, with Choose a model', async () => {
+  const page = ui.page;
+  const note = async () => {
+    const box = page.locator('.msg-assistant').last();
+    const text = await box.locator('.msg-error').innerText();
+    const buttons = await box.locator('.msg-error-box').count() ? await box.locator('.msg-error-box').getByRole('button').allInnerTexts() : [];
+    return [text, buttons];
+  };
+  const CASES = [
+    ['deepseek', 'deepseek-v4-pro', { status: 400, message: 'Model Not Exist', type: 'invalid_request_error', code: 'invalid_request_error' },
+      ['This model is not available for your key. Pick another model below the message box.', ['Choose a model']]],
+    ['openrouter', 'moonshotai/kimi-k3.1-pro', { status: 400, message: 'moonshotai/kimi-k3.1-pro is not a valid model ID' },
+      ['OpenRouter no longer offers this model. Pick another model below the message box; you can take it out of your menu in Settings › Models & keys.', ['Choose a model']]],
+    ['openai', 'gpt-6-sol', { status: 400, message: 'This model does not support image inputs.', type: 'invalid_request_error' },
+      ['This model does not support image inputs.', []]],
+    ['openai', 'gpt-6-sol', { status: 404, message: 'The model `gpt-6-sol` does not exist or you do not have access to it.', type: 'invalid_request_error', code: 'model_not_found' },
+      ['This model is not available for your key. Pick another model below the message box.', ['Choose a model']]],
+  ];
+  try {
+    for (const [p, m, error, want] of CASES) {
+      await ui.use(p, m);
+      app.model.script(req => req.stream ? { error } : null);
+      await page.click('#newChat');
+      await ui.say('Hello there.');
+      await ui.reply();
+      assert.deepEqual(await note(), want, `${p}: ${error.message}`);
+    }
+  } finally { app.model.script(null); await ui.use('anthropic', 'claude-haiku-5-5'); await page.click('#newChat'); }
+});
+
+// The fix round of IMPROVE4 step 3. A 400 that names the model and then says that a parameter, a field or a feature of
+// it is deprecated, retired or not found is about that feature, not about a model that is gone: it keeps the service's
+// words and gets no Choose a model. The words that say a model is gone have to follow the model itself (its id at
+// most in between). The texts are the shapes the services answer with, and shapes built to test the rule. Seen failing
+// on pkg-improve4-3 at 2e4f3e0: an OpenAI 400 about the deprecated functions parameter said 'This model is not
+// available for your key' with Choose a model.
+test('a 400 about a parameter or a feature of the model keeps the service\'s words, never taken for a model that is gone', async () => {
+  const page = ui.page;
+  const GONE = [
+    'Model Not Exist', 'moonshotai/kimi-k3.1-pro is not a valid model ID', 'anthropic/claude-2 is not a valid model ID',
+    'The model `gpt-6.5-sol` does not exist or you do not have access to it.', 'The model `gpt-4-32k` does not exist or you do not have access to it.',
+    'The model `text-davinci-003` has been deprecated, learn more here: https://platform.openai.com/docs/deprecations',
+    'The model `mixtral-8x7b-32768` has been decommissioned and is no longer supported. Please refer to https://console.groq.com/docs/deprecations for a recommendation on which model to use instead.',
+    'models/gemini-pro is not found for API version v1beta, or is not supported for generateContent. Call ListModels to see the list of available models and their supported methods.',
+    'The model grok-beta does not exist or your team does not have access to it.', "The requested model 'gpt-5' does not exist.",
+    'model "llama3" not found, try pulling it first', 'The model gpt-6.5 was decommissioned on 2026-01-01.', 'Unknown model: foo-1', 'No such model: bar',
+    'The model x is no longer available.', 'This model is no longer available.', 'model: claude-3-opus-20240229 is retired', 'The model gemini-1.0 is retired.',
+    'This model has been deprecated', 'Model not found', 'The model `llama-3` has been decommissioned and is no longer supported.',
+  ];
+  const FEATURE = [
+    'model: claude-sonnet-5', 'model_not_found', 'This model does not support image inputs.', 'This model does not support tools.',
+    "The 'temperature' parameter is deprecated for this model.", '`temperature` is deprecated for this model.',
+    'Unsupported parameter: max_tokens is not supported with this model.', "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+    "Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported.",
+    'This model does not support tools. The parameter x does not exist.', "This model's `functions` parameter is deprecated. Use `tools` instead.",
+    'The model deepseek-flash does not support the parameter `top_k`, which is deprecated.', 'The model gpt-6 does not support tools; the functions field was retired.',
+    'thinking.type.enabled is not supported for this model. Use thinking.type.adaptive.', 'This model does not support tool use. Tool x not found.',
+    'The model gpt-5 does not support the functions parameter, which is deprecated; use tools instead.',
+    "Model 'gpt-4o' does not support 'audio' output; the audio modality was retired for chat completions.",
+    'model: claude-opus-4-7: budget_tokens is deprecated, use effort instead', 'The model returned no content: the tool call with id toolu_01 was not found.',
+    "This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens.", 'Function calling is not enabled for models/gemini-1.0-pro-vision',
+    "The model gpt-4o-mini does not support the 'reasoning_effort' parameter.",
+    'Your organization must be verified to use the model `gpt-image-1`. Please go to: https://platform.openai.com/settings/organization/general and click on Verify Organization.',
+    'No endpoints found matching your data policy (Free model publication). Configure: https://openrouter.ai/settings/privacy', "Previous response with id 'resp_abc' not found.",
+  ];
+  const wrong = await page.evaluate(async ([gone, feature]) => {
+    const { modelGone } = await import('/app/chat/api.js');
+    return [...gone.filter(m => !modelGone({ status: 400, message: m })).map(m => 'missed: ' + m),
+      ...feature.filter(m => modelGone({ status: 400, message: m })).map(m => 'taken: ' + m)];
+  }, [GONE, FEATURE]);
+  assert.deepEqual(wrong, []);
+  // As a person sees it: the service's words, and no Choose a model.
+  try {
+    await ui.use('openai', 'gpt-6-sol');
+    app.model.script(req => req.stream ? { error: { status: 400, message: "This model's `functions` parameter is deprecated. Use `tools` instead.", type: 'invalid_request_error' } } : null);
+    await page.click('#newChat');
+    await ui.say('Hello there.');
+    await ui.reply();
+    const box = page.locator('.msg-assistant').last();
+    assert.equal(await box.locator('.msg-error').innerText(), "This model's `functions` parameter is deprecated. Use `tools` instead.");
+    assert.equal(await box.getByRole('button', { name: 'Choose a model' }).count(), 0);
+  } finally { app.model.script(null); await ui.use('anthropic', 'claude-haiku-5-5'); await page.click('#newChat'); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource|ERR_CONNECTION_REFUSED/.test(e)), []); });

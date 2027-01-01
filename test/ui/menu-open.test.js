@@ -236,7 +236,7 @@ test('the Computer menu of the + menu opens on Back: its environments are switch
 });
 
 // openProjectMenu (features/projects.js) passes pick: true to subMenu, so the list opens on the current project.
-test('the pick-one lists of the + menu open on the current choice: the projects under Add to project', async () => {
+test('the pick-one lists of the + menu open on the current choice: the projects under Move to project', async () => {
   await closeAll();
   // Thirty projects, with the open chat (or the next one) in the 28th: far down a list that scrolls.
   await ui.sl(() => {
@@ -246,7 +246,8 @@ test('the pick-one lists of the + menu open on the current choice: the projects 
     sl.saveProjects(); sl.saveChats(); sl.renderAll();
   });
   try {
-    await plus(); await pick('Add to project');
+    // With a chat open the line reads Move to project, on the start screen Add to project (changed on purpose, IMPROVE4 gui-6).
+    await plus(); await pick(await ui.sl(() => window.__sl.current() ? 'Move to project' : 'Add to project'));
     assert.equal((await labels())[0], 'Back');
     assert.equal((await menu()).focus, 'Project 28');
     assert.equal(await page.evaluate(() => {

@@ -103,13 +103,14 @@ const listDrawn = (u = ui) => u.page.waitForSelector('#chatList[aria-busy="false
 // Types this in the search box (fills it) and waits until the list shows what it finds.
 async function search(text, u = ui) { await u.page.fill('#search', text); await listDrawn(u); }
 // The sidebar as a person reads it: the names under each heading (Projects, Pinned, Chats, ...), from the top, once the
-// list is drawn.
+// list is drawn. The rows of the projects stand in a box of their own, which their heading folds (IMPROVE4 gui-7); All
+// projects (n) under them is no project.
 const sidebar = async (u = ui) => { await listDrawn(u); return u.page.evaluate(() => {
   const out = {}; let names = null;
   const nameOf = l => [...l.childNodes].filter(n => !(n.classList && (n.classList.contains('chat-tags') || n.classList.contains('chat-snip')))).map(n => n.textContent).join('');
-  for (const e of document.querySelectorAll('#chatList > *')) {
+  for (const e of document.querySelectorAll('#chatList > *, #chatList > .proj-rows > *')) {
     if (e.matches('.list-head-row, .list-head')) names = out[e.textContent.trim()] = [];
-    else if (e.matches('.chat-item') && names) names.push(e.querySelector('.chat-link') ? nameOf(e.querySelector('.chat-link')) : '(being renamed)');
+    else if (e.matches('.chat-item:not(.proj-more)') && names) names.push(e.querySelector('.chat-link') ? nameOf(e.querySelector('.chat-link')) : '(being renamed)');
   }
   return out;
 }); };
@@ -120,7 +121,7 @@ const DATED = /^(Today|Yesterday|Previous (7|30) days|[A-Z][a-z]+ \d{4}|Older)$/
 const general = s => Object.entries(s).filter(([head]) => DATED.test(head)).flatMap(([, names]) => names);
 // The names of all chats in the list, and everything in the list as text (names, labels, headings, buttons).
 const listed = async (u = ui) => Object.entries(await sidebar(u)).filter(([head]) => head !== 'Projects').flatMap(([, names]) => names);
-const whole = (u = ui) => u.page.evaluate(() => [...document.querySelectorAll('#chatList > *')].map(e => e.innerText.replace(/\s+/g, ' ').trim()));
+const whole = (u = ui) => u.page.evaluate(() => [...document.querySelectorAll('#chatList > :not(.proj-rows), #chatList > .proj-rows > *')].map(e => e.innerText.replace(/\s+/g, ' ').trim()));
 const row = (name, u = ui) => u.page.locator('#chatList .chat-item').filter({ has: u.page.locator(`.chat-more[aria-label="Options for ${name}"]`) });
 const link = (name, u = ui) => row(name, u).locator('.chat-link');
 const chip = (text, u = ui) => u.page.locator('#chatList .label-chip').filter({ hasText: new RegExp('^' + esc(text) + '$') });
@@ -702,25 +703,27 @@ test('the instructions of a project go to the model with every message, after th
   } finally { await ui.sl(() => { window.__sl.S.system = ''; window.__sl.saveSettings(); }); }
 });
 
+// Changed on purpose (IMPROVE4 gui-6): with a chat open the line of + reads Move to project, its last line New project…,
+// the toast Moved to, and the cross of the pill is named Remove from.
 test('a chat is put into a project from the + menu, and taken out again', async () => {
   await project('Shed'); await chat('Spades');
   await ui.page.click('#attach');
   const heads = await ui.page.locator('.menu .menu-head').allInnerTexts(), all = await entries();
-  assert.equal(heads[0], 'Project'); assert.equal(all[all.indexOf('Add to project') - 1], 'Prompts and commands');   // Project is the group after the first one
-  await choose('Add to project');
+  assert.equal(heads[0], 'Project'); assert.equal(all[all.indexOf('Move to project') - 1], 'Prompts and commands');   // Project is the group after the first one
+  await choose('Move to project');
   const list = await entries();
-  assert.equal(list[0], 'Back'); assert.equal(list[list.length - 1], 'New project');
+  assert.equal(list[0], 'Back'); assert.equal(list[list.length - 1], 'New project…');
   assert.ok(list.includes('Shed') && !list.includes('Remove from project'), list.join(', '));
   assert.equal(await ui.page.innerText('.menu .menu-note'), 'Chats in a project share the project’s instructions.');
-  await choose('Shed'); await toast(/^Chat added to Shed$/);
+  await choose('Shed'); await toast(/^Moved to Shed$/);
   assert.equal(await top(), 'Shed / Spades'); assert.deepEqual(await pills(), ['Shed']);
   await stored(s => { const p = s.projects.find(x => x.name === 'Shed'), c = s.chats.find(x => x.title === 'Spades'); return p && c && c.projectId === p.id; }, 'the chat in the project');
-  await ui.page.click('#attach'); await choose('Add to project');
+  await ui.page.click('#attach'); await choose('Move to project');
   assert.equal(await ui.page.locator('.menu button').nth((await entries()).indexOf('Shed')).locator('.check').count(), 1);   // the project of this chat is ticked
-  await choose('Remove from project');
+  await choose('Remove from project'); await toast(/^Removed from Shed$/);
   assert.equal(await top(), 'Spades'); assert.deepEqual(await pills(), []);
-  await ui.page.click('#attach'); await choose('Add to project'); await choose('Shed');
-  await ui.page.click('#modes [aria-label="Take out of Shed"]');    // the cross next to the name of the project does the same
+  await ui.page.click('#attach'); await choose('Move to project'); await choose('Shed');
+  await ui.page.click('#modes [aria-label="Remove from Shed"]');    // the cross next to the name of the project does the same
   assert.equal(await top(), 'Spades'); assert.deepEqual(await pills(), []);
   await stored(s => s.chats.some(c => c.title === 'Spades' && !c.projectId), 'the chat outside the project');
 });
@@ -739,9 +742,9 @@ test('the project of the next chat can be chosen before its first message', asyn
 
 test('a new project can be made from the + menu, and the open chat goes into it at once', async () => {
   await chat('Herbs');
-  await ui.page.click('#attach'); await choose('Add to project'); await choose('New project');
+  await ui.page.click('#attach'); await choose('Move to project'); await choose('New project…');
   await ui.page.fill('#ed-name', 'Kitchen'); await ui.page.click('#edSave');
-  await toast(/^Added to Kitchen$/);
+  await toast(/^Moved to Kitchen$/);
   assert.equal(await top(), 'Kitchen / Herbs'); assert.ok((await sidebar()).Projects.includes('Kitchen'));
 });
 
@@ -1357,6 +1360,192 @@ test('once midnight has passed, the chat of a moment ago stands under Yesterday,
 test('the heading Projects of the list is a heading for a screen reader too', async () => {
   await project('Medlar trees');
   assert.equal(await ui.page.locator('#chatList').getByRole('heading', { name: 'Projects', level: 2, exact: true }).count(), 1);
+});
+
+// IMPROVE4 gui-7: with many projects the chats were pushed out of sight. The Projects of the list fold (kept in this
+// browser only), and open they show the five used last, the project of the open chat and the one shown, then All
+// projects (12), which shows the rest for this page load. On its own account, so that it has these projects alone.
+// Seen failing at 0cd4726: twelve projects filled the list and the first chat stood below them; there was no fold.
+test('the Projects of the list fold, and show the five used last with All projects for the rest', async () => {
+  const own = await stack(); own.model.script(script);
+  const u = await open(own, { viewport: { width: 1280, height: 800 } }), p = u.page;
+  try {
+    // Project k's chat was used at base + k minutes: Projects 8 to 12 are the five used last. Eight chats in no project
+    // are newer still.
+    await u.sl(() => {
+      const sl = window.__sl, base = Date.now() - 86400e3;
+      const msgs = t => [{ role: 'user', content: [{ type: 'text', text: 'About ' + t }] }, { role: 'assistant', content: [{ type: 'text', text: 'On ' + t }], provider: 'anthropic', model: 'claude-haiku-5-5' }];
+      for (let k = 1; k <= 12; k++) {
+        sl.projects.push({ id: 'fp' + k, name: 'Project ' + k, instructions: '' });
+        sl.chats.push({ id: 'fc' + k, title: 'Chat of project ' + k, titled: true, pinned: false, projectId: 'fp' + k, createdAt: base + k * 60e3, updatedAt: base + k * 60e3, messages: msgs('project ' + k) });
+      }
+      for (let k = 1; k <= 8; k++) sl.chats.push({ id: 'fg' + k, title: 'Loose chat ' + k, titled: true, pinned: false, createdAt: base + 3600e3 + k * 60e3, updatedAt: base + 3600e3 + k * 60e3, messages: msgs('loose ' + k) });
+      sl.saveProjects(); sl.saveChats(); sl.renderAll();
+    });
+    await p.waitForSelector('#chatList[aria-busy="false"]', { state: 'attached' });
+    const rows = () => p.$$eval('#chatList .chat-link[data-key^="project:"]', ls => ls.filter(l => l.getClientRects().length).map(l => l.textContent));
+    const more = () => p.$$eval('#chatList [data-key^="projects:"]', bs => bs.map(b => [b.dataset.key, b.textContent.trim(), b.getAttribute('aria-expanded')]));
+    const firstChat = () => p.evaluate(() => { const l = document.querySelector('#chatList .chat-link[data-key^="chat:"]'), box = document.getElementById('chatList'); return Math.round(l.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop); });
+    const at = await firstChat();
+    // On the base the twelve rows put the first chat 490 px down a list 603 px high at 1280x800: in view, but only just.
+    // Five rows and All projects put it higher than 320 px.
+    assert.ok(at < 600 && at < 320, `the first chat stands ${at} px down the list`);
+    assert.deepEqual(await rows(), ['Project 8', 'Project 9', 'Project 10', 'Project 11', 'Project 12']);
+    assert.deepEqual(await more(), [['projects:fold', 'Projects', 'true'], ['projects:all', 'All projects (12)', 'false']]);
+    assert.equal(await p.locator('#chatList').getByRole('heading', { name: /Projects/ }).count(), 1, 'the heading is still a heading');
+    // The project of the open chat, and the project shown, are in the list though they were used longer ago.
+    await u.sl(() => window.__sl.openChat('fc2'));
+    assert.deepEqual(await rows(), ['Project 2', 'Project 8', 'Project 9', 'Project 10', 'Project 11', 'Project 12']);
+    await u.sl(() => { const sl = window.__sl; sl.setFilter('fp3'); sl.renderAll(); });
+    assert.deepEqual(await rows(), ['Project 2', 'Project 3', 'Project 8', 'Project 9', 'Project 10', 'Project 11', 'Project 12']);
+    await p.click('#chatList [data-key="all-chats"]'); await p.click('#newChat');
+    assert.deepEqual(await rows(), ['Project 8', 'Project 9', 'Project 10', 'Project 11', 'Project 12']);
+    // All projects shows the other seven, and its place takes Fewer projects, which has the focus after an Enter.
+    await p.click('#chatList [data-key="projects:all"]');
+    assert.deepEqual(await rows(), Array.from({ length: 12 }, (_, i) => 'Project ' + (i + 1)));
+    assert.deepEqual((await more())[1], ['projects:fewer', 'Fewer projects', 'true']);
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'projects:fewer');
+    await p.keyboard.press('Enter');
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'projects:all');
+    assert.equal((await rows()).length, 5);
+    // The arrow keys reach the button as they reach the rows, and Enter keeps the focus on the button in its place.
+    await p.focus('#chatList [data-key="project:fp12"]');
+    await p.keyboard.press('ArrowDown');
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'projects:all');
+    await p.keyboard.press('Enter');
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'projects:fewer');
+    await p.keyboard.press('ArrowUp');
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'project:fp12');
+    await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowDown');
+    assert.match(await p.evaluate(() => document.activeElement.dataset.key), /^chat:/, 'and on to the chats');
+    await p.click('#chatList [data-key="projects:fewer"]');
+    // Folded: the rows are hidden, the button says how many there are, the + stays, and the fold stays after a reload,
+    // in this browser only.
+    await p.click('#chatList [data-key="projects:fold"]');
+    assert.deepEqual(await more(), [['projects:fold', 'Projects (12)', 'false']]);
+    assert.deepEqual(await rows(), []);
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.key), 'projects:fold');
+    assert.equal(await p.locator('#chatList [aria-label="New project"]').isVisible(), true);
+    const controls = await p.getAttribute('#chatList [data-key="projects:fold"]', 'aria-controls');
+    assert.equal(await p.locator('#' + controls).isHidden(), true, 'the box it controls is hidden');
+    assert.ok((await firstChat()) < 120, 'the chats stand right under the heading');
+    await u.reload();
+    assert.deepEqual(await more(), [['projects:fold', 'Projects (12)', 'false']]);
+    assert.deepEqual(await rows(), []);
+    assert.equal(await u.sl(() => JSON.stringify(window.__sl.S).includes('fold')), false, 'no setting that syncs');
+    const kept = await u.sl(() => Object.keys(localStorage).filter(k => /projects\.fold/.test(k)));
+    assert.equal(kept.length, 1, 'a key of this browser');
+    await p.click('#chatList [data-key="projects:fold"]');
+    assert.deepEqual((await more())[0], ['projects:fold', 'Projects', 'true']);
+    assert.equal((await rows()).length, 5);
+    // With five projects there is no such row: all of them show.
+    await u.sl(() => { const sl = window.__sl; sl.app.projects = sl.app.projects.slice(0, 5); sl.saveProjects(); sl.renderAll(); });
+    assert.deepEqual(await rows(), ['Project 1', 'Project 2', 'Project 3', 'Project 4', 'Project 5']);
+    assert.deepEqual(await more(), [['projects:fold', 'Projects', 'true']]);
+    assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await u.close(); await own.stop(); }
+});
+
+// The fold of the Projects, by keyboard and by touch (the fix round of IMPROVE4 step 3). (a) After All projects, or Fewer
+// projects, the button that takes its place has the focus and is in view: with sixty projects Fewer projects stood far
+// below the list, and All projects after Fewer far above it. (b) All projects is offered only while a project is left
+// out: with six projects and the open chat in the one used longest ago all six show, and nothing more could. (c) The
+// arrow keys reach the fold button: ArrowUp from the first name of the list goes to it, ArrowDown from it to that name,
+// open or folded. (d) On touch the fold is as high as the heading's row, and no higher: it reached 4 px into the first
+// project, which took those taps. On its own account. Seen failing on pkg-improve4-3 at 2e4f3e0 (the checks of the
+// person: F1, F2, F3 and F6).
+test('the fold of the Projects keeps its buttons in view, offers All projects while one is left out, and is reached by the arrows', async () => {
+  const own = await stack(); own.model.script(script);
+  const u = await open(own, { viewport: { width: 1366, height: 768 } }), p = u.page;
+  let t = null;
+  // n projects, each with one chat, project k used k minutes after the first; and a few chats in no project.
+  const seed = (x, n) => x.sl(n => {
+    const sl = window.__sl, base = Date.now() - 86400e3;
+    const msgs = t => [{ role: 'user', content: [{ type: 'text', text: 'About ' + t }] }, { role: 'assistant', content: [{ type: 'text', text: 'On ' + t }], provider: 'anthropic', model: 'claude-haiku-5-5' }];
+    sl.app.projects.length = 0; sl.app.chats.length = 0;
+    for (let k = 1; k <= n; k++) {
+      sl.app.projects.push({ id: 'fp' + k, name: 'Project ' + k, instructions: '' });
+      sl.app.chats.push({ id: 'fc' + k, title: 'Chat of project ' + k, titled: true, pinned: false, projectId: 'fp' + k, createdAt: base + k * 60e3, updatedAt: base + k * 60e3, messages: msgs('project ' + k) });
+    }
+    for (let k = 1; k <= 4; k++) sl.app.chats.push({ id: 'fg' + k, title: 'Loose chat ' + k, titled: true, pinned: false, createdAt: base + 3600e3 + k * 60e3, updatedAt: base + 3600e3 + k * 60e3, messages: msgs('loose ' + k) });
+    sl.saveProjects(); sl.saveChats(); sl.renderAll();
+  }, n);
+  // The key of the control with the focus, and whether it is in view in the box that scrolls it.
+  const seen = () => p.evaluate(() => {
+    const a = document.activeElement; let sc = a.parentElement;
+    while (sc && !(sc.scrollHeight > sc.clientHeight && /auto|scroll/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement;
+    const r = a.getBoundingClientRect(), b = sc ? sc.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+    return [a.dataset.key, r.top >= b.top - 1 && r.bottom <= b.bottom + 1];
+  });
+  const key = () => p.evaluate(() => document.activeElement.dataset.key || document.activeElement.id);
+  const rows = () => p.$$eval('#chatList .chat-link[data-key^="project:"]', ls => ls.filter(l => l.getClientRects().length).map(l => l.textContent));
+  const more = () => p.$$eval('#chatList [data-key^="projects:"]', bs => bs.map(b => b.textContent.trim()));
+  try {
+    // (a)
+    await seed(u, 60);
+    await p.focus('#chatList [data-key="projects:all"]');
+    await p.keyboard.press('Enter');
+    assert.deepEqual(await seen(), ['projects:fewer', true], 'Fewer projects, below sixty rows, is scrolled into view');
+    await p.keyboard.press('Enter');
+    assert.deepEqual(await seen(), ['projects:all', true], 'All projects, above the rows that went, is scrolled into view');
+    await p.click('#chatList [data-key="projects:all"]');
+    assert.deepEqual(await seen(), ['projects:fewer', true], 'by the mouse too');
+    await p.click('#chatList [data-key="projects:fewer"]');
+    assert.deepEqual(await seen(), ['projects:all', true]);
+    // (b)
+    await seed(u, 6);
+    await u.sl(() => window.__sl.openChat('fc1'));
+    assert.deepEqual(await rows(), ['Project 1', 'Project 2', 'Project 3', 'Project 4', 'Project 5', 'Project 6']);
+    assert.deepEqual(await more(), ['Projects'], 'no All projects while every project shows');
+    await seed(u, 7);
+    await u.sl(() => window.__sl.openChat('fc1'));
+    assert.deepEqual(await rows(), ['Project 1', 'Project 3', 'Project 4', 'Project 5', 'Project 6', 'Project 7']);
+    assert.deepEqual(await more(), ['Projects', 'All projects (7)']);
+    await u.sl(() => { const sl = window.__sl; sl.setFilter('fp2'); sl.renderAll(); });
+    assert.equal((await rows()).length, 7);
+    assert.deepEqual(await more(), ['Projects'], 'the project of the open chat and the one shown bring in the rest');
+    await p.click('#chatList [data-key="all-chats"]'); await p.click('#newChat');
+    // (c)
+    await seed(u, 8);
+    const first = await p.$eval('#chatList .chat-link', l => l.dataset.key);
+    assert.equal(first, 'project:fp4');
+    await p.focus(`#chatList [data-key="${first}"]`);
+    await p.keyboard.press('ArrowUp');
+    assert.equal(await key(), 'projects:fold', 'ArrowUp from the first project');
+    await p.keyboard.press('ArrowDown');
+    assert.equal(await key(), first, 'ArrowDown from the fold');
+    await p.keyboard.press('ArrowDown');
+    assert.equal(await key(), 'project:fp5', 'and on from row to row as before');
+    await p.focus('#chatList [data-key="projects:fold"]'); await p.keyboard.press('Enter');
+    assert.deepEqual(await more(), ['Projects (8)']);
+    assert.equal(await key(), 'projects:fold');
+    await p.keyboard.press('ArrowDown');
+    assert.match(await key(), /^chat:/, 'folded, ArrowDown goes to the first chat');
+    await p.keyboard.press('ArrowUp');
+    assert.equal(await key(), 'projects:fold', 'and ArrowUp from there back to the fold');
+    await p.keyboard.press('Shift+ArrowDown');
+    assert.equal(await key(), 'projects:fold', 'an arrow with a modifier is left alone');
+    await p.keyboard.press('Enter');
+    assert.equal((await rows()).length, 5);
+    assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    // (d) a phone
+    t = await open(own, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
+    await seed(t, 8);
+    if (await t.page.evaluate(() => document.getElementById('app').classList.contains('side-closed'))) await t.page.click('#openSide');
+    await t.page.waitForFunction(() => { const f = document.querySelector('#chatList .list-fold'); return f && f.getBoundingClientRect().left >= 0 && f.getBoundingClientRect().width > 0; });
+    await sleep(400);                                             // the list at the side has slid in
+    const box = await t.page.evaluate(() => {
+      const r = e => { const b = e.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), left: Math.round(b.left), h: Math.round(b.height) }; };
+      const fold = document.querySelector('#chatList .list-fold'), head = fold.closest('.list-head-row'), row = document.querySelector('#chatList .proj-rows .chat-item');
+      const f = r(fold), at = document.elementFromPoint(f.left + 20, f.bottom - 1);
+      return { fold: f, head: r(head), row: r(row), bottomHits: at && (at.closest('[data-key]') || at).dataset.key };
+    });
+    assert.ok(box.fold.h >= 40, `the fold is ${box.fold.h} px high`);
+    assert.ok(box.fold.top >= box.head.top && box.fold.bottom <= box.head.bottom, `the fold ${JSON.stringify(box.fold)} stays in its row ${JSON.stringify(box.head)}`);
+    assert.ok(box.fold.bottom <= box.row.top, `the fold ends at ${box.fold.bottom}, the first project starts at ${box.row.top}`);
+    assert.equal(box.bottomHits, 'projects:fold', 'a tap on the lowest pixel of the fold reaches it');
+    assert.deepEqual(t.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { if (t) await t.close(); await u.close(); await own.stop(); }
 });
 
 test('the page logged no errors', () => {

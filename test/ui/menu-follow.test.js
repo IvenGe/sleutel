@@ -168,17 +168,18 @@ test('a model picked in an agent’s menu after a sync pull is the model of that
   } finally { await closeAll(); await S(() => { const sl = window.__sl; sl.S.council.agents[0].model = ''; sl.saveSettings(); }); }
 });
 
-// The project Kitchen, and a new chat with a reply, in no project, open and sent up: + › Add to project open on it, with
-// the chat that was open then kept aside (window.__menuChat). Gives the id of the chat.
+// The project Kitchen, and a new chat with a reply, in no project, open and sent up: + › Move to project open on it, with
+// the chat that was open then kept aside (window.__menuChat). Gives the id of the chat. (Changed on purpose, IMPROVE4
+// gui-6: with a chat open the line of + reads Move to project, and the toast Moved to, as in the chat's own menu.)
 async function projectMenuOn(words) {
   await closeAll();
   await S(() => { const sl = window.__sl; if (!sl.projects.some(p => p.id === 'p-kitchen')) { sl.projects.push({ id: 'p-kitchen', name: 'Kitchen', instructions: '' }); sl.saveProjects(); sl.renderAll(); } });
   await page.click('#newChat'); await ui.say('say: ' + words); await ui.reply(new RegExp(words));
   const id = await S(async () => { const sl = window.__sl; await sl.sync.push(); window.__menuChat = sl.current(); return sl.current().id; });
-  await page.click('#attach'); await lineOf('Add to project').click(); await lineOf('Kitchen').waitFor();
+  await page.click('#attach'); await lineOf('Move to project').click(); await lineOf('Kitchen').waitFor();
   return id;
 }
-// A project picked in + › Add to project goes to the chat as it is kept when it is picked. While the menu is open, a
+// A project picked in + › Move to project goes to the chat as it is kept when it is picked. While the menu is open, a
 // pull can put a new copy of the open chat in its place: one that another device changed (renamed, here), or the copy
 // this device sent (the pull after the push that follows each reply does that). Before, the project went to the copy
 // that was open when the menu opened, so the chat as kept had none, while the toast said that it was added.
@@ -196,10 +197,10 @@ test('a project picked after a sync pull goes to the chat as it is kept now', as
   assert.equal(await page.evaluate(() => !!document.querySelector('.menu')), true, 'the menu is still open');
   await lineOf('Kitchen').click();
   assert.deepEqual(await S(id => { const c = window.__sl.chats.find(x => x.id === id); return [c.title, c.projectId]; }, id), ['Roses, as named on the phone', 'p-kitchen']);
-  assert.equal(await toastText(), 'Chat added to Kitchen');
+  assert.equal(await toastText(), 'Moved to Kitchen');
 });
 
-// The open chat deleted on another device while + › Add to project is open: the pull takes it away, and a project
+// The open chat deleted on another device while + › Move to project is open: the pull takes it away, and a project
 // picked then says so and moves nothing. Before, the toast said that the chat was added, and no chat was.
 test('a project picked for a chat that another device deleted meanwhile says so', async () => {
   const id = await projectMenuOn('Tulips come back.');

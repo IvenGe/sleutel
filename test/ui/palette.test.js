@@ -349,6 +349,59 @@ test('every section of Settings is found by its title before its page was ever s
   } finally { await fresh.close(); }
 });
 
+// The models of the services that are ready, and the levels of effort, are lines of the palette once something is typed
+// (IMPROVE4 ideas-9): the same pick as in the model menu, said in a toast, and nothing is sent before the next message.
+// A service without a key has no lines; with nothing typed the palette is as before.
+const subs = (p = page) => p.$$eval('#palette [role=option]', os => os.map(o => [o.querySelector('.pal-label').textContent, (o.querySelector('.pal-sub') || { textContent: '' }).textContent, (o.querySelector('.pal-where') || { textContent: '' }).textContent]));
+test('a model or an effort is picked from Ctrl+K, and the toast says from when it applies', async () => {
+  await startScreen();
+  const was = await ui.sl(() => { const S = window.__sl.S; return { provider: S.provider, model: S.model, picked: S.modelPicked, effort: S.effort }; });
+  try {
+    await page.focus('#input'); await palette();
+    assert.equal((await subs()).filter(([, , w]) => /^Model\b/.test(w)).length, 0, 'with nothing typed no model is offered');
+    const before = app.model.requests.length;
+    await page.keyboard.type('sonnet');
+    const sonnet = (await subs()).find(([l]) => l === 'Claude Sonnet 5');
+    assert.deepEqual(sonnet, ['Claude Sonnet 5', '', 'Model · Anthropic']);
+    const at = (await lines()).findIndex(([l]) => l === 'Claude Sonnet 5');
+    for (let k = 0; k < at; k++) await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter'); await closed();
+    await page.waitForFunction(() => document.getElementById('toast').textContent === 'Claude Sonnet 5 answers your next message.');
+    assert.equal(await page.textContent('#modelName'), 'Claude Sonnet 5');
+    assert.deepEqual(await ui.sl(() => [window.__sl.S.provider, window.__sl.S.model, window.__sl.S.modelPicked]), ['anthropic', 'claude-sonnet-5', true]);
+    await focusIs('input');
+    assert.equal(app.model.requests.length, before, 'nothing is sent by the pick');
+    // The model in use says so; a service without a key (OpenAI here) offers none of its models.
+    await palette(); await page.keyboard.type('claude');
+    const claude = (await subs()).filter(([, , w]) => w === 'Model · Anthropic');
+    assert.deepEqual(claude.find(([l]) => l === 'Claude Sonnet 5'), ['Claude Sonnet 5', 'In use', 'Model · Anthropic']);
+    assert.ok(claude.some(([l, s]) => l === 'Claude Haiku 5.5' && s === ''), JSON.stringify(claude));
+    await page.keyboard.press('Control+a'); await page.keyboard.type('gpt');
+    assert.deepEqual((await subs()).filter(([, , w]) => /^Model\b/.test(w)), [], 'no key for OpenAI: no GPT model');
+    // The levels of effort, each once, the one in use said.
+    await page.keyboard.press('Control+a'); await page.keyboard.type('effort');
+    const levels = (await subs()).filter(([, , w]) => w === 'Model');
+    assert.deepEqual(levels.map(([l]) => l), ['Effort: Low', 'Effort: Medium', 'Effort: High', 'Effort: Extra', 'Effort: Max']);
+    const now = await ui.sl(() => ({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' })[window.__sl.S.effort] || 'Medium');
+    assert.deepEqual(levels.filter(([, s]) => s === 'In use').map(([l]) => l), ['Effort: ' + now]);
+    const high = (await lines()).findIndex(([l]) => l === 'Effort: High');
+    for (let k = 0; k < high; k++) await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter'); await closed();
+    await page.waitForFunction(() => document.getElementById('toast').textContent === 'Effort: High. It applies from your next message.');
+    assert.equal(await ui.sl(() => window.__sl.S.effort), 'high');
+    // The next message goes to the model picked.
+    const from = app.model.requests.length;
+    await ui.say('say: picked in the palette');
+    await page.waitForFunction(n => document.querySelectorAll('.msg-assistant').length > 0 && !document.querySelector('#thread .live-dot') && document.getElementById('send').getAttribute('aria-label') === 'Send message', from);
+    const sent = app.model.requests.slice(from).filter(r => r.stream).pop();
+    assert.deepEqual([sent.provider, sent.body.model], ['anthropic', 'claude-sonnet-5']);
+  } finally {
+    await page.evaluate(() => { const d = document.getElementById('palette'); if (d && d.open) d.close(); });
+    await ui.sl(w => { const sl = window.__sl; Object.assign(sl.S, { provider: w.provider, model: w.model, modelPicked: w.picked, effort: w.effort }); sl.saveSettings(); sl.renderModes(); }, was);
+    await startScreen();
+  }
+});
+
 test('the pages logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });
