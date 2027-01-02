@@ -112,15 +112,23 @@ function copyOf(c) {
 }
 // The copy of Share this reply: of what the copy of the chat shows (shownOf), the reply at place i of the chat and the
 // question nearest before it (none when the reply stands first), each cut as textOf cuts it, and nothing else of the chat.
-// None for a message that is no finished reply with text. asked: whether a question is in it; pasted: whether that
-// question holds a pasted text (PASTED).
+// A reply that Continue went on with (chat/send.js continueReply: a question of Sleutel's own words, cont, then the rest
+// of the reply) is one reply: under its rest, the parts before it join its text, in their order, and the question is the
+// person's own, before its first part (never the words of Continue). None for a message that is no finished reply with
+// text. asked: whether a question is in it; pasted: whether that question holds a pasted text (PASTED).
 export function partOf(c, i) {
   const m = c && c.messages[i];
   if (!m || m.role === 'user' || m.pending) return null;
   const reply = shownOne(m);
   if (!reply.text) return null;
+  let j = i - 1;
+  for (; j >= 1 && c.messages[j] && c.messages[j].cont; j -= 2) {
+    const before = c.messages[j - 1];
+    if (!before || before.role !== 'assistant' || before.pending) break;
+    reply.text = shownOne(before).text + reply.text;
+  }
   let asked = null;
-  for (let j = i - 1; j >= 0 && !asked; j--) { const q = c.messages[j]; if (q && q.role === 'user' && !q.pending && shows(shownOne(q))) asked = shownOne(q); }
+  for (; j >= 0 && !asked; j--) { const q = c.messages[j]; if (q && q.role === 'user' && !q.pending && !q.cont && shows(shownOne(q))) asked = shownOne(q); }
   const messages = [...(asked ? [asked] : []), reply].map(x => ({ ...x, text: textOf(x) }));
   return { chat: { id: c.id, title: c.title, messages }, before: 0, total: messages.length, asked: !!asked, pasted: !!(asked && asked[PASTED]) };
 }
@@ -160,7 +168,8 @@ export function shareChat(c) {
     onSave: v => makeLink(c, v.ttl) });
 }
 // Share this reply: the question nearest before reply i and that reply, nothing else of the chat (partOf), asked first as
-// Share link asks, with what goes into the copy: file names and no contents, the pasted texts of the question, a copy that
+// Share link asks, with what goes into the copy: the chat's title, which the page of the link shows in its head and in
+// the title of its tab (and so link previews), file names and no contents, the pasted texts of the question, a copy that
 // is not encrypted, and the real names in a chat with masked names. The copy is made when the question opens: the one it
 // speaks of is the one that goes.
 export function shareReply(c, i) {
@@ -169,7 +178,9 @@ export function shareReply(c, i) {
   const copy = partOf(c, i);
   if (!copy) return;
   const what = copy.asked ? 'your question and this reply' : 'this reply';
-  const about = `Anyone with the link can read ${what}, nothing else of the chat (file names, no file contents${copy.pasted ? '; ' + PASTES : ''})${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`;
+  // The title as the server keeps it (api/lib/shares.js cleanOf: its first 120 characters); a chat without one is shown as 'Shared chat'.
+  const title = String(copy.chat.title || '').slice(0, 120), under = title ? ` under the chat's title “${title}”` : '';
+  const about = `Anyone with the link can read ${what}${under}, nothing else of the chat (file names, no file contents${copy.pasted ? '; ' + PASTES : ''})${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`;
   openEditor({ title: 'Share this reply?', size: 's', saveLabel: 'Create link', values: { ttl: 'week' },
     fields: [{ id: 'about', type: 'note', label: about }, { id: 'ttl', type: 'select', label: 'Link works for', options: TTLS }],
     onSave: v => makeLink(c, v.ttl, copy) });
@@ -204,7 +215,9 @@ async function makeLink(c, ttl, part = null) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT), copy = part || copyOf(c), one = part ? { part: true } : {};
   try {
     const j = await SYNC.api('POST', '/share', { chat: copy.chat, before: copy.before, ...one, ttl, tz: zone() }, stop.signal);
-    keep([...shares, { id: j.id, title: c.title, chatId: c.id, at: Date.now(), ...(Number.isFinite(j.endsAt) ? { endsAt: j.endsAt } : {}), ...one }]);
+    // A link of one reply keeps the first words of what it shares, as the server names them (label), as its row shows them.
+    const label = part && typeof j.label === 'string' && j.label ? { label: j.label } : {};
+    keep([...shares, { id: j.id, title: c.title, chatId: c.id, at: Date.now(), ...(Number.isFinite(j.endsAt) ? { endsAt: j.endsAt } : {}), ...one, ...label }]);
     await copyText(location.origin + j.url, null); toast(part ? partWords(copy) : madeWords(copy, Number.isSafeInteger(j.cut) ? j.cut : 0));
     return null;
   } catch (e) {
@@ -262,19 +275,24 @@ export const sharesSettings = { box: 'setShares', fill: fillShares };
 // The day a link was made, as '3 March' (with the year when it is not this year).
 export const dayOf = t => { const d = new Date(t); return d.toLocaleDateString([], { day: 'numeric', month: 'long', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
 const timeOf = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-// A link of one reply (Share this reply, part) says so first. Then when a link was made (and its copy last brought up to
-// date), until when it works, and when it was last opened (the server notes a time only, nothing about who): a link of
-// before, made without an end, works until sharing is stopped. A link opens the public page in a tab of its own, to see
-// what others see.
+// A link of one reply (Share this reply, part) says so first, with the first words of what it shares (label, as the
+// server names them), so that the replies shared from one chat can be told apart. Then when a link was made (and its
+// copy last brought up to date), until when it works, and when it was last opened (the server notes a time only, nothing
+// about who): a link of before, made without an end, works until sharing is stopped. A link opens the public page in a
+// tab of its own, to see what others see.
 const endOf = x => (Number.isFinite(x.endsAt) ? `${dayOf(x.endsAt)} at ${timeOf(x.endsAt)}` : '');
+const labelOf = x => (x.part && typeof x.label === 'string' && x.label ? `“${x.label}”` : '');
 function detailOf(x) {
   const s = el('span'), a = el('a'); a.href = shareUrl(x); a.target = '_blank'; a.rel = 'noopener'; a.textContent = shareUrl(x);
   const updated = Number.isFinite(x.updatedAt) ? `, updated ${dayOf(x.updatedAt)}` : '';
   const ends = endOf(x) ? ` · ends ${endOf(x)}` : ' · works until you stop sharing';
   const opened = Number.isFinite(x.lastOpened) ? ` · last opened ${dayOf(x.lastOpened)} at ${timeOf(x.lastOpened)}` : ' · no opens counted yet';
-  s.append(`${x.part ? 'One reply · ' : ''}shared on ${dayOf(x.at)}${updated}${ends}${opened} · `, a);
+  const part = x.part ? `One reply · ${labelOf(x) ? labelOf(x) + ' · ' : ''}` : '';
+  s.append(`${part}shared on ${dayOf(x.at)}${updated}${ends}${opened} · `, a);
   return s;
 }
+// What the buttons of a row act on, as a reader hears them: the chat, or one reply of it and its first words.
+const rowTarget = x => (x.part ? `one reply of ${x.title || 'Chat'}${labelOf(x) ? ', ' + labelOf(x) : ''}` : x.title || 'Chat');
 // The rows a list in Settings shows (a search hides the others), and the place of the row of key among them.
 const shownRows = box => [...box.querySelectorAll('.pn-row')].filter(r => !r.closest('[hidden]'));
 export const placeIn = (box, key) => shownRows(box).findIndex(r => r.dataset.key === key);
@@ -324,8 +342,8 @@ function drawShares(box) {
   // to a chat can be brought up to date from its ⋯ (a link of no chat has nothing to bring it up to date with, and one of
   // a reply is not brought up to date: the server refuses it, as the whole chat would go under an address given for one reply).
   const rows = shares.slice().reverse().map(x => ({ key: x.id, name: x.title || 'Chat', detail: detailOf(x), actions: [
-    { label: 'Copy link', ariaLabel: `Copy link to ${x.title || 'Chat'}`, run: () => { copyText(shareUrl(x), null); toast('Link copied'); } },
-    { label: 'Stop sharing', ariaLabel: `Stop sharing ${x.title || 'Chat'}`, danger: true, run: () => stopFromList(x, box) },
+    { label: 'Copy link', ariaLabel: `Copy link to ${rowTarget(x)}`, run: () => { copyText(shareUrl(x), null); toast('Link copied'); } },
+    { label: 'Stop sharing', ariaLabel: `Stop sharing ${rowTarget(x)}`, danger: true, run: () => stopFromList(x, box) },
   ], ...(x.chatId && !x.part ? { menu: [{ label: 'Update link', ariaLabel: `Update link to ${x.title || 'Chat'}`, dialog: true, run: () => updateLink(x, box) }] } : {}) }));
   box.appendChild(settingList({ id: 'setShares', columns: ['Chat'], rows, search: 'Search shared links',
     empty: known && !loadFailed ? 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).' : '' }));
@@ -343,6 +361,9 @@ const ELSEWHERE = 'This chat is not on this device, so its link cannot be update
 // What the server's refusals mean to the person; a link that is gone (ended, or stopped elsewhere) leaves the list.
 const NOT_UPDATED = { 'HTTP 410': 'This link has ended. Share the chat again for a new link.', 'HTTP 404': 'This link was stopped on another device.',
   'HTTP 409': 'This chat was deleted on another device, so its link cannot be updated.', 'HTTP 413': TOO_LARGE };
+// The server refuses the update of a link of one reply with these words (api/lib/shares.js PART): the list here did not
+// know the link for one (a line that lost its mark; the copy keeps it), and nothing was deleted.
+const PART = 'This link shares one reply; make a new link for it instead.';
 async function updateLink(x, box) {
   const c = (app.chats || []).find(y => y.id === x.chatId);
   if (!c || c.private) { toast(ELSEWHERE); return; }
@@ -358,6 +379,14 @@ async function updateLink(x, box) {
     // The row stays, with its new day: the focus goes back to its ⋯, where Update link was picked.
     await drawAgain(box, drawShares, null, () => { const r = shownRows(box).find(r => r.dataset.key === x.id); return (r && r.querySelector('.row-menu')) || document.getElementById('ss-setShares'); });
   } catch (e) {
+    // A link of one reply: the server says so, the link works as it did, and its row no longer offers Update link. The
+    // focus goes to the row's first button, as its ⋯ is gone.
+    if (e.status === 409 && e.said === PART) {
+      toast(PART);
+      keep(shares.map(y => (y.id === x.id ? { ...y, part: true } : y)));
+      await drawAgain(box, drawShares, at, () => document.getElementById('ss-setShares'));
+      return;
+    }
     // Any other failure says what the Sleutel server did (words), the server with no room on its disk too.
     toast(NOT_UPDATED[e.message] || words(e));
     // From here a 409 can only mean a chat deleted on another device (the menu is only on a link of a chat, and the copy
