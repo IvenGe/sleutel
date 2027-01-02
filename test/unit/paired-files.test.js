@@ -229,3 +229,20 @@ test('a size is written as the clients round it (a half up, as Go and Kotlin do)
   const { sizeText: fake } = require('../helpers/fake-device.js');
   for (const [n, s] of VECTORS.sizes) assert.equal(fake(n), s, 'the fake device: ' + n);
 });
+
+// IMPROVE5 (c6): the text of a read that is no longer on the Sleutel server (its answer came more than a minute after the
+// result was first given to the page: api/lib/paired.js keeps the file's fields without its text, gone: true) is said as
+// such, never as a file that is not text. A file that is not text stays that: nothing of it went to the AI anyway.
+test('a read whose text is no longer on the Sleutel server says so and asks to read it again; a file that is not text stays one', async () => {
+  const { fileOutcome } = await load('paired/files.js');
+  const ctx = { name: 'Laptop', shown: 'My laptop' }, it = { op: 'read', folder: 'Documents', path: 'Projects/notes.md' };
+  const o = fileOutcome({ status: 'done', op: 'read', folder: 'Documents', path: 'Projects/notes.md', size: 17, modified: 1, left: 0, gone: true }, it, ctx);
+  // The step says it once, as its line (sandbox/tool.js end: the step's error), as a screenshot that is gone does.
+  assert.deepStrictEqual({ text: o.text, error: o.error, line: o.line, note: o.note, read: o.read, binary: o.binary, out: o.out },
+    { text: 'Not done: the text of “notes.md” is no longer on the Sleutel server, as its answer came too late. Read it again.', error: true,
+      line: 'The text was no longer on the Sleutel server', note: undefined, read: undefined, binary: undefined, out: undefined });
+  assert.ok(!/is not text/.test(o.text));
+  assert.strictEqual(o.label, 'Not done on “My laptop”');
+  const pic = fileOutcome({ status: 'done', op: 'read', folder: 'Documents', path: 'photo.png', size: 120000, binary: true, left: 0, gone: true }, { op: 'read', folder: 'Documents', path: 'photo.png' }, ctx);
+  assert.strictEqual(pic.text, '“photo.png” in Documents on “Laptop” is not text (image/png, 120 KB); its bytes are not given to you. The user can download it under your reply.');
+});

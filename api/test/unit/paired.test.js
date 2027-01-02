@@ -1281,3 +1281,81 @@ test('a written file is in memory only: its text or attached bytes go to the dev
   assert.ok(onDisk(s.data).every(t => !t.includes(MARK) && !t.includes(BYTES)));
   assert.deepEqual(s.lines().filter(l => l.dev).slice(-1).map(l => [l.do, l.status, l.decision]), [['files', 'done', 'once']]);
 });
+
+// IMPROVE5 (c6): the pictures and file texts of a result leave the API's memory a minute after the page took them. A
+// result stays for 5 minutes (DONE_MS) so that a page whose answer was lost can ask again, and the pictures of an agent
+// that looks at the screen every few seconds held well over 100 MB for that time. Now, 60 seconds (HANDED_MS) after the
+// answer of /paired/act or /paired/wait first gave it to the page, a picture keeps only its type and size (gone: true),
+// and a file its fields without its text or bytes (gone: true). A page that asks again within that minute gets it whole.
+// The bytes of a download still go only with its one /paired/fetch.
+test('a result the page took keeps its pictures and file texts for one minute, then only what they were', async t => {
+  const s = server(t), d = await pairOne(s);
+  const PIC = 'Q'.repeat(1024 * 1024), pic = { type: 'image/jpeg', data: PIC, w: 1456, h: 819 }, gone = { type: 'image/jpeg', w: 1456, h: 819, gone: true };
+  const wait = job => s.page('POST', '/paired/wait', { job, state: 'queued' });
+  let open = d.poll(); await flush();
+  // A screenshot.
+  const shot = act(s, d, { do: 'screenshot', fit: { edge: 1456 } });
+  let got = await take(d, open);
+  await d.ask('result', { job: got.jobs[0].id, status: 'done', decision: 'chat', image: pic });
+  assert.equal((await shot).body.done.image.data, PIC, 'the page gets the picture in its answer');
+  const shotJob = got.jobs[0].id;
+  s.timers.advance(30e3);
+  assert.deepEqual((await wait(shotJob)).body.done.image, pic, 'asked again within the minute (its answer was lost): the whole picture');
+  // A batch that looked at the screen, and a read of two files: a text and bytes that are no text.
+  open = got.next;
+  const batch = act(s, d, { do: 'batch', space: [1456, 819], steps: [{ do: 'left_click', coordinate: [1, 1] }, { do: 'screenshot' }] });
+  got = await take(d, open);
+  await d.ask('result', { job: got.jobs[0].id, status: 'done', decision: 'chat', steps: [{ status: 'done' }, { status: 'done', image: pic }] });
+  const batchJob = got.jobs[0].id;
+  assert.equal((await batch).body.done.steps[1].image.data, PIC);
+  open = got.next;
+  const TEXT = 'the made-up text of notes.md ' + hex(8), BYTES = B64('made-up bytes ' + hex(8));
+  const read = act(s, d, { do: 'files', items: [{ op: 'read', folder: 'Documents', path: 'notes.md' }, { op: 'read', folder: 'Documents', path: 'photo.png' }, { op: 'list', folder: 'Documents', path: '' }] });
+  got = await take(d, open);
+  await d.ask('result', { job: got.jobs[0].id, status: 'done', decision: 'once', files: [
+    { status: 'done', op: 'read', folder: 'Documents', path: 'notes.md', size: TEXT.length, modified: 1, text: TEXT, left: 0 },
+    { status: 'done', op: 'read', folder: 'Documents', path: 'photo.png', size: 20, modified: 1, data: BYTES, binary: true, left: 0 },
+    { status: 'done', op: 'list', folder: 'Documents', path: '', entries: [{ name: 'notes.md', kind: 'file', size: 3, modified: 1 }] }] });
+  const readJob = got.jobs[0].id;
+  assert.equal((await read).body.done.files[0].text, TEXT);
+  // A minute after each was first taken: what they were, without their pictures, texts and bytes.
+  s.timers.advance(31e3);
+  assert.deepEqual((await wait(shotJob)).body.done, { status: 'done', decision: 'chat', image: gone }, 'the screenshot, 61 seconds on');
+  s.timers.advance(30e3);
+  assert.deepEqual((await wait(batchJob)).body.done, { status: 'done', decision: 'chat', steps: [{ status: 'done' }, { status: 'done', image: gone }] });
+  assert.deepEqual((await wait(readJob)).body.done.files, [
+    { status: 'done', op: 'read', folder: 'Documents', path: 'notes.md', size: TEXT.length, modified: 1, left: 0, gone: true },
+    { status: 'done', op: 'read', folder: 'Documents', path: 'photo.png', size: 20, modified: 1, binary: true, left: 0, gone: true },
+    { status: 'done', op: 'list', folder: 'Documents', path: '', entries: [{ name: 'notes.md', kind: 'file', size: 3, modified: 1 }] }], 'a listing keeps what it is: it holds no file');
+  // A download keeps its bytes for its one fetch, however late.
+  await got.next.done;      // the poll open since the read ended after 50 seconds with nothing; the device polls again
+  open = d.poll(); await flush();
+  const asked = s.page('POST', '/paired/download', { device: d.id, chat: { id: 'chat-1', title: 'Plan the trip' }, to: 'Anthropic', folder: 'Documents', path: 'Sleutel out/report.md' });
+  got = await take(d, open);
+  await d.ask('result', { job: got.jobs[0].id, status: 'done', decision: 'once', files: [{ status: 'done', op: 'read', folder: 'Documents', path: 'Sleutel out/report.md', size: 6, modified: 1, data: B64('report'), left: 0 }] });
+  assert.equal((await asked).body.done.file.size, 6);
+  s.timers.advance(2 * 60e3);
+  const res = fakeRes(), fetched = await s.page('POST', '/paired/fetch', { job: got.jobs[0].id }, { res });
+  assert.deepEqual([res.status, res.text, fetched.status], [200, 'report', undefined]);
+  assert.equal((await s.page('POST', '/paired/fetch', { job: got.jobs[0].id })).status, 404, 'once');
+  // Nothing of it on the disk of the server.
+  const onDisk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? onDisk(path.join(dir, e.name)) : [fs.readFileSync(path.join(dir, e.name), 'utf8')]);
+  assert.ok(onDisk(s.data).every(x => !x.includes(TEXT) && !x.includes(BYTES) && !x.includes(PIC.slice(0, 1000))));
+});
+
+test('a result no page took keeps its picture until a page takes it, then for a minute', async t => {
+  const s = server(t), d = await pairOne(s);
+  const PIC = 'R'.repeat(4096), pic = { type: 'image/png', data: PIC, w: 64, h: 64 };
+  const open = d.poll(); await flush();
+  const shot = act(s, d, { do: 'screenshot' });
+  const got = await take(d, open);
+  assert.deepEqual((await s.after(2000, shot)).body, { job: got.jobs[0].id, state: 'queued' }, 'no result within 2 seconds');
+  await d.ask('result', { job: got.jobs[0].id, status: 'done', decision: 'chat', image: pic });
+  s.timers.advance(3 * 60e3);
+  const wait = () => s.page('POST', '/paired/wait', { job: got.jobs[0].id, state: 'queued' });
+  assert.deepEqual((await wait()).body.done.image, pic, 'three minutes after the device answered, still whole: no page had it');
+  s.timers.advance(59e3);
+  assert.equal((await wait()).body.done.image.data, PIC, 'within the minute after');
+  s.timers.advance(2e3);
+  assert.deepEqual((await wait()).body.done.image, { type: 'image/png', w: 64, h: 64, gone: true });
+});

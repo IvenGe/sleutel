@@ -386,6 +386,10 @@ function doneOf(s, step, ctx, image) {
   const { name } = ctx, d = describe(step, { name: ctx.shown }), ok = text => ({ text, error: false, picture: null, label: d.label, line: '' });
   if (step.action === 'screenshot' || step.action === 'zoom') {
     const pic = pictureOf(image);
+    // A picture that is no longer on the Sleutel server: the page asked for the answer more than a minute after the
+    // server first gave it (api/lib/paired.js keeps its type and size only, gone). The device did send one.
+    if (!pic && image && typeof image === 'object' && image.gone === true)
+      return { text: `Not done: the screenshot from “${name}” is no longer on the Sleutel server, as its answer came too late. Take a new screenshot.`, error: true, picture: null, label: `No picture from “${ctx.shown}”`, line: 'The picture was no longer on the Sleutel server' };
     if (!pic) return { text: `Not done: the device “${name}” sent no picture. Take a new screenshot.`, error: true, picture: null, label: `No picture from “${ctx.shown}”`, line: 'The device sent no picture' };
     const wrong = wrongPicture(pic, step, ctx);
     if (wrong) return wrong;

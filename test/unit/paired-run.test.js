@@ -549,3 +549,21 @@ test('the fetch of a download answered by the sign-in page says signed out; a pa
   fetchWith = res => json(res, { error: 'This file is no longer on the Sleutel server. Press it again to ask the device for it.' }, 404);
   assert.deepStrictEqual(await go(), { no: { status: 'failed', words: 'This file is no longer on the Sleutel server. Press it again to ask the device for it.' } });
 });
+
+// IMPROVE5 (c6): a picture that is no longer on the Sleutel server (its answer came more than a minute after the result
+// was first given to the page: api/lib/paired.js keeps only its type and size, gone: true) is said as such, never as a
+// picture the device did not send.
+test('a screenshot or a closer look whose picture is no longer on the Sleutel server says so, and asks for a new screenshot', async () => {
+  const { screenOutcomes } = await load();
+  const CTX = { name: 'Laptop', shown: 'My laptop', toolset: false, at: t => `T${t}` };
+  const gone = { type: 'image/jpeg', w: 1456, h: 819, gone: true };
+  const want = { text: 'Not done: the screenshot from “Laptop” is no longer on the Sleutel server, as its answer came too late. Take a new screenshot.', error: true, picture: null,
+    label: 'No picture from “My laptop”', line: 'The picture was no longer on the Sleutel server' };
+  const [shot] = screenOutcomes([{ action: 'screenshot', kind: 'screen' }], { status: 'done', decision: 'once', image: gone }, CTX);
+  assert.deepStrictEqual(shot, want);
+  const [, zoom] = screenOutcomes([{ action: 'left_click', kind: 'input', coordinate: [1, 1] }, { action: 'zoom', kind: 'screen', region: [0, 0, 400, 300] }],
+    { status: 'done', decision: 'once', steps: [{ status: 'done' }, { status: 'done', image: { ...gone, w: 800, h: 600 } }] }, CTX);
+  assert.deepStrictEqual(zoom, want, 'a closer look the same way');
+  const [none] = screenOutcomes([{ action: 'screenshot', kind: 'screen' }], { status: 'done', decision: 'once' }, CTX);
+  assert.strictEqual(none.text, 'Not done: the device “Laptop” sent no picture. Take a new screenshot.', 'a picture the device never sent is said as before');
+});

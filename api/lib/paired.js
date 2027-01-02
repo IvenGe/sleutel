@@ -16,7 +16,7 @@ const CODE_MS = 10 * MIN, PENDING_MS = 10 * MIN, DROPPED_MS = 10 * MIN;      // 
 const PICKUP_MS = 2 * MIN, LOST_MS = 10 * MIN, ONLINE_MS = 70e3;             // a job not taken; a job taken but never answered; online
 const POLL_MS = 50e3, ACT_MS = 2e3, WAIT_MS = 25e3;                          // the waits, all below Cloudflare's 100 s
 const SKEW_MS = 120e3, NONCE_MS = 5 * MIN, NONCES_MAX = 10000, RUNS_MS = 10 * MIN;
-const REVOKED_MS = 30 * DAY, UNSEEN_MS = 180 * DAY, DONE_MS = 5 * MIN, SEEN_WRITE_MS = 3600e3;
+const REVOKED_MS = 30 * DAY, UNSEEN_MS = 180 * DAY, DONE_MS = 5 * MIN, SEEN_WRITE_MS = 3600e3, HANDED_MS = MIN;   // a result kept; its pictures and texts once the page took it
 const QUEUE_MAX = 20, DEVICES_MAX = 50, RESENDS = 3, STOPS_MAX = 100, STOP_MS = ACT_MS + 60e3;   // a Stop kept for an act still on its way
 const PAIR_BODY_MAX = 16384, ADDRESSES_MAX = 10000;      // a pairing is about 600 bytes; the per-address helps keep no more callers than this
 const JOB = /^j-[0-9abcdefghjkmnpqrstvwxyz]{12}$/, REF = /^[0-9a-f]{24}$/;
@@ -180,6 +180,18 @@ function resultFrom(b) {
   if (Array.isArray(b.files)) r.files = b.files.slice(0, FILES_MAX).map(fileOf);
   return r;
 }
+// A result as it is kept once the page took it and a minute went by (HANDED_MS, handOver): a picture keeps its type and
+// size and says it is gone, and so does a file whose text or bytes it held; the rest stays as it was, for DONE_MS. A page
+// that asks for the result after that (its answer came too late) tells the model the picture or the text is gone.
+const goneImage = i => ({ type: i.type, w: i.w, h: i.h, gone: true });
+function slimResult(r) {
+  if (!r || typeof r !== 'object') return r;
+  const out = { ...r };
+  if (r.image) out.image = goneImage(r.image);
+  if (Array.isArray(r.steps)) out.steps = r.steps.map(s => (s && s.image ? { ...s, image: goneImage(s.image) } : s));
+  if (Array.isArray(r.files)) out.files = r.files.map(f => { if (!f || (f.text === undefined && f.data === undefined)) return f; const { text, data, ...rest } = f; return { ...rest, gone: true }; });
+  return out;
+}
 // The server's own word for a stop it made (Pause all), with the steps a batch had done by then: the one it stopped at
 // says why. The page then tells the model what was done on the screen, not that nothing was.
 function whyWith(why, r) {
@@ -332,7 +344,20 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
   // ---- jobs ----
 
   function changed(j) { for (const w of [...j.waiters]) w(); }
-  const stateOf = j => (j.done ? { done: j.done } : { job: j.id, state: j.state, ...(j.step !== null ? { step: j.step } : {}) });
+  // What a page's request (the answer of /paired/act and of /paired/wait) gets of a job. A result it gets is marked as
+  // handed over, once: a minute later its pictures and file texts leave the server's memory (slimResult), while the rest
+  // of the job stays for DONE_MS, as a page whose answer was lost asks again within that minute. The bytes of a download
+  // (j.file) go only with /paired/fetch.
+  function handOver(j) {
+    if (j.handed) return;
+    j.handed = true;
+    later(() => { j.done = slimResult(j.done); }, HANDED_MS);
+  }
+  const stateOf = j => {
+    if (!j.done) return { job: j.id, state: j.state, ...(j.step !== null ? { step: j.step } : {}) };
+    handOver(j);
+    return { done: j.done };
+  };
   // Waits until the job is no longer in this state and step (null: none), or for ms.
   function waitFor(j, state, step, ms) {
     if (j.done || j.state !== state || j.step !== step) return Promise.resolve();

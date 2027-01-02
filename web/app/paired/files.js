@@ -154,6 +154,10 @@ export function fileOutcome(f, it, { name, shown = name } = {}) {
     return { text: `Wrote “${nameOf(it.path)}” (${sizeText(size)}) in ${whereOf(it.folder, it.path)} on “${name}”${f.replaced ? ', in place of the file that was there' : ''}.${out ? ' The user can download it under your reply.' : ''}`,
       label: d.done, line: '', note: f.replaced ? 'It replaced the file that was there' : '', ...(out ? { out: { folder: it.folder, path: it.path, size } } : {}) };
   }
+  // A text that was read but is no longer on the Sleutel server: the page asked for the answer more than a minute after
+  // the server first gave it (api/lib/paired.js keeps the file's fields without its text, gone). Never "is not text".
+  if (f.gone === true && f.binary !== true && typeof f.text !== 'string')
+    return { text: `Not done: the text of “${nameOf(it.path)}” is no longer on the Sleutel server, as its answer came too late. Read it again.`, label: `Not done on “${shown}”`, line: 'The text was no longer on the Sleutel server', error: true };
   if (typeof f.text !== 'string') {
     // A file that came whole is listed under the reply, to download through the device (which asks again, as a read for
     // the person's browser); one past 2 MB would not come.
