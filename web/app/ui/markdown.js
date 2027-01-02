@@ -4,6 +4,7 @@ import { el, esc } from '../core/dom.js';
 import { bounded } from '../core/bounded.js';
 import { on } from '../core/events.js';
 import { current } from '../core/chats.js';
+import { LSK } from '../core/storage.js';
 import { toast } from './toast.js';
 import { parseCsv, sheetsToXlsx } from '../files/xlsx.js';
 import { tsvOf } from '../files/cells.js';
@@ -358,6 +359,30 @@ function toolButton(d) {
 }
 // title: the tip, which the button needs where a narrow conversation shows only its icon (index.html).
 const copyButton = (raw, title) => toolButton({ label: 'Copy', icon: I.copy, title, run: b => copyText(raw, b, 'Copy') });
+// Wrap lines: whether the long lines of the code blocks wrap is a choice of this device, kept in this browser only (never
+// a synced setting) under LSK('codeWrap') as 'on' or 'off'; without one they do not. It stands on the html element as
+// data-code-wrap="on", under which index.html wraps every block (the code itself stays as it is: Copy and Download give
+// it exactly), and it is put there as this module loads, before anything is drawn. Nothing that is kept of a drawing
+// holds it (the HTML of texts and code here, the keys of ui/drawn.js): a button gets its aria-pressed when it is made,
+// and each button made is told when the choice changes, also one that is out of the page at that moment (the element of
+// a message that the thread puts back), for as long as it is kept anywhere.
+const WRAP_KEY = () => LSK('codeWrap'), root = document.documentElement;
+const WRAP_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h13a3 3 0 0 1 0 6h-4M4 18h5"/><path d="m15 16-2 2 2 2"/></svg>';
+const wrapOn = () => root.dataset.codeWrap === 'on';
+try { if (localStorage.getItem(WRAP_KEY()) === 'on') root.dataset.codeWrap = 'on'; } catch { /* not kept: the lines do not wrap */ }
+let wraps = [], wrapsAt = 256;
+function setWrap(on) {
+  if (on) root.dataset.codeWrap = 'on'; else delete root.dataset.codeWrap;
+  try { localStorage.setItem(WRAP_KEY(), on ? 'on' : 'off'); } catch { /* for this page only */ }
+  wraps = wraps.filter(r => { const b = r.deref(); if (b) b.setAttribute('aria-pressed', String(on)); return !!b; });
+}
+function wrapButton() {
+  const b = toolButton({ cls: 'code-copy code-wrap', label: 'Wrap lines', icon: WRAP_ICON, title: 'Wrap long lines in the code blocks on this device', run: () => setWrap(!wrapOn()) });
+  b.setAttribute('aria-pressed', String(wrapOn()));
+  wraps.push(new WeakRef(b));
+  if (wraps.length > wrapsAt) { wraps = wraps.filter(r => r.deref()); wrapsAt = Math.max(256, 2 * wraps.length); }
+  return b;
+}
 const addButtons = (tools, kind, b) => kind.buttons(b).forEach(d => tools.appendChild(toolButton(d)));
 // What a block of code is: its language, its text, the file it is, and where it is drawn.
 function blockOf(code, final, n, used, ctx) {
@@ -388,6 +413,7 @@ function codeFrame(pre, code, b, kinds) {
   const name = el('span', 'code-name' + (named ? ' is-file' : '')); name.textContent = named ? file : (lang || 'code'); name.title = name.textContent;
   tools.appendChild(copyButton(raw, 'Copy the code'));
   if (final) tools.appendChild(toolButton({ label: 'Download', icon: I.down, title: `Download ${base}`, run: () => { saveFile(base, raw + '\n'); toast(`${base} downloaded`); } }));
+  tools.appendChild(wrapButton());
   head.append(name, tools); pre.replaceWith(wrap); wrap.append(head, pre);
   kinds.forEach(k => { addButtons(tools, k, b); k.extend(b, { tools, wrap }); });
   if (final && window.hljs) { const html = highlighted(lang, raw, keeps(b.ctx)); if (html !== null) code.innerHTML = html; }

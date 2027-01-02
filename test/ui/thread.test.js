@@ -76,12 +76,13 @@ test('the blocks of a finished reply: their buttons, and the blocks that are sho
   await ui.say('say: Here are the files.\n\n```python\nprint("hi")\n```\n\n```html\n<div>Hello</div>\n```\n\n```docx\n# A letter\n\nDear reader.\n```\n\n'
     + '```image\nsize: wide\nA red bicycle by a canal\n```\n\n```js src/app.js\nconsole.log(1)\n```\n\nThat is all.');
   await ui.reply(/That is all/);
+  // Changed on purpose by IMPROVE5 (note 24): every block of code has Wrap lines after Download (a document has none).
   assert.deepEqual(await blocks(lastReply().locator('.prose')), [
-    'code | Run (Run this Python code in your browser), Copy (Copy the code), Download (Download file-1.py), Canvas (Open in the canvas to edit with Sleutel)',
-    'vis | Run scripts (Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.), Code (Show or hide the code), Full screen, HTML, PNG (Download as a picture. The page runs its code first.) | folded true: Copy (Copy the code), Download (Download file-2.html), Canvas (Open in the canvas to edit with Sleutel)',
+    'code | Run (Run this Python code in your browser), Copy (Copy the code), Download (Download file-1.py), Wrap lines (Wrap long lines in the code blocks on this device), Canvas (Open in the canvas to edit with Sleutel)',
+    'vis | Run scripts (Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.), Code (Show or hide the code), Full screen, HTML, PNG (Download as a picture. The page runs its code first.) | folded true: Copy (Copy the code), Download (Download file-2.html), Wrap lines (Wrap long lines in the code blocks on this device), Canvas (Open in the canvas to edit with Sleutel)',
     'code.doc-card | Copy (Copy the text), Download Word file, Canvas (Open in the canvas to edit with Sleutel)',
     'vis.vis-image | Description',
-    'code | Copy (Copy the code), Download (Download app.js), Canvas (Open in the canvas to edit with Sleutel)',
+    'code | Copy (Copy the code), Download (Download app.js), Wrap lines (Wrap long lines in the code blocks on this device), Canvas (Open in the canvas to edit with Sleutel)',
   ]);
   assert.match(await lastReply().locator('.vis-image').innerText(), /Creating pictures needs an OpenAI key/);
   // The picture is not a file of the reply; the other four are.
@@ -96,13 +97,16 @@ test('a block while its reply is still being written can only be copied; once st
     + Array.from({ length: 60 }, (_, i) => 'word' + i).join(' '));
   await ui.page.waitForFunction(() => /word2\b/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 20000 });
   assert.equal(await ui.page.getAttribute('#send', 'aria-label'), 'Stop reply');
-  assert.deepEqual(await blocks(lastReply().locator('.prose')), ['code | Copy (Copy the code)', 'code | Copy (Copy the code)', 'vis.vis-image | Description']);
+  // Changed on purpose by IMPROVE5 (note 24): Wrap lines is in the head of every block of code, also while it is written;
+  // it changes how the page shows the code, nothing of the code, which can still only be copied.
+  assert.deepEqual(await blocks(lastReply().locator('.prose')), ['code | Copy (Copy the code), Wrap lines (Wrap long lines in the code blocks on this device)',
+    'code | Copy (Copy the code), Wrap lines (Wrap long lines in the code blocks on this device)', 'vis.vis-image | Description']);
   assert.match(await lastReply().locator('.vis-image').innerText(), /Writing the description…/, 'a picture is not made while its reply is written');
   assert.equal(await lastReply().locator('.msg-actions').count(), 0);
   await ui.page.click('#send');
   await ui.reply(/You stopped this reply/);
   assert.deepEqual((await blocks(lastReply().locator('.prose'))).map(b => b.split(' | ').slice(0, 2).join(' | ')), [
-    'code | Run (Run this Python code in your browser), Copy (Copy the code), Download (Download file-1.py), Canvas (Open in the canvas to edit with Sleutel)',
+    'code | Run (Run this Python code in your browser), Copy (Copy the code), Download (Download file-1.py), Wrap lines (Wrap long lines in the code blocks on this device), Canvas (Open in the canvas to edit with Sleutel)',
     'vis | Run scripts (Let this page run its code. It cannot see your chats or keys, but it may still reach the internet.), Code (Show or hide the code), Full screen, HTML, PNG (Download as a picture. The page runs its code first.)',
     'vis.vis-image | Description',
   ]);

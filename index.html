@@ -2001,6 +2001,17 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 #send[aria-disabled="true"]:active{transform:none}
 .chips{max-height:calc(min(30dvh,168px) + 6px);overflow-y:auto;overscroll-behavior:contain;padding:3px;margin:-3px -3px 7px}
 @media (max-height:500px){.chips{max-height:calc(66px + 6px)}}
+/* ==== improve5-6 ==== */
+/* Wrap lines (ui/markdown.js codeFrame), a choice of this device: pressed, the long lines of every code block wrap, in a
+   word where they must, instead of scrolling sideways; the code itself is as it was. Its button shows that it is
+   pressed as the tools of the canvas do (Highlight in forced colours). Its words hide where those of Copy and Download
+   do (the narrow rules of the code head), and it is 40 px on touch as they are; in a narrow conversation the name of a
+   block stands 4 px from its tools instead of 8, so that a Python block (Run, Copy, Download, Wrap lines, Canvas) keeps
+   its head on one line on a phone of 320 px, as it did with a button fewer. */
+[data-code-wrap="on"] .code pre{white-space:pre-wrap;overflow-wrap:anywhere}
+@container thread (max-width:520px){.code > .code-head{column-gap:4px}}
+.code-head .code-wrap[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent)}
+@media (forced-colors:active){.code-head .code-wrap[aria-pressed="true"]{forced-color-adjust:none;background:Highlight;color:HighlightText}}
 </style>
 </head>
 <body>
