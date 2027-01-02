@@ -13,8 +13,8 @@
 //   POST /v2/trash/drop {tids}        → {ok: true}: those entries go for good, in one change of the account
 //                                       (accounts.change, io.dropTrash); a tid not in the trash is done all the same.
 // A tid is <id>@<rev>, the id under the rules of a chat id (ids.js) and rev a decimal number (as a revision is named in
-// the trash); a request that names anything else gets 400 {error: 'tid'} and reads nothing: no name that leaves the
-// account's trash folder is ever made. A restore needs no route: the page fetches the entry and sends a labelled batch
+// the trash); a request that names anything else, or more than MAX_TIDS (100,000) tids, gets 400 {error: 'tid'} and
+// reads nothing: no name that leaves the account's trash folder is ever made. A restore needs no route: the page fetches the entry and sends a labelled batch
 // that puts it on the chat's id with base the chat's tombstone (applyPut takes it, the tombstone goes and the history goes
 // on from the version in the trash: storage.js), or puts it as a new chat.
 // These routes are of version 2 (labelOf: /v2/), but serve the page of Release 1: by the plan's decision (design gap a)
@@ -33,7 +33,7 @@ const path = require('path');
 const { ID } = require('./ids');
 const { trashDue } = require('./sync-rules');
 
-const HOUR = 3600e3, DAY = 86400e3, MB = 1048576, SHOWN = 20;
+const HOUR = 3600e3, DAY = 86400e3, MB = 1048576, SHOWN = 20, MAX_TIDS = 100000;
 const TID = new RegExp(`^(${ID.source.slice(1, -1)})@(0|[1-9][0-9]{0,15})$`);
 const NAME = new RegExp(`${TID.source.slice(0, -1)}\\.json$`);
 // The answer of a fetch, as the pieces of its text, written one after the other into the one buffer that is sent (as
@@ -49,7 +49,7 @@ function bufferOf(pieces) {
 }
 const mbText = bytes => String(Math.round(bytes / MB * 1000) / 1000);
 
-// files: files.js (names, size, readTrashHead, readTrash). accountAt(dir): the account in a folder (accounts.at), for its
+// files: files.js (namesStrict, size, readTrashHead, readTrash). accountAt(dir): the account in a folder (accounts.at), for its
 // change. dirs(): the folders of all accounts. now(): the clock. days, maxBytes: TRASH_DAYS and TRASH_MAX_MB in bytes
 // (config.trash). page: PAGE_MB in bytes (config.sync.page), the most a fetch answers. log(...): where the clean-up is
 // written down (by the folder, never an address). trashGone(account, id): told of every chat whose trash entry went for
@@ -82,10 +82,11 @@ module.exports = function createTrash({ files, accountAt, dirs = () => [], now, 
     heads.set(dir, there);
     return out;
   }
-  // The tids a request names, each once, in its order; null when it names anything that is no tid.
+  // The tids a request names, each once, in its order; null when it names anything that is no tid, or more than MAX_TIDS
+  // of them (refused before any is tested: the page asks at most what fits in 4 MB of titles, far fewer).
   function tidsOf(b) {
     const list = b && b.tids;
-    if (!Array.isArray(list) || !list.every(t => typeof t === 'string' && TID.test(t))) return null;
+    if (!Array.isArray(list) || list.length > MAX_TIDS || !list.every(t => typeof t === 'string' && TID.test(t))) return null;
     return [...new Set(list)];
   }
   // Tells trashGone of each chat whose entries went, once per chat.
@@ -103,12 +104,17 @@ module.exports = function createTrash({ files, accountAt, dirs = () => [], now, 
       .sort((x, y) => (y.at - x.at) || (y.rev - x.rev) || (x.tid < y.tid ? 1 : -1))
       .map(({ tid, id, rev, by, at, size, k }) => ({ tid, id, rev, by, at, size, k }));
   }
-  // The entries named, as the pieces of the text of the answer (see the top).
+  // The entries named, as the pieces of the text of the answer (see the top). The trash is listed once, and a tid whose
+  // entry is not in it is passed over before its file is looked at, as drop does: a request that names many chats that
+  // are not there (made up) costs a look in a list each, not a call to the disk each, and holds no other request up. A
+  // listing the disk refuses throws (the request fails); a trash folder that is not there holds nothing.
   function fetchPieces(dir, tids, max) {
-    const items = [], left = [];
+    const items = [], left = [], there = new Set(files.namesStrict(trashOf(dir)));
     let used = 0;
     for (let i = 0; i < tids.length; i++) {
-      const tid = tids[i], f = path.join(trashOf(dir), tid + '.json'), size = files.size(f);
+      const tid = tids[i];
+      if (!there.has(tid + '.json')) continue;
+      const f = path.join(trashOf(dir), tid + '.json'), size = files.size(f);
       if (!size) continue;
       if (items.length && used + size > max) { left.push(...tids.slice(i)); break; }
       const e = files.readTrash(f);

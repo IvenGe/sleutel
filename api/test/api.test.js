@@ -2448,3 +2448,28 @@ test('GET /kb lists 50 project files of 4 MB from their heads, in under 150 ms, 
   for (const d of docs) { assert.equal(d.bytes, fs.statSync(path.join(dir, d.id + '.json')).size); assert.ok(Math.abs(d.at - fs.statSync(path.join(dir, d.id + '.json')).mtimeMs) < 1); }
   assert.equal(r.json.quota, 2048 * 1024 * 1024); assert.equal(r.json.most, 1000);
 });
+
+// IMPROVE5 (server-3): a fetch from Deleted chats that names many chats that are not there (made up) no longer holds every
+// other person's request. The trash used to look at the disk once for each tid named, in one go, so eight such fetches of
+// 99,999 tids (just under the most a fetch may name, 100,000) at once held the API for seconds on the machine this was
+// written on (one alone took about 0.6 s there, so eight are sent); now the trash is listed once and only what is in it is
+// looked at. A list of more than 100,000 tids is refused with 400.
+test('while eight fetches of 99,999 made-up chats from Deleted chats are answered, the health check answers within a second', async () => {
+  const p = who(), one = await p.post('/v2/trash/fetch', { tids: ['chat-real@1'] });
+  assert.deepEqual([one.status, one.json], [200, { items: [], left: [] }]);
+  const bodies = Array.from({ length: 8 }, (_, j) => ({ tids: Array.from({ length: 99999 }, (_, i) => `chat-${j}-${String(i).padStart(6, '0')}@1`) }));
+  let worst = 0, done = false;
+  const all = Promise.all(bodies.map(b => p.post('/v2/trash/fetch', b))).finally(() => { done = true; });
+  while (!done) {
+    const t0 = Date.now();
+    await fetch(main.url + '/api/health', { signal: AbortSignal.timeout(20000) }).catch(() => {});
+    worst = Math.max(worst, Date.now() - t0);
+    await sleep(20);
+  }
+  const answers = await all;
+  console.log(`# the longest wait of the health check while eight fetches of 99,999 made-up chats were answered: ${worst} ms`);
+  for (const r of answers) assert.deepEqual([r.status, r.json], [200, { items: [], left: [] }]);
+  assert.ok(worst < 1000, `the health check waited ${worst} ms`);
+  const over = await p.post('/v2/trash/fetch', { tids: Array.from({ length: 100001 }, (_, i) => `chat-${String(i).padStart(6, '0')}@1`) });
+  assert.deepEqual([over.status, over.json], [400, { error: 'tid' }], 'more than 100,000 tids');
+});

@@ -135,6 +135,43 @@ test('POST /v2/trash/fetch copies the data out of the file as the text it is: wh
   assert.equal(r.text, `{"items":[{"tid":"${a}","id":"chat-a","rev":10,"k":"","data":${text}}],"left":[]}`);
 });
 
+// IMPROVE5 (server-3): a fetch that names many chats that are not there (made up) no longer holds up the API. The trash
+// folder is listed once and only what is in it is looked at (its size, then its text); a list of more than 100,000 tids
+// (MAX_TIDS; the page asks at most what fits in 4 MB of titles, far fewer) is refused before any of them is read.
+test('POST /v2/trash/fetch: more than 100,000 tids is refused with 400 before anything is read; of 5,000 made-up tids and 2 real ones only the 2 are looked at', async () => {
+  const s = setup(), a = s.put(ANN, 'chat-a', 10), b = s.put(ANN, 'chat-b', 20);
+  const many = n => Array.from({ length: n }, (_, i) => 'chat-' + String(i).padStart(6, '0') + '@1');
+  for (const route of ['/v2/trash/fetch', '/v2/trash/drop']) {
+    const account = s.account();
+    const seen = await touched(s.files, async () => assert.deepEqual(answerOf(await call(s.trash, 'POST', route, { account, body: { tids: [a, ...many(100000)] } })), { status: 400, body: { error: 'tid' } }, route));
+    assert.deepEqual(seen.filter(([m]) => m === 'size' || m === 'namesStrict'), [], route + ': no size and no listing');
+    assert.deepEqual(seen, [], route + ': nothing read at all');
+  }
+  assert.deepEqual(s.names(ANN), [a + '.json', b + '.json'], 'nothing was dropped');
+  const account = s.account(), made = many(5000);
+  let r;
+  const seen = await touched(s.files, async () => { r = answerOf(await call(s.trash, 'POST', '/v2/trash/fetch', { account, body: { tids: [...made.slice(0, 2500), b, ...made.slice(2500), a] } })); });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { items: [{ tid: b, id: 'chat-b', rev: 20, k: '', data: chatData('chat-b') }, { tid: a, id: 'chat-a', rev: 10, k: '', data: chatData('chat-a') }], left: [] }, 'the two real ones, in the order asked');
+  assert.deepEqual(seen.filter(([m]) => m === 'size').map(([, f]) => f), [`${ANN}/trash/${b}.json`, `${ANN}/trash/${a}.json`], 'the size of only the two that are there');
+  assert.deepEqual(seen.filter(([m]) => m === 'namesStrict').map(([, f]) => f), [`${ANN}/trash`], 'the trash is listed once');
+  assert.equal(answerOf(await call(s.trash, 'POST', '/v2/trash/fetch', { account: s.account(), body: { tids: many(100000) } })).status, 200, '100,000 is still taken');
+  const page = setup({ page: 2600 }), tids = ['chat-1', 'chat-2', 'chat-3'].map((id, i) => page.put(ANN, id, 20 + i, { record: rec(id, 20 + i, { data: chatData(id, 'x'.repeat(1000)) }) }));
+  const ids = x => [x.body.items.map(i => i.tid), x.body.left];
+  assert.deepEqual(ids(answerOf(await call(page.trash, 'POST', '/v2/trash/fetch', { account: page.account(), body: { tids: [made[0], tids[0], made[1], tids[1], made[2], tids[2], made[3]] } }))),
+    [tids.slice(0, 2), [tids[2], made[3]]], 'left is as before: from the first that does not fit on, in the order asked');
+});
+
+test('POST /v2/trash/fetch: a listing of the trash the disk refuses fails the request (500), and is never taken for an empty trash', async () => {
+  const s = setup(), a = s.put(ANN, 'chat-a', 10), list = s.files.namesStrict;
+  s.files.namesStrict = dir => { if (dir === `${ANN}/trash`) throw Object.assign(new Error('EIO: i/o error, scandir ' + dir), { code: 'EIO' }); return list(dir); };
+  await assert.rejects(call(s.trash, 'POST', '/v2/trash/fetch', { account: s.account(), body: { tids: [a] } }), { code: 'EIO' });
+  s.files.namesStrict = list;
+  assert.equal(answerOf(await call(s.trash, 'POST', '/v2/trash/fetch', { account: s.account(), body: { tids: [a] } })).body.items.length, 1, 'once the disk answers again');
+  const none = setup();
+  assert.deepEqual(answerOf(await call(none.trash, 'POST', '/v2/trash/fetch', { account: none.account(), body: { tids: ['chat-a@10'] } })).body, { items: [], left: [] }, 'an account with no trash folder has nothing in it');
+});
+
 /* ---- POST /v2/trash/drop ---- */
 
 test('POST /v2/trash/drop deletes the named entries for good, in one change of the account that writes no index; the file store is told of each chat once it is written; a tid not there is done all the same', async () => {
