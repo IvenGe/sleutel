@@ -1392,3 +1392,33 @@ test('on the disk one refused read of tasks.json fails PUT /tasks and leaves the
   assert.equal((await call(tasks, 'PUT', '/tasks', { account: { dir }, body: { tasks: [{ ...task({ title: 'Renamed' }), chatId: 'tasktask-1' }] } })).status, 200);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).tasks.map(x => [x.title, x.runs.length]), [['Renamed', 1]]);
 });
+
+// IMPROVE5 step 4 round 2 (recheck, should): a run that holds the person's words stays whole in the cut of old runs, also
+// while the task's own version of it is shown. Edit reply (and Retry) keep the task's answer as version 1; Previous
+// version puts it back on top with the task's mark (web/app/chat/versions.js stepVersion), and the cut took out that
+// answer with its question, the versions with the person's words going with them. Edit message keeps the task's question
+// and its answer as version 1 in the same way. A question or answer of the task that holds versions, or that was edited,
+// stays with the other message of its run, so that no reply stands without its question nor a question without its
+// answer; the cut goes on to the next run. Seen failing on the branch: 'run 0' and its answer went.
+test("a run that holds the person's words stays whole while the task's own version of it is shown; the next run goes instead", async () => {
+  const [question, answer] = runOf(0);
+  const says = (role, text, more) => ({ role, content: [{ type: 'text', text }], at: 11, ...more });
+  const shown = {
+    'a reply edited with Edit reply': [question, { ...answer, versions: [[answer], [says('assistant', 'answer 0, in my words', { edited: 7 })]], vi: 0 }],
+    'a reply asked again with Retry': [question, { ...answer, versions: [[answer], [says('assistant', 'answer 0, asked again')]], vi: 0 }],
+    'a question edited with Edit message': [{ ...question, versions: [[question, answer], [says('user', 'run 0, in my words'), says('assistant', 'its answer')]], vi: 0 }, answer],
+    'a reply edited on a device of its own': [question, { ...answer, edited: 7 }],
+  };
+  for (const [name, first] of Object.entries(shown)) {
+    const { tasks, files } = setup();
+    const before = [...first, ...Array.from({ length: 199 }, (x, n) => runOf(n + 1)).flat()];
+    assert.equal(before.length, 400);
+    files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', messages: before } });
+    await tasks.runTask(ANN, task());
+    const m = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages;
+    assert.equal(m.length, 400, name);
+    assert.deepEqual(m.slice(0, 2), first, name + ': the run stays whole, with its versions, in its place');
+    assert.deepEqual(cutTexts(m.slice(2, 4)), ['run 2', 'answer 2'], name + ': the oldest run after it went');
+    for (let i = 1; i < m.length; i++) assert.notEqual(m[i].role, m[i - 1].role, name + ': questions and answers take turns at ' + i);
+  }
+});

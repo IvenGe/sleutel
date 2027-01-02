@@ -141,7 +141,9 @@ readable on the server, so the app still lists the tasks then, to be paused or d
 server wrote readable under encryption are sent again, sealed, by the next device that has them.
 
 The chat of a task keeps at most 400 messages: past that, the oldest runs of the task go first, and what you write in
-that chat yourself is never taken out, so a chat you filled yourself can hold more.
+that chat yourself is never taken out, so a chat you filled yourself can hold more. A run whose reply you asked again
+or edited, or whose question you edited, stays with its question and reply, also while you look at the task's own
+version.
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `SITE_ANTHROPIC_LIMIT` and

@@ -37,23 +37,29 @@ const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true,
 // more, the oldest message of the task (task id), other than the question and answer the run just added (the last two),
 // goes, together with the message after it when that is the answer of the same run (assistant, same task). What the
 // person wrote in that chat (no task), the model's replies to it and the messages of another task are never taken
-// out, so a chat the person filled past the limit keeps all of theirs and only the newest run of the task. A question
-// of the task whose answer is a reply without a task (the answer asked again with Retry, chat/send.js retry: the task's
-// own answer is then in its versions) stays with that reply, so that no reply is left without its question.
+// out, so a chat the person filled past the limit keeps all of theirs and only the newest run of the task. Nor is a run
+// that holds words of the person: a message of the task that holds versions (its answer asked again with Retry,
+// chat/send.js retry, edited with Edit reply, or its question edited, web/app/ui/versions.js) or that was edited, also
+// while the task's own version is shown again (Previous version puts it on top with the task's mark), and a question of
+// the task whose answer is a reply without a task (the answer asked again or edited is shown). Such a run stays whole,
+// its question with its answer, so that no reply is left without its question nor a question without its answer; the
+// page reads the cut with the same rule (web/app/core/sync-rules.js withoutCutRuns).
 const KEEP_MESSAGES = 400;
 function withoutOldRuns(messages, id) {
   let over = messages.length - KEEP_MESSAGES;
   if (over <= 0) return messages;
-  const fresh = messages.length - 2, ofTask = m => !!m && typeof m === 'object' && m.task === id, kept = [];
+  const fresh = messages.length - 2, isObj = m => !!m && typeof m === 'object', kept = [];
+  const ofTask = m => isObj(m) && m.task === id, plain = m => ofTask(m) && m.versions === undefined && m.edited === undefined;
   for (let i = 0; i < messages.length; i++) {
-    if (over > 0 && i < fresh && ofTask(messages[i])) {
-      const next = messages[i + 1];
-      if (messages[i].role === 'user' && next && typeof next === 'object' && next.role === 'assistant' && !ofTask(next)) { kept.push(messages[i]); continue; }
+    const m = messages[i], next = messages[i + 1];
+    if (over > 0 && i < fresh && ofTask(m)) {
+      if (m.role === 'user' && isObj(next) && next.role === 'assistant' && !(plain(m) && plain(next))) { kept.push(m, next); i++; continue; }
+      if (!plain(m)) { kept.push(m); continue; }
       over--;
-      if (i + 1 < fresh && ofTask(next) && next.role === 'assistant') { over--; i++; }
+      if (i + 1 < fresh && plain(next) && next.role === 'assistant') { over--; i++; }
       continue;
     }
-    kept.push(messages[i]);
+    kept.push(m);
   }
   return kept;
 }
