@@ -12,7 +12,7 @@ import { apiError, explain, modelGone, withoutRetry } from '../chat/api.js';
 import { submit } from '../chat/send.js';
 import { actButton } from '../ui/message.js';
 import { renderThread } from '../ui/thread.js';
-import { autosize, readingHere } from '../ui/composer.js';
+import { autosize, enterSends, readingHere } from '../ui/composer.js';
 import { refreshPart } from '../ui/settings-pages.js';
 import { moreFold, selectEl, settingRow, settingSection, switchEl } from '../ui/controls.js';
 import { saveSetting } from '../ui/settings-save.js';
@@ -303,7 +303,8 @@ function tapHandsFree() {
   if (!undoShows()) toast(START);
   listenOn(true);
 }
-// Send or Enter while it listens: what the box holds goes now, the way of the round, so that the recognizer stops first
+// Send or Enter while it listens (Enter where it sends on this device, else Ctrl+Enter): what the box holds goes now, the
+// way of the round, so that the recognizer stops first
 // and the reply is read aloud; while the recognizer stops, the round's own send is on its way. A message that went past
 // the round left it listening through the reply, which was not read, and nothing more was written or sent. Send or Enter
 // after typing while the reply is read aloud goes by the round too: past it the old reply was read on over the new one,
@@ -317,7 +318,9 @@ function wireByHand() {
   if (byHandOn) return;
   byHandOn = true;
   $('send').addEventListener('click', byHand, true);
-  $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) byHand(e); }, true);
+  // Enter goes by the round only where Enter sends on this device (ui/composer.js enterSends), or with Ctrl or Cmd; on a
+  // phone, where Enter makes a new line, it makes a new line while it listens too.
+  $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (enterSends() || e.ctrlKey || e.metaKey)) byHand(e); }, true);
 }
 function byHand(e) {
   const h = hands, between = !!h && (h.phase === 'reading' || h.phase === 'waiting');

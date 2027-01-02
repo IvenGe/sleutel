@@ -856,6 +856,48 @@ test('in a short window a menu still starts under the bar, a line high at the le
   } finally { await phone.close(); }
 });
 
+// IMPROVE5 note (12), n13 of IMPROVE4 step 7: Enter while hands-free listens follows the Enter key of this device. On a
+// phone, where Enter makes a new line in every box that sends (ui/composer.js enterSends), Enter while it listens makes a
+// new line too, and nothing is sent; Ctrl+Enter still sends by the round. Seen failing before the cure: Enter was taken
+// as Send while it listens, made no new line and sent the words heard ('a' went as a message). It stands before the test
+// that turns encryption on: a new device of an account with encryption on asks for the passphrase before it syncs.
+test('on a phone where Enter makes a new line, Enter while hands-free listens makes a new line and sends nothing', async () => {
+  await reset();
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } }), pp = phone.page;
+  try {
+    await phone.ctx.addInitScript(SPEECH); await phone.ctx.addInitScript(TOASTS);
+    await phone.reload();
+    await phone.sl(() => { const sl = window.__sl, s = sl.S; s.voice = { ...s.voice, engine: 'auto' }; s.planMode = false; sl.saveSettings(); sl.newChat(); });
+    assert.equal(await pp.getAttribute('#input', 'enterkeyhint'), 'enter', 'on this phone Enter makes a new line');
+    const said = () => pp.evaluate(() => { const s = document.querySelector('#voiceBar [role="status"]'); return s ? s.textContent : ''; });
+    const sent = () => pp.locator('#thread .msg-user').count();
+    await pp.tap('#handsFree');
+    await until(async () => await said() === 'Listening…', 'hands-free to listen on the phone');
+    await pp.evaluate(() => window.__hear([['a', true]]));
+    await until(async () => await pp.inputValue('#input') === 'a', 'the words heard in the box');
+    await pp.evaluate(() => { const i = document.getElementById('input'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); });
+    await pp.keyboard.press('Enter');
+    await sleep(1500);                                  // what Send while it listens does is done by then
+    assert.deepEqual({ box: await pp.inputValue('#input'), sent: await sent() }, { box: 'a\n', sent: 0 }, 'Enter made a new line, and nothing was sent');
+    await pp.keyboard.type('b');
+    await sleep(2600);                                  // past the pause after which hands-free would send
+    assert.deepEqual({ box: await pp.inputValue('#input'), sent: await sent() }, { box: 'a\nb', sent: 0 }, 'a new line, and nothing was sent');
+    // Ctrl+Enter while it listens sends by the round, as on a computer.
+    await pp.fill('#input', '');
+    if (await pp.getAttribute('#handsFree', 'aria-pressed') !== 'true') await pp.tap('#handsFree');
+    await until(async () => await said() === 'Listening…', 'hands-free to listen again');
+    await pp.evaluate(() => window.__hear([['say: Sent with Ctrl and Enter.', true]]));
+    await until(async () => await pp.inputValue('#input') === 'say: Sent with Ctrl and Enter.', 'the next words in the box');
+    await pp.focus('#input'); await pp.keyboard.press('Control+Enter');
+    await until(async () => await sent() === 1, 'the message to go by the round');
+    assert.equal(await pp.locator('#thread .msg-user').last().innerText(), 'say: Sent with Ctrl and Enter.');
+  } finally {
+    await pp.evaluate(() => { const b = document.querySelector('#voiceBar button'); if (b) b.click(); }).catch(() => {});
+    assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    await phone.close();
+  }
+});
+
 // Last of the file: it turns encryption on.
 test('reading stops when another chat opens, a new chat starts or Sleutel locks', async () => {
   const a = await chat('say: Apples are red. Pears are green.', /Pears are green/);
