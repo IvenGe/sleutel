@@ -87,6 +87,19 @@ const cleanOf = (c, before) => {
 const cutOf = clean => (clean.left ? { cut: clean.left } : {});
 // The mark of a link of one reply (the body of POST /share, a copy), as its copy and its line keep it: only part: true.
 const partOf = x => (x && x.part === true ? { part: true } : {});
+// The first words of what a link of one reply shares, which its line in the list keeps (label), so that Settings can tell
+// several replies of one chat apart: of the first message of the copy with text (the question, or the reply when the
+// question holds only files), its first 60 characters on one line, a longer text cut with '…' (never inside a
+// character). The copy holds that text already; a line made again from the copies gets it again (readList).
+const LABEL = 60;
+function labelOf(chat) {
+  const m = (chat && Array.isArray(chat.messages) ? chat.messages : []).find(x => x && typeof x.text === 'string' && x.text.trim());
+  if (!m) return '';
+  const t = [...m.text.trimStart().slice(0, 4 * LABEL).replace(/\s+/g, ' ').trim()];
+  return t.length > LABEL ? t.slice(0, LABEL - 1).join('').trimEnd() + '…' : t.join('');
+}
+// What the line of a link says of it besides its chat and its end: part and label for a link of one reply, else nothing.
+const lineMark = (x, chat) => { if (x.part !== true) return {}; const label = labelOf(chat); return { part: true, ...(label ? { label } : {}) }; };
 
 // dir: the folder that holds the copies, one file per link. log(...): where a failure is written down that the
 // visitor only sees as a link that is not there. dirs(): the folders of the users, and at(dir): the account in one
@@ -140,7 +153,11 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
   // drawn while a link changed is not kept for a version it may not show. Nothing of it is written to the disk.
   const kept = new Map(); let keptBytes = 0, changes = 0;
   const versionOf = id => ({ size: files.size(copyFile(id)), time: files.modified(copyFile(id)) });
-  const tagOf = v => `"${v.size}-${v.time}"`;
+  // The ETag of a version names it and tells nothing of it: a hash of the link, the size and the time of change of its
+  // copy file with a secret made when the API starts (the size and time themselves would tell any visitor the moment the
+  // link was made or last updated, which the page does not say). After a restart a visitor gets the page once again.
+  const tagSalt = crypto.randomBytes(16);
+  const tagOf = (id, v) => '"' + crypto.createHash('sha256').update(tagSalt).update(`${id}\0${v.size}\0${v.time}`).digest('base64url').slice(0, 22) + '"';
   const keptFor = (id, v) => { const k = kept.get(id); return k && v.size > 0 && k.size === v.size && k.time === v.time ? k : null; };
   function unkeep(id) { const k = kept.get(id); if (k) { kept.delete(id); keptBytes -= k.html.length; } }
   function changed(id) { unkeep(id); changes++; }
@@ -151,10 +168,11 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     kept.set(id, { size: v.size, time: v.time, end: Object.hasOwn(sh, 'endsAt') ? { endsAt: sh.endsAt } : {}, html });
     keptBytes += html.length;
   }
-  // Does the visit name the version it has (If-None-Match, as a browser or a proxy sends it back)? '*' names any.
-  const named = (res, etag) => {
+  // Does the visit name the version it has (If-None-Match, as a browser or a proxy sends it back)? '*' names any page
+  // there is (star): once a page of the version is drawn, not before it, as a copy that cannot be drawn has none.
+  const named = (res, etag, star = true) => {
     const h = res.req && res.req.headers ? res.req.headers['if-none-match'] : undefined;
-    return typeof h === 'string' && h.split(',').some(t => { const x = t.trim().replace(/^W\//, ''); return x === '*' || x === etag; });
+    return typeof h === 'string' && h.split(',').some(t => { const x = t.trim().replace(/^W\//, ''); return (star && x === '*') || x === etag; });
   };
   // The answer of a link that shows: 304 and no body to a visit that has this version, else the page; both with the
   // version (ETag) and the headers of the page, and both an open.
@@ -169,14 +187,14 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     if (k) {
       if (ended(k.end, now())) { unkeep(id); res.writeHead(410, head); return res.end(endedPage()); }
       kept.delete(id); kept.set(id, k);                // shown now: the last to go
-      return show(res, id, tagOf(v), k.html);
+      return show(res, id, tagOf(id, v), k.html);
     }
     if (id) unkeep(id);                                // another version, or no copy any more
     const sh = id ? files.readJson(copyFile(id), null) : null, drew = changes;
     // An ended link says so, with nothing of the chat, and with the headers of a link that is not there.
     if (id && endedAt(id, sh, now())) { res.writeHead(410, head); return res.end(endedPage()); }
-    // A visit that has the version it asks for needs no page: it is not drawn.
-    if (sh && sh.chat && typeof sh.chat === 'object' && Array.isArray(sh.chat.messages) && named(res, tagOf(v))) return show(res, id, tagOf(v), null);
+    // A visit that has the version it asks for (its exact tag: '*' counts only for a page drawn) needs no page: it is not drawn.
+    if (sh && sh.chat && typeof sh.chat === 'object' && Array.isArray(sh.chat.messages) && named(res, tagOf(id, v), false)) return show(res, id, tagOf(id, v), null);
     // The page is made before the answer begins, so a copy that cannot be shown (a damaged file) never leaves half
     // an answer behind: for the visitor it is a link that is not there.
     let html = null;
@@ -195,7 +213,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     // that was read (the visit itself gets the page it drew, as before).
     const now2 = versionOf(id);
     if (changes === drew && now2.size === v.size && now2.time === v.time) keepPage(id, v, sh, html);
-    show(res, id, tagOf(v), html);
+    show(res, id, tagOf(id, v), html);
   }
   // Notes that the link id was opened now, so that its owner sees when it was last read; every open counts, the owner's
   // and a link preview's too. Only the time is written: the request (its address, browser, sign-in) never comes here. The
@@ -251,7 +269,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       if (!copy || typeof copy !== 'object' || copy.owner !== owner || !c || typeof c !== 'object') continue;
       const chatId = isId(copy.chatId) ? copy.chatId : '';
       list.push({ id: m[1], title: String(c.title || '').slice(0, 120), chatId, at: Number.isFinite(copy.at) ? copy.at : now(),
-        ...(Object.hasOwn(copy, 'endsAt') ? { endsAt: copy.endsAt } : {}), ...(Number.isFinite(copy.updatedAt) ? { updatedAt: copy.updatedAt } : {}), ...partOf(copy) });
+        ...(Object.hasOwn(copy, 'endsAt') ? { endsAt: copy.endsAt } : {}), ...(Number.isFinite(copy.updatedAt) ? { updatedAt: copy.updatedAt } : {}), ...lineMark(copy, c) });
     }
     return { list: list.sort((x, y) => x.at - y.at), mended: true };
   }
@@ -379,9 +397,11 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify(copy)), minFree)) return reply(507, { error: 'disk' });      // the disk is down to the floor of sync
       files.writeJson(copyFile(id), copy);
       // A copy whose line could not be written (a full disk, EIO) could never be taken back: it goes, and the error goes on.
-      try { saveList(a, [...list, { id, title: clean.title, chatId, at, ...end, ...part }]); }
+      // The line of a link of one reply names what it shares (label), and the answer gives it for the page's own list.
+      const mark = lineMark(part, clean);
+      try { saveList(a, [...list, { id, title: clean.title, chatId, at, ...end, ...mark }]); }
       catch (e) { removeLink(id); throw e; }
-      return reply(200, { id, url: '/share/' + id, ...end, ...cutOf(clean) });
+      return reply(200, { id, url: '/share/' + id, ...end, ...cutOf(clean), ...(mark.label ? { label: mark.label } : {}) });
     }],
     // Update link: the chat as it is now under the same address, with the day it was first shared and its end as they
     // were. Only the one who shared it, only with that same chat, and only while the link works.

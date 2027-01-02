@@ -2483,8 +2483,9 @@ test('a long shared chat is drawn once per version: 20 views cost less than thre
     assert.deepEqual(views, Array.from({ length: 20 }, () => ({ status: 200, bytes: one.buf.length })));
     assert.ok(cpu20 < 3 * Math.max(cpu1, 100), `20 views took the API ${cpu20} ms of CPU, one view ${cpu1} ms`);
     // The version it has: 304, no body, the same ETag.
+    // Changed on purpose by the fix round of IMPROVE5 step 2: the tag names the version without its size or time of change.
     const etag = one.headers.etag;
-    assert.match(String(etag), /^"\d+-[\d.]+"$/);
+    assert.match(String(etag), /^"[A-Za-z0-9_-]{22}"$/);
     const same = await call(app, 'GET', made.url, undefined, { headers: { 'if-none-match': etag } });
     assert.deepEqual([same.status, same.buf.length, same.headers.etag], [304, 0, etag]);
     // Update link: the next visit shows the new copy, under another version.
