@@ -337,16 +337,26 @@ test('an update of a Claude.ai artifact takes the title of the artifact it chang
   assert.deepStrictEqual(said(got).slice(3).map(([, t]) => t), [
     `Changed.\n\n**add.py** (changed part)\n\n${FENCE}\nint(a) + int(b)\n${FENCE}`, 'And a page',
     `**Artifact** (changed part)\n\n${FENCE}\n<p>Hi</p>\n${FENCE}`], 'the title of the artifact it changes; Artifact for an id never created');
-  // The last one created or rewritten before it counts (a rewrite that names no title leaves the one it had); an update's
-  // own title is kept; another conversation has titles of its own.
+  // The last one created or rewritten before it counts (a rewrite that names no title leaves the one it had, and is named
+  // after it too: changed on purpose in the fix round of this step, where the check of the person found an untitled
+  // rewrite come in as Artifact between updates named after the artifact); an update's own title is kept; another
+  // conversation has titles of its own.
   const two = readOtherExport([conv('conv-rewrite', [ask('Go'), { sender: 'assistant', text: 'x', content: [
     use({ id: 'add', command: 'create', title: 'add.py', content: 'a' }), use({ id: 'add', command: 'rewrite', title: 'sum.py', content: 'b' }),
     use({ id: 'add', command: 'update', new_str: 'c' }), use({ id: 'add', command: 'update', title: 'plus.py', new_str: 'd' }),
     use({ id: 'add', command: 'rewrite', content: 'f' }), use({ id: 'add', command: 'update', new_str: 'g' })] }]),
   conv('conv-other', [ask('Go on'), { sender: 'assistant', text: 'x', content: [use({ id: 'add', command: 'update', new_str: 'e' })] }])]).chats;
   assert.deepStrictEqual(said(two[0])[1][1].split('\n\n').filter(l => l.startsWith('**')),
-    ['**add.py**', '**sum.py**', '**sum.py** (changed part)', '**plus.py** (changed part)', '**Artifact**', '**sum.py** (changed part)']);
+    ['**add.py**', '**sum.py**', '**sum.py** (changed part)', '**plus.py** (changed part)', '**sum.py**', '**sum.py** (changed part)']);
   assert.deepStrictEqual(said(two[1])[1][1].split('\n\n')[0], '**Artifact** (changed part)');
+  // As the import of IMPROVE4 made that conversation, with every untitled update and rewrite named Artifact: the same file
+  // again adds nothing.
+  const heads4 = ['**add.py**', '**sum.py**', '**Artifact** (changed part)', '**plus.py** (changed part)', '**Artifact**', '**Artifact** (changed part)'];
+  let k = 0;
+  const was4 = said(two[0])[1][1].split('\n\n').map(l => (l.startsWith('**') ? heads4[k++] : l)).join('\n\n');
+  assert.equal(k, 6);
+  const then4 = { messages: [two[0].messages[0], { role: 'assistant', content: [{ type: 'text', text: was4 }] }] };
+  assert.deepStrictEqual(againstHere(then4, two[0]), { kind: 'same', more: [] }, 'the IMPROVE4 copy with an untitled rewrite is the same conversation');
   // As the import of IMPROVE4 made it: every update named Artifact.
   const then = { messages: got.messages.map(x => ({ role: x.role, content: [{ type: 'text', text: x.content[0].text.replace('**add.py** (changed part)', '**Artifact** (changed part)') }] })) };
   assert.notDeepStrictEqual(then.messages[3], got.messages[3]);
