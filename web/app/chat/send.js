@@ -66,14 +66,16 @@ function keptAs(chat, m) {
 // keys, while 'Warn before sending a password in a message' is on, which it is unless it was turned off). It never
 // says which one, nor shows it. Cancel leaves the message in the box.
 const holdsSecret = text => !!text && !(S.vaultOpts && S.vaultOpts.warnSend === false) && secretIn(text);
-function sendAnyway(what) {
-  const to = goesTo(S.provider);
+function sendAnyway(what, words) {
+  const to = goesTo(S.provider), w = words ? words(what) : null;
+  if (w) return confirmDialog(w.title, w.text, w.yes, { danger: true });
   return confirmDialog(what === 'key' ? 'Send a key?' : 'Send a saved password?',
     `This message holds ${what === 'key' ? 'one of the keys Sleutel uses' : 'one of your saved passwords'}. It would go to ${to}.`, 'Send anyway', { danger: true });
 }
 // May this text go out as a message? True at once when it holds no saved password or key; else after the question.
-// The message box (submit) and the box that edits a sent question (ui/versions.js) both ask it.
-export async function mayGoOut(text) { const what = holdsSecret(text); return !what || await sendAnyway(what); }
+// The message box (submit) and the box that edits a sent question (ui/versions.js) both ask it. The box that edits the
+// last reply asks it too, with words of its own (words(what) gives { title, text, yes }): its Save sends nothing yet.
+export async function mayGoOut(text, words) { const what = holdsSecret(text); return !what || await sendAnyway(what, words); }
 // A message of its own for submit: { text, files }, files being blocks (features/python.js sends the result of a run so).
 // The click of Send hands submit its event, which is none.
 const givenOf = g => !!g && typeof g === 'object' && !(typeof Event !== 'undefined' && g instanceof Event) && (typeof g.text === 'string' || Array.isArray(g.files)) ? g : null;

@@ -59,7 +59,8 @@ const linesWord = n => `${n.toLocaleString('en-US')} ${n === 1 ? 'line' : 'lines
 export function chatToMarkdown(c) {
   const out = [`# ${c.title}`, ''];
   c.messages.forEach(m => {
-    const user = m.role === 'user', who = user ? (S.name.trim() || 'You') : (modelName(m.provider || 'anthropic', m.model) || 'Assistant');
+    // A reply the person edited (chat/versions.js editedReply) says so in its heading, as 'Edited by you' does under it.
+    const user = m.role === 'user', who = user ? (S.name.trim() || 'You') : (modelName(m.provider || 'anthropic', m.model) || 'Assistant') + (Number.isFinite(m.edited) ? ' (edited by you)' : '');
     const pasted = user ? m.content.map(b => [b, pastedText(b)]).filter(([, t]) => t !== null) : [];
     const names = m.content.filter(b => b.fileName && !pasted.some(([p]) => p === b)).map(b => b.fileName);
     const text = user ? plainText(m) : answerOf(m);

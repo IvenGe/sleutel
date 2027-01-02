@@ -155,7 +155,10 @@ test('Esc and Cancel keep the reply, an empty Save says why, the same text close
     await ta.fill(`Tea is best hot. My key is ${KEY}.`);
     await editBox().getByRole('button', { name: 'Save' }).click();
     await page.waitForSelector('#confirm[open]');
-    assert.equal(await page.locator('#cfTitle').innerText(), 'Send a key?');
+    // Changed on purpose by the fix round of IMPROVE5 step 4 (check-person, nit): Save sends nothing, so the question
+    // says where the text goes and when, and its button saves (chat/send.js mayGoOut with the words of ui/versions.js).
+    assert.deepEqual([await page.locator('#cfTitle').innerText(), await page.locator('#cfText').innerText(), await page.locator('#cfYes').innerText()],
+      ['Keep a key in this reply?', 'This reply holds one of the keys Sleutel uses. It goes to Anthropic, an AI service, with your next message.', 'Save anyway']);
     await page.click('#cfNo');
     await page.waitForFunction(() => !document.getElementById('confirm').open);
     assert.equal(await editBox().count(), 1, 'the box stays');
@@ -326,6 +329,24 @@ test('an edited reply of a scheduled task still counts as what the task read fro
   } finally {
     await ui.sl(([id, had]) => { const sl = window.__sl; sl.S.memory = JSON.parse(had); sl.saveSettings(); sl.app.chats = sl.app.chats.filter(c => c.id !== id); sl.saveChats(); sl.renderAll(); }, [id, had]);
   }
+});
+
+// IMPROVE5 step 4 fix round (check-person, should): the downloads of a chat (Markdown, Word and PDF, files/save.js
+// chatToMarkdown) put an edited reply under the model's name alone; its heading now says the person edited it, as the
+// row under it in the chat does. Seen failing on the branch: '## Claude Sonnet 5' over the person's words.
+test('a downloaded chat says which reply you edited', async () => {
+  await newChat('say: The bridge opened in 1894.', /1894/);
+  await lastReply().getByRole('button', { name: 'Edit reply' }).click();
+  await editBox().getByRole('textbox', { name: 'Edit the reply' }).fill('I think it opened in 1901, but check it.');
+  await editBox().getByRole('button', { name: 'Save' }).click();
+  await until('the edit', async () => /1901/.test(await replyText(lastReply())));
+  const md = await ui.sl(async () => (await import('/app/files/save.js')).chatToMarkdown(window.__sl.current()));
+  assert.ok(md.includes('## Claude Sonnet 5 (edited by you)\n\nI think it opened in 1901, but check it.'), md);
+  assert.equal(md.includes('\n\nThe bridge opened in 1894.'), false, 'the original, one click away in the chat, is not in the download');
+  await lastReply().getByRole('button', { name: 'Previous version' }).click();
+  await until('the original shown', async () => /1894/.test(await replyText(lastReply())));
+  const back = await ui.sl(async () => (await import('/app/files/save.js')).chatToMarkdown(window.__sl.current()));
+  assert.ok(back.includes('## Claude Sonnet 5\n\nThe bridge opened in 1894.') && !back.includes('edited by you'), back);
 });
 
 test('the page logged no errors', () => {
