@@ -960,6 +960,39 @@ test('mergeChat messages: a copy that lacks a message of mine without a task, or
   keeps('an older copy, nothing changed here', [...long.slice(0, 2), ...long.slice(4), ...newRun], long);
 });
 
+// IMPROVE5 fix round (check-person): the person deleted a pair of the chat of a task here (Delete message or Delete
+// reply) while the server ran the task and took out its oldest run. The server still holds 400 messages; its copy read
+// without the pair deleted here holds 398. It is the copy the server holds that says whether it cut, so this does not
+// fork either, the pair stays deleted and the run the server took out does not come back.
+test('mergeChat messages: a pair deleted here in the chat of a task whose oldest run the server took out does not fork either', async () => {
+  const r = await rules();
+  const runs = (n, from = 0) => Array.from({ length: n }, (x, k) => msg(k % 2 ? 'assistant' : 'user', 'run ' + (from + k), { task: 'task-1', at: 10 + from + k }));
+  const own = (n, tag) => Array.from({ length: n }, (x, k) => msg(k % 2 ? 'assistant' : 'user', tag + ' ' + k, { at: 5000 + k }));
+  const mineNew = [msg('user', 'my new question', { at: 9e12 }), msg('assistant', 'my new answer', { at: 9e12 + 1 })];
+  const newRun = [msg('user', 'Weather today?', { task: 'task-1', at: 8e12 }), msg('assistant', 'Today: sunny.', { task: 'task-1', at: 8e12 })];
+  const texts = list => list.map(m => m.content[0].text);
+  for (const [name, messages, at] of [['an own pair near the end', [...runs(392), ...own(4, 'late'), ...runs(4, 392)], 392],
+    ['the first own pair', [...own(4, 'start'), ...runs(396)], 0], ['a run in the middle', [...own(4, 'start'), ...runs(396)], 200]]) {
+    const before = chat(messages, { taskId: 'task-1' }), base = frozen(r.baseOf(before)), cut = await marksOf(messages, at, at + 2);
+    const gone = texts(messages.slice(at, at + 2));
+    const mine = frozen({ ...copy(before), messages: [...copy([...messages.slice(0, at), ...messages.slice(at + 2)]), ...mineNew], cut });
+    const dropped = new Set(messages.filter(m => m.task).slice(0, 2));
+    const theirs = frozen({ ...copy(before), messages: [...copy(messages.filter(m => !dropped.has(m))), ...newRun], updatedAt: 8e12, unread: true });
+    is(theirs.messages.length, 400, name + ': the server holds 400 messages');
+    for (const b of [base, r.UNKNOWN]) {
+      const out = r.mergeChat(b, mine, theirs, CTX), got = texts(out.chat.messages);
+      is(out.chat.messages.some(m => m.versions), false, name + ': no versions');
+      same(out.notes, [], name + ': no note');
+      same(texts(out.chat.messages.filter(m => !m.task)), texts(mine.messages.filter(m => !m.task)), name + ': every own message, in order');
+      for (const t of gone) is(got.includes(t), false, `${name}: “${t}” stays deleted`);
+      for (const m of dropped) is(got.includes(m.content[0].text), false, `${name}: “${m.content[0].text}”, taken out by the server, does not come back`);
+      same(got.slice(-4), [...texts(mineNew), ...texts(newRun)], name + ': the new run after the new messages of this device');
+      is(out.chat.messages.length, mine.messages.length, name + ': the oldest run gone, the new one there');
+      same(out.chat.cut, cut, name + ': the marks of the delete stay');
+    }
+  }
+});
+
 // A copy this device merged before (the server's cut and its run taken in after this device's new messages) that had
 // not reached the server when the task ran again: the server cut again and added one more run. The runs it took out
 // stay out, and the run both hold is there once (what the guard against an older copy must not refuse).

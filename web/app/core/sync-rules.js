@@ -484,17 +484,18 @@ function cutAll(cut, list, prev) {
 // wrote and, past TASK_KEEP messages, takes out only the oldest runs of the task it runs (api/lib/tasks.js
 // withoutOldRuns: KEEP_MESSAGES), then adds the new run at the end. theirs then holds mine in order without the oldest
 // task messages of that task, and after that only that task's messages. Gives mine without those, then the ones theirs
-// added (one here already is not added again): no versions. Taken for the server's cut only when it can be one: theirs
-// holds at least TASK_KEEP - 1 messages (the server cuts down to 400, or 399 as it takes a run's question and answer
-// together), what theirs lacks are plain messages of that task (no versions, not edited here: those hold words of the
-// person) that it holds nowhere (a copy that holds them further on is older than mine, as after the server went back to
-// last night's copy: nothing of mine goes then), and the oldest of it here (before them, only a question kept for its
-// answer asked again, which the server keeps too). A message without a task is never left out. null for any other copy
-// (one the server went back to from a backup lacks newer runs, not the oldest), and when theirs lacks none of mine (a
-// run added after this device's messages, in mergeChat).
+// added (one here already is not added again): no versions. Taken for the server's cut only when it can be one: the
+// server's copy as it came (held: before the messages this device deleted are taken out of it) holds at least
+// TASK_KEEP - 1 messages (the server cuts down to 400, or 399 as it takes a run's question and answer together), what
+// theirs lacks are plain messages of that task (no versions, not edited here: those hold words of the person) that it
+// holds nowhere (a copy that holds them further on is older than mine, as after the server went back to last night's
+// copy: nothing of mine goes then), and the oldest of it here (before them, only a question kept for its answer asked
+// again, which the server keeps too). A message without a task is never left out. null for any other copy (one the
+// server went back to from a backup lacks newer runs, not the oldest), and when theirs lacks none of mine (a run added
+// after this device's messages, in mergeChat).
 const TASK_KEEP = 400;
-function withoutCutRuns(M, mt, T, tt) {
-  if (T.length < TASK_KEEP - 1) return null;
+function withoutCutRuns(M, mt, T, tt, held = T.length) {
+  if (held < TASK_KEEP - 1) return null;
   const cut = new Set();
   let i = 0, j = 0;
   while (i < M.length && j < T.length) {
@@ -546,7 +547,7 @@ export function mergeChat(base, mine, theirs, ctx) {
   else if (b && sig36(listText(gt)) === B) messages = M;              // only this device did
   else if (p === mt.length) messages = T;                             // theirs holds all of mine and more
   else if (p === tt.length) messages = M;
-  else if ((runsCut = withoutCutRuns(M, mt, T, tt))) messages = runsCut;
+  else if ((runsCut = withoutCutRuns(M, mt, T, tt, givenT.length))) messages = runsCut;
   else if (T.slice(p).every(x => isObj(x) && !!x.task)) {
     // The server added a scheduled task's question and result (api/lib/tasks.js) to the copy it had: they go after
     // this device's messages. One that is here already (this copy was merged before, without a base) is not added again.
