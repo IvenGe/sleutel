@@ -339,7 +339,7 @@ export function wireKeyFields() {
 export function keyProblem(e, p) {
   if (e.status === 401 || (e.status === 400 && /api.?key/i.test(e.message || ''))) return keyRefused(p);
   if (e.name === 'TypeError') return `Could not reach ${PROVIDERS[p].name}. Try again in a moment.`;
-  return withoutRetry(explain(e, p));
+  return withoutRetry(explain(e, p, 'key'));
 }
 // A key is saved by checking it with its service. A failed check says why and offers to save it all the same; an emptied
 // field asks before the key is removed. With Claude included by this site, an empty Anthropic field checks that key.

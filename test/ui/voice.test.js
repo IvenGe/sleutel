@@ -856,6 +856,48 @@ test('in a short window a menu still starts under the bar, a line high at the le
   } finally { await phone.close(); }
 });
 
+// IMPROVE5 note (12), n13 of IMPROVE4 step 7: Enter while hands-free listens follows the Enter key of this device. On a
+// phone, where Enter makes a new line in every box that sends (ui/composer.js enterSends), Enter while it listens makes a
+// new line too, and nothing is sent; Ctrl+Enter still sends by the round. Seen failing before the cure: Enter was taken
+// as Send while it listens, made no new line and sent the words heard ('a' went as a message). It stands before the test
+// that turns encryption on: a new device of an account with encryption on asks for the passphrase before it syncs.
+test('on a phone where Enter makes a new line, Enter while hands-free listens makes a new line and sends nothing', async () => {
+  await reset();
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } }), pp = phone.page;
+  try {
+    await phone.ctx.addInitScript(SPEECH); await phone.ctx.addInitScript(TOASTS);
+    await phone.reload();
+    await phone.sl(() => { const sl = window.__sl, s = sl.S; s.voice = { ...s.voice, engine: 'auto' }; s.planMode = false; sl.saveSettings(); sl.newChat(); });
+    assert.equal(await pp.getAttribute('#input', 'enterkeyhint'), 'enter', 'on this phone Enter makes a new line');
+    const said = () => pp.evaluate(() => { const s = document.querySelector('#voiceBar [role="status"]'); return s ? s.textContent : ''; });
+    const sent = () => pp.locator('#thread .msg-user').count();
+    await pp.tap('#handsFree');
+    await until(async () => await said() === 'Listening…', 'hands-free to listen on the phone');
+    await pp.evaluate(() => window.__hear([['a', true]]));
+    await until(async () => await pp.inputValue('#input') === 'a', 'the words heard in the box');
+    await pp.evaluate(() => { const i = document.getElementById('input'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); });
+    await pp.keyboard.press('Enter');
+    await sleep(1500);                                  // what Send while it listens does is done by then
+    assert.deepEqual({ box: await pp.inputValue('#input'), sent: await sent() }, { box: 'a\n', sent: 0 }, 'Enter made a new line, and nothing was sent');
+    await pp.keyboard.type('b');
+    await sleep(2600);                                  // past the pause after which hands-free would send
+    assert.deepEqual({ box: await pp.inputValue('#input'), sent: await sent() }, { box: 'a\nb', sent: 0 }, 'a new line, and nothing was sent');
+    // Ctrl+Enter while it listens sends by the round, as on a computer.
+    await pp.fill('#input', '');
+    if (await pp.getAttribute('#handsFree', 'aria-pressed') !== 'true') await pp.tap('#handsFree');
+    await until(async () => await said() === 'Listening…', 'hands-free to listen again');
+    await pp.evaluate(() => window.__hear([['say: Sent with Ctrl and Enter.', true]]));
+    await until(async () => await pp.inputValue('#input') === 'say: Sent with Ctrl and Enter.', 'the next words in the box');
+    await pp.focus('#input'); await pp.keyboard.press('Control+Enter');
+    await until(async () => await sent() === 1, 'the message to go by the round');
+    assert.equal(await pp.locator('#thread .msg-user').last().innerText(), 'say: Sent with Ctrl and Enter.');
+  } finally {
+    await pp.evaluate(() => { const b = document.querySelector('#voiceBar button'); if (b) b.click(); }).catch(() => {});
+    assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    await phone.close();
+  }
+});
+
 // Last of the file: it turns encryption on.
 test('reading stops when another chat opens, a new chat starts or Sleutel locks', async () => {
   const a = await chat('say: Apples are red. Pears are green.', /Pears are green/);
@@ -1172,6 +1214,84 @@ test('a Quote while hands-free listens ends it, says the message box was changed
   assert.deepEqual([await pressed(), await running(), await box()], ['false', 0, '> hunt\n\n']);
   await ff(3000);
   assert.equal(replies().length, before, 'nothing was sent');
+});
+
+// IMPROVE5 note (11), errors-2 of the review of 1b71d6a: dictation through OpenAI that OpenAI refused for the recording
+// itself. Only a model that is not there (a 404, or a 400 whose words name the model) gives way to the next model; any
+// other answer ends it at once, in words of its own: a recording too short (400 audio_too_short) and one too long (413)
+// say what to do and offer no Try again (the recording is let go); another 400 says why, with Try again; 'No
+// speech-to-text model is available on your OpenAI account.' only when every model was not there. One request per
+// recording unless a model is not there. Seen failing before the cure: a recording too short, and a file OpenAI could not
+// read, asked all three models and said 'No speech-to-text model is available on your OpenAI account.'; one too long said
+// '… still too large for OpenAI … Remove an attachment, or turn on the computer …' with Try again (the probe
+// errors/p3-dictation of the review saw the same).
+test('a dictation OpenAI refused for the recording itself says why in one request, and only a model that is not there gives way to the next', async () => {
+  await reset();
+  await page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+    window.MediaRecorder = class { constructor() { this.mimeType = 'audio/webm'; } start() {}
+      stop() { this.ondataavailable({ data: new Blob(['pretend speech'], { type: 'audio/webm' }) }); setTimeout(() => this.onstop(), 0); } };
+  });
+  const was = await S(() => JSON.stringify({ voice: window.__sl.S.voice, key: window.__sl.S.keys.openai || null }));
+  await S(() => { const s = window.__sl.S; s.keys.openai = s.keys.openai || 'sk-test-openai'; s.voice = { ...s.voice, engine: 'openai' }; window.__sl.saveSettings(); });
+  // The transcriptions, answered in turn from answers, and the model each one asked for.
+  const AT = /api\.openai\.com\/v1\/audio\/transcriptions/, answers = [], models = [];
+  await page.route(AT, r => {
+    models.push((String(r.request().postDataBuffer() || '').match(/name="model"\r\n\r\n([^\r]+)/) || [])[1]);
+    const a = answers.shift() || { status: 500, body: { error: { message: 'The server had an error while processing your request.' } } };
+    return r.fulfill({ status: a.status, contentType: 'application/json', body: JSON.stringify(a.body) });
+  });
+  const shown = () => page.evaluate(() => { const t = document.getElementById('toast'); return { text: (t.querySelector('.toast-text') || t).textContent,
+    tryAgain: !!t.querySelector('.toast-act') }; });
+  const dictate = async (...given) => {
+    answers.length = 0; answers.push(...given); models.length = 0;
+    await page.fill('#input', ''); await noToasts();
+    await page.click('#mic'); await toasted('Recording… tap the microphone again to stop'); await page.click('#mic');
+    await toasted('Turning your speech into text…');
+    await until(async () => { const t = (await toasts()).filter(x => x !== 'Recording… tap the microphone again to stop' && x !== 'Turning your speech into text…'); return t.length > 0 || await box(); }, 'what the dictation came to');
+    await sleep(300);
+    return { ...(await shown()), models: models.slice(), box: await box() };
+  };
+  const err = (status, error) => ({ status, body: { error: { type: 'invalid_request_error', ...error } } });
+  const KEPT = ' Choose Try again while this message shows: the recording is kept until then.';
+  try {
+    // Too short: one request, what to do, no Try again.
+    const short = await dictate(err(400, { message: 'Audio file is too short. Minimum audio length is 0.1 seconds.', param: 'file', code: 'audio_too_short' }));
+    assert.deepEqual(short, { text: 'Your recording was too short to turn into text. Tap the microphone and speak a little longer.', tryAgain: false, models: ['gpt-4o-transcribe'], box: '' });
+    // A 400 of the words too short with no code, as some answers have it: the same.
+    const shortWords = await dictate(err(400, { message: 'Audio file is too short. Minimum audio length is 0.1 seconds.', param: 'file' }));
+    assert.deepEqual([shortWords.text, shortWords.tryAgain, shortWords.models.length], ['Your recording was too short to turn into text. Tap the microphone and speak a little longer.', false, 1]);
+    // A file OpenAI cannot read: one request, OpenAI's words, with Try again.
+    const bad = await dictate(err(400, { message: 'Invalid file format. Supported formats: flac, mp3, webm', param: 'file', code: 'invalid_value' }));
+    assert.deepEqual(bad, { text: 'Your recording could not be turned into text. OpenAI refused it (error 400): Invalid file format. Supported formats: flac, mp3, webm.' + KEPT, tryAgain: true, models: ['gpt-4o-transcribe'], box: '' });
+    assert.doesNotMatch(bad.text, /No speech-to-text model|Change the message|attachment/);
+    await page.evaluate(() => { const x = document.querySelector('#toast .toast-x'); if (x) x.click(); });
+    // Too long: OpenAI takes at most 25 MB; no Try again, and nothing about attachments or the computer.
+    const long = await dictate({ status: 413, body: { error: { message: 'Maximum content size limit (26214400) exceeded (26234567 bytes read)', type: 'server_error', code: null } } });
+    assert.deepEqual(long, { text: 'Your recording could not be turned into text: it is too long for OpenAI (at most 25 MB). Record it in shorter parts.', tryAgain: false, models: ['gpt-4o-transcribe'], box: '' });
+    // A model that is not there gives way to the next: a 404 model_not_found, and a 400 that names the model.
+    const next = await dictate(err(404, { message: 'The model `gpt-4o-transcribe` does not exist or you do not have access to it.', code: 'model_not_found' }),
+      err(400, { message: 'This model is not available for audio transcription.', param: 'model' }), { status: 200, body: { text: 'hello there' } });
+    assert.deepEqual([next.models, next.box], [['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'], 'hello there']);
+    // The fix round of note (11) (the checkers' findings): a project that may not use a model, which OpenAI answers with a
+    // 403 model_not_found, gives way to the next model too; seen failing before the cure: only gpt-4o-transcribe was asked,
+    // and the toast ran OpenAI's words into the next sentence ('… model `gpt-4o-transcribe` Choose Try again …').
+    const denied = await dictate(err(403, { message: 'Project `proj_test` does not have access to model `gpt-4o-transcribe`', code: 'model_not_found' }),
+      { status: 200, body: { text: 'hello from the next model' } });
+    assert.deepEqual([denied.models, denied.box], [['gpt-4o-transcribe', 'gpt-4o-mini-transcribe'], 'hello from the next model']);
+    // A refusal about the account (its billing limit) says to check the account, never a message, with Try again.
+    const bill = await dictate(err(400, { message: 'Billing hard limit has been reached', param: null, code: 'billing_hard_limit_reached' }));
+    assert.deepEqual(bill, { text: 'Your recording could not be turned into text. OpenAI refused this for your account (error 400): Billing hard limit has been reached. Check your OpenAI account.' + KEPT,
+      tryAgain: true, models: ['gpt-4o-transcribe'], box: '' });
+    await page.evaluate(() => { const x = document.querySelector('#toast .toast-x'); if (x) x.click(); });
+    // None of the three there: only then no model is available.
+    const none = await dictate(err(404, { message: 'The model `gpt-4o-transcribe` does not exist or you do not have access to it.', code: 'model_not_found' }),
+      err(400, { message: 'This model is not available for audio transcription.', param: 'model' }), err(400, { message: 'Invalid model whisper-1.', param: null }));
+    assert.deepEqual(none, { text: 'No speech-to-text model is available on your OpenAI account.', tryAgain: false, models: ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'], box: '' });
+  } finally {
+    await page.unroute(AT);
+    await S(w => { const o = JSON.parse(w), s = window.__sl.S; s.voice = o.voice; if (o.key) s.keys.openai = o.key; else delete s.keys.openai; window.__sl.saveSettings(); }, was);
+  }
 });
 
 test('the page logged no errors', () => {

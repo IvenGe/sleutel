@@ -711,6 +711,33 @@ test('what Save key in the foot, an added AI, Replace key, Change address, Add m
   }
 });
 
+// IMPROVE5 step 3, the fix round of note (13) (errors-3 of the review of 1b71d6a, as the checkers found it): a key check
+// that the service refuses with a 400 that is not about the key says which service refused it and why, and never tells
+// the person to change a message or remove an attachment, as a key check has neither. Google refuses the place a key is
+// used from with a 400 (FAILED_PRECONDITION, 'User location is not supported for the API use.'), which is about the
+// account: the line says to check it. Seen failing before the cure: 'Gemini refused this message (error 400): User
+// location is not supported for the API use. Change the message or remove an attachment.' (the probe own-a of the
+// person checker saw the same).
+test('a key check that Google refuses for the place it is used from says so and to check the account, never a message', async () => {
+  const LOCATION = 'User location is not supported for the API use.';
+  const refuse = r => /\/models$/.test(new URL(r.request().url()).pathname) ? r.fulfill({ status: 400, contentType: 'application/json',
+    body: JSON.stringify([{ error: { code: 400, message: LOCATION, status: 'FAILED_PRECONDITION' } }]) }) : r.fallback();
+  await page.route(/generativelanguage\.googleapis\.com\//, refuse);
+  try {
+    await openModels();
+    await field('Gemini API key').fill('AIza-test-key');
+    await card('gemini').getByRole('button', { name: 'Add', exact: true }).click();
+    await page.waitForFunction(() => { const t = document.querySelector('#status-gemini').textContent; return !!t && !/^Checking/.test(t); });
+    assert.equal(await words('#status-gemini'), `Gemini refused this for your account (error 400): ${LOCATION} Check your Gemini account.`);
+    assert.deepEqual(await page.locator('#status-gemini button').allInnerTexts(), ['Save anyway']);
+    assert.equal(await S(() => window.__sl.S.keys.gemini), undefined, 'not saved without Save anyway');
+  } finally {
+    await page.unroute(/generativelanguage\.googleapis\.com\//, refuse);
+    await S(() => { const s = window.__sl.S; delete s.keys.gemini; delete s.models.gemini; window.__sl.saveSettings(); return window.__sl.refreshModels(); });
+    await closeSettings();
+  }
+});
+
 // The browser itself logs every request that fails: the keys refused on purpose here, the address of an added AI that
 // lists no models (404), and each port of LOCAL_SERVERS that Detect asks where nothing listens. Nothing else may be logged.
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_CONNECTION_REFUSED|net::ERR_FAILED|the server responded with a status of 40[014] )/.test(e)), []); });

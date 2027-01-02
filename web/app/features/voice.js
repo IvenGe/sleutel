@@ -8,11 +8,11 @@ import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { LSK, read } from '../core/storage.js';
 import { answerOf, current } from '../core/chats.js';
 import { toast, toastAction } from '../ui/toast.js';
-import { apiError, explain, withoutRetry } from '../chat/api.js';
+import { apiError, explain, modelGone, withoutRetry } from '../chat/api.js';
 import { submit } from '../chat/send.js';
 import { actButton } from '../ui/message.js';
 import { renderThread } from '../ui/thread.js';
-import { autosize, readingHere } from '../ui/composer.js';
+import { autosize, enterSends, readingHere } from '../ui/composer.js';
 import { refreshPart } from '../ui/settings-pages.js';
 import { moreFold, selectEl, settingRow, settingSection, switchEl } from '../ui/controls.js';
 import { saveSetting } from '../ui/settings-save.js';
@@ -180,16 +180,20 @@ function letGo(rec = held) {
   if (note) note.close();
   if (held === rec) held = null;
 }
-// The recording through the speech-to-text models of OpenAI in turn: one the account does not have (404, 400) gives way
-// to the next. The text that comes goes at the end of the message box.
+// The recording through the speech-to-text models of OpenAI in turn: only a model the account does not have (a 404, or
+// a 400 whose error names the model) gives way to the next, so a recording goes once unless a model is not there. Any
+// other answer ends it with OpenAI's own words (notTurned). The text that comes goes at the end of the message box.
+const MODELS = ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'];
+// A project that may not use a model gets a 403 whose code is model_not_found: that model is not there for it either.
+const notThere = e => e.status === 404 || e.code === 'model_not_found' || (e.status === 400 && (modelGone(e) || e.param === 'model' || /\bInvalid model\b/i.test(e.message || '')));
 async function transcribe(rec) {
   const inp = $('input');
   const fd = new FormData(); fd.append('file', rec.blob, 'speech.webm'); if (rec.lang) fd.append('language', rec.lang);
   toast('Turning your speech into text…');
-  for (const model of ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1']) {
+  for (const model of MODELS) {
     fd.set('model', model);
     try { const res = await fetch(baseOf('openai') + '/audio/transcriptions', { method: 'POST', headers: { authorization: 'Bearer ' + keyOf('openai') }, body: fd });
-      if (!res.ok) { if (res.status === 404 || res.status === 400) continue; throw await apiError(res, 'openai'); }
+      if (!res.ok) { const e = await apiError(res, 'openai'); if (notThere(e)) continue; throw e; }
       const j = await res.json(); letGo(rec);
       inp.value = (inp.value ? inp.value.replace(/\s*$/, ' ') : '') + (j.text || '').trim(); inp.dataset.dictated = 'openai'; autosize(); inp.focus(); return;
     } catch (e) { notTurned(rec, e); return; }
@@ -197,9 +201,17 @@ async function transcribe(rec) {
   letGo(rec);                                     // nothing to try again
   toast('No speech-to-text model is available on your OpenAI account.');
 }
-// A transcription that failed says why, without the Retry of a reply, and offers Try again with the recording kept.
+// A transcription that failed says why, without the Retry of a reply, and offers Try again with the recording kept. A
+// recording OpenAI refused for its length says what to do instead, and is let go: sending it again cannot help. Another
+// 400 about the recording itself (a file it cannot read) says OpenAI's own words, with nothing about a message or an
+// attachment, which a recording is not (explain() of a 'recording'); a 400 of the key, or one about the account, keeps
+// the words explain() gives it.
+const TOO_LONG = 'Your recording could not be turned into text: it is too long for OpenAI (at most 25 MB). Record it in shorter parts.';
+const TOO_SHORT = 'Your recording was too short to turn into text. Tap the microphone and speak a little longer.';
 function notTurned(rec, e) {
-  const why = 'Your recording could not be turned into text. ' + withoutRetry(explain(e, 'openai'));
+  const short = !!e && e.status === 400 && (e.code === 'audio_too_short' || /\btoo short\b/i.test(e.message || ''));
+  if (e && (e.status === 413 || short)) { letGo(rec); toast(short ? TOO_SHORT : TOO_LONG); return; }
+  const why = 'Your recording could not be turned into text. ' + withoutRetry(explain(e || {}, 'openai', 'recording'));
   if (rec.gone) { toast(why); return; }
   if (!rec.timer) rec.timer = setTimeout(() => letGo(rec), KEEP_MS);
   rec.note = toastAction(why + ' Choose Try again while this message shows: the recording is kept until then.', 'Try again',
@@ -287,7 +299,8 @@ function tapHandsFree() {
   if (!undoShows()) toast(START);
   listenOn(true);
 }
-// Send or Enter while it listens: what the box holds goes now, the way of the round, so that the recognizer stops first
+// Send or Enter while it listens (Enter where it sends on this device, else Ctrl+Enter): what the box holds goes now, the
+// way of the round, so that the recognizer stops first
 // and the reply is read aloud; while the recognizer stops, the round's own send is on its way. A message that went past
 // the round left it listening through the reply, which was not read, and nothing more was written or sent. Send or Enter
 // after typing while the reply is read aloud goes by the round too: past it the old reply was read on over the new one,
@@ -301,7 +314,9 @@ function wireByHand() {
   if (byHandOn) return;
   byHandOn = true;
   $('send').addEventListener('click', byHand, true);
-  $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) byHand(e); }, true);
+  // Enter goes by the round only where Enter sends on this device (ui/composer.js enterSends), or with Ctrl or Cmd; on a
+  // phone, where Enter makes a new line, it makes a new line while it listens too.
+  $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (enterSends() || e.ctrlKey || e.metaKey)) byHand(e); }, true);
 }
 function byHand(e) {
   const h = hands, between = !!h && (h.phase === 'reading' || h.phase === 'waiting');

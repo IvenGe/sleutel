@@ -579,7 +579,7 @@ const ENDS = {
 };
 const brokeLine = e => {
   if (e.name === 'TypeError') return 'The rewrite broke off: the connection dropped or the service went silent. The canvas is as it was.';
-  const said = explain(e, S.provider);
+  const said = explain(e, S.provider, 'canvas');
   return `The rewrite broke off. ${said}${/[.!?]$/.test(said) ? '' : '.'} The canvas is as it was.`;
 };
 // Sleutel rewrites the canvas of the open chat, or the selected part of it, in view: the text comes in over the canvas as
@@ -635,7 +635,7 @@ async function canvasAsk(q, ask) {
     // could not be reached, which is what explain() says of a TypeError. A sign-in to this site that ran out (e.auth): a
     // reload would close the canvas and lose the request given back to its box, so another tab signs in.
     else failed = e.auth ? 'You are signed out of this site. Open this site in another tab to sign in again, then send your request again.'
-      : e.name === 'TypeError' && e.came ? brokeLine(e) : e.message ? explain(e, S.provider) : 'The change did not work';
+      : e.name === 'TypeError' && e.came ? brokeLine(e) : e.message ? explain(e, S.provider, 'canvas') : 'The change did not work';
   } finally {
     // A rewrite stopped because its canvas was replaced is already out of busy, where the next one may stand by now.
     if (busy.get(id) === job) busy.delete(id);

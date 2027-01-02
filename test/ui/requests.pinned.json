@@ -498,7 +498,7 @@
    }
   }
  ],
- "error": "Unsupported value for the reasoning effort of this model.",
+ "error": "Anthropic refused this message (error 400): Unsupported value for the reasoning effort of this model. Change the message or remove an attachment, then choose Retry.",
  "remembered": {}
 },
 
@@ -626,7 +626,7 @@
    }
   }
  ],
- "error": "Unsupported value for the reasoning effort of this model.",
+ "error": "Anthropic refused this message (error 400): Unsupported value for the reasoning effort of this model. Change the message or remove an attachment, then choose Retry.",
  "remembered": {}
 },
 
@@ -1626,7 +1626,7 @@
    }
   }
  ],
- "error": "Unsupported value for the reasoning effort of this model.",
+ "error": "OpenAI refused this message (error 400): Unsupported value for the reasoning effort of this model. Change the message or remove an attachment, then choose Retry.",
  "remembered": {}
 },
 
@@ -1750,7 +1750,7 @@
    }
   }
  ],
- "error": "Unsupported value for the reasoning effort of this model.",
+ "error": "OpenAI refused this message (error 400): Unsupported value for the reasoning effort of this model. Change the message or remove an attachment, then choose Retry.",
  "remembered": {}
 },
 
@@ -2667,7 +2667,7 @@
    }
   }
  ],
- "error": "Unsupported value for the reasoning effort of this model.",
+ "error": "DeepSeek refused this message (error 400): Unsupported value for the reasoning effort of this model. Change the message or remove an attachment, then choose Retry.",
  "remembered": {}
 },
 

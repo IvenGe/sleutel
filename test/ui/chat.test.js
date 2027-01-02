@@ -159,7 +159,9 @@ test('an error under a reply that is no longer the last does not ask for Retry',
   await ui.say('fail: 400 This model does not take that setting.'); await ui.reply();
   assert.deepEqual(await notes(), [["Anthropic's API had a problem."], ["Anthropic's servers are busy right now."],
     [NO_CREDIT, 'Add your own key'], ['Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.', 'Add your own key'],
-    ['This model does not take that setting.', 'Retry']]);
+    // Changed on purpose by IMPROVE5 (note 13, errors-3): the 400 said the service's words alone, 'This model does not
+    // take that setting.'; it names the service and what to change.
+    ['Anthropic refused this message (error 400): This model does not take that setting. Change the message or remove an attachment, then choose Retry.', 'Retry']]);
 });
 
 // A message that never got an answer: on a device that is offline the reply says so, with nothing about requests
@@ -369,8 +371,10 @@ test('a model the service no longer offers says to pick another, with Choose a m
       ['This model is not available for your key. Pick another model below the message box.', ['Choose a model']]],
     ['openrouter', 'moonshotai/kimi-k3.1-pro', { status: 400, message: 'moonshotai/kimi-k3.1-pro is not a valid model ID' },
       ['OpenRouter no longer offers this model. Pick another model below the message box; you can take it out of your menu in Settings › Models & keys.', ['Choose a model']]],
+    // Changed on purpose by IMPROVE5 (note 13, errors-3): the 400 about a feature said the service's words alone; it names
+    // the service and what to change, still without Choose a model.
     ['openai', 'gpt-6-sol', { status: 400, message: 'This model does not support image inputs.', type: 'invalid_request_error' },
-      ['This model does not support image inputs.', []]],
+      ['OpenAI refused this message (error 400): This model does not support image inputs. Change the message or remove an attachment, then choose Retry.', []]],
     ['openai', 'gpt-6-sol', { status: 404, message: 'The model `gpt-6-sol` does not exist or you do not have access to it.', type: 'invalid_request_error', code: 'model_not_found' },
       ['This model is not available for your key. Pick another model below the message box.', ['Choose a model']]],
   ];
@@ -435,8 +439,88 @@ test('a 400 about a parameter or a feature of the model keeps the service\'s wor
     await ui.say('Hello there.');
     await ui.reply();
     const box = page.locator('.msg-assistant').last();
-    assert.equal(await box.locator('.msg-error').innerText(), "This model's `functions` parameter is deprecated. Use `tools` instead.");
+    // Changed on purpose by IMPROVE5 (note 13, errors-3): the service's words now follow who refused the message, with
+    // what to change; they were the whole note.
+    assert.equal(await box.locator('.msg-error').innerText(), "OpenAI refused this message (error 400): This model's `functions` parameter is deprecated. Use `tools` instead. Change the message or remove an attachment, then choose Retry.");
     assert.equal(await box.getByRole('button', { name: 'Choose a model' }).count(), 0);
+  } finally { app.model.script(null); await ui.use('anthropic', 'claude-haiku-5-5'); await page.click('#newChat'); }
+});
+
+// IMPROVE5 note (13), errors-3 of the review of 1b71d6a: a 400 of a service about the message itself (a picture too large,
+// a part it cannot read) says which service refused it and what to change, with the service's words; a 400 whose words
+// name an MCP server says a connector could not be reached and where to check it. The 400s said before them stay as
+// they are: a key, a model that is gone. No step button but Retry; under a reply that is no longer the last, the note
+// says what went wrong without the advice to choose Retry. The service's name is the one Settings gives it (PROVIDERS).
+// Seen failing before the cure: the note was the service's words alone ('messages.0.content.1.image.source.base64:
+// image exceeds 5 MB maximum …', 'Connection error while communicating with MCP server'), which name neither who
+// refused nor what to do (the probe errors/p4-service-400 of the review saw the same).
+test('a 400 of a service says which service refused the message and what to change, or that a connector could not be reached', async () => {
+  const page = ui.page;
+  const note = async () => {
+    const box = page.locator('.msg-assistant').last();
+    const buttons = (await box.getByRole('button').allInnerTexts()).map(t => t.trim()).filter(t => /^(Retry|Check the key|Choose a model|Add your own key)$/.test(t));
+    return [await box.locator('.msg-error').innerText(), buttons];
+  };
+  const PICTURE = 'messages.0.content.1.image.source.base64: image exceeds 5 MB maximum: 5400000 bytes > 5242880 bytes';
+  await page.click('#newChat');
+  await ui.say('fail: 400 ' + PICTURE); await ui.reply();
+  assert.deepEqual(await note(), [`Anthropic refused this message (error 400): ${PICTURE}. Change the message or remove an attachment, then choose Retry.`, ['Retry']]);
+  await ui.say('fail: 400 Connection error while communicating with MCP server'); await ui.reply();
+  assert.deepEqual(await note(), ['Anthropic could not reach a connector. Check its address in Settings › Tools › Connectors, or turn it off, then choose Retry. (Connection error while communicating with MCP server)', ['Retry']]);
+  // Under a reply that is no longer the last: what went wrong, without the advice to choose Retry.
+  assert.deepEqual(await page.$$eval('.msg-assistant .msg-error', ms => ms.map(m => m.textContent)), [
+    `Anthropic refused this message (error 400): ${PICTURE}. Change the message or remove an attachment.`,
+    'Anthropic could not reach a connector. Check its address in Settings › Tools › Connectors, or turn it off, then choose Retry. (Connection error while communicating with MCP server)']);
+  try {
+    await ui.use('openai', 'gpt-6-sol');
+    const CASES = [
+      [{ status: 400, type: 'invalid_request_error', message: "Invalid 'messages[1].content[0].image_url.url'. Expected a base64-encoded data URL with an image MIME type." },
+        ["OpenAI refused this message (error 400): Invalid 'messages[1].content[0].image_url.url'. Expected a base64-encoded data URL with an image MIME type. Change the message or remove an attachment, then choose Retry.", ['Retry']]],
+      [{ status: 400, type: 'invalid_request_error', message: 'Error in MCP server "files": the server could not be reached.' },
+        ['OpenAI could not reach a connector. Check its address in Settings › Tools › Connectors, or turn it off, then choose Retry. (Error in MCP server "files": the server could not be reached.)', ['Retry']]],
+      // The 400s said before it stay as they are: a key, and a model that is gone.
+      [{ status: 400, type: 'invalid_request_error', message: 'Incorrect API key provided.' }, ['The OpenAI key was rejected. Check the key in Settings.', ['Check the key', 'Retry']]],
+      [{ status: 400, type: 'invalid_request_error', message: 'The model `gpt-4-32k` does not exist or you do not have access to it.' },
+        ['This model is not available for your key. Pick another model below the message box.', ['Choose a model', 'Retry']]],
+    ];
+    for (const [error, want] of CASES) {
+      app.model.script(req => req.stream ? { error } : null);
+      await page.click('#newChat');
+      await ui.say('Hello there.');
+      await ui.reply();
+      assert.deepEqual(await note(), want, error.message);
+    }
+  } finally { app.model.script(null); await ui.use('anthropic', 'claude-haiku-5-5'); await page.click('#newChat'); }
+});
+
+// IMPROVE5 step 3, the fix round of note (13) (errors-3 of the review of 1b71d6a, as the person checker found it): a 400 of
+// a service about the account, not the message (Gemini that does not serve the place the person is in, OpenAI's billing
+// hard limit), says to check that account, with the service's words, never to change the message or remove an
+// attachment; Retry is all there is. Seen failing before the cure: 'Gemini refused this message (error 400): User
+// location is not supported for the API use. Change the message or remove an attachment, then choose Retry.' and the
+// same for OpenAI's billing limit (the probe own-c of the person checker saw the same).
+test('a 400 about the account says to check the account, never to change the message', async () => {
+  const page = ui.page;
+  const note = async () => {
+    const box = page.locator('.msg-assistant').last();
+    const buttons = (await box.getByRole('button').allInnerTexts()).map(t => t.trim()).filter(t => /^(Retry|Check the key|Choose a model|Add your own key)$/.test(t));
+    return [await box.locator('.msg-error').innerText(), buttons];
+  };
+  const CASES = [
+    ['gemini', 'gemini-3.8-flash', { status: 400, type: 'FAILED_PRECONDITION', message: 'User location is not supported for the API use.' },
+      'Gemini refused this for your account (error 400): User location is not supported for the API use. Check your Gemini account, then choose Retry.'],
+    ['openai', 'gpt-6-sol', { status: 400, type: 'invalid_request_error', code: 'billing_hard_limit_reached', message: 'Billing hard limit has been reached' },
+      'OpenAI refused this for your account (error 400): Billing hard limit has been reached. Check your OpenAI account, then choose Retry.'],
+  ];
+  try {
+    for (const [p, model, error, want] of CASES) {
+      await ui.use(p, model);
+      app.model.script(req => req.stream ? { error } : null);
+      await page.click('#newChat');
+      await ui.say('Hello there.');
+      await ui.reply();
+      assert.deepEqual(await note(), [want, ['Retry']], p);
+    }
   } finally { app.model.script(null); await ui.use('anthropic', 'claude-haiku-5-5'); await page.click('#newChat'); }
 });
 

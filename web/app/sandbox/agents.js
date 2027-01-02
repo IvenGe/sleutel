@@ -48,7 +48,9 @@ function fillAgents(box) {
   const a = document.activeElement, had = a && a.id === 'agentsDetect', back = a && box.contains(a) ? a.id : '';
   box.textContent = '';
   const list = allHarnesses();
-  sectionHead(box, { count: list.length || (look.asked ? 0 : null),
+  // The count says how many a look found: after a look that could not ask the sandbox computer nothing was looked at, so
+  // the heading gives none, as before any look.
+  sectionHead(box, { count: list.length || (look.asked && !look.failed ? 0 : null),
     action: { label: look.busy ? 'Looking…' : 'Look for agent programs', id: 'agentsDetect', run: detect } });
   const note = el('p', 'key-status'); note.id = 'agentsFound'; note.setAttribute('role', 'status'); note.textContent = look.note;
   const rows = settingList({ id: 'setAgents', columns: ['Agent program'], rows: list.map(row), empty: empty(), search: 'Search agent programs' });

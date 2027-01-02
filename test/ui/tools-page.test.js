@@ -1165,5 +1165,42 @@ test('Tools › Pictures and + › Create › Image model say in the same words 
   }
 });
 
+// IMPROVE5 step 3, the fix round of note (13) (errors-3 of the review of 1b71d6a, as the checkers found it): a picture of a
+// reply that OpenAI refuses with a 400 says that OpenAI refused it, in OpenAI's words, and never tells the person to
+// change a message or remove an attachment: Sleutel wrote the description, and the block has neither. A 400 about the
+// account (its billing limit) says to check the account. Its own button stays Try again. Seen failing before the cure:
+// 'OpenAI refused this message (error 400): Your request was rejected as a result of our safety system. … Change the
+// message or remove an attachment.' (the probe own-a of the person checker and image-400 of the server-and-privacy
+// checker saw the same).
+test('a picture OpenAI refuses with a 400 says OpenAI refused it, in its words, without advice about a message', async () => {
+  const had = await S(() => { const s = window.__sl.S; return JSON.stringify({ key: s.keys.openai || null, model: s.imageModel || null, models: s.imageModels || null }); });
+  const SAFETY = 'Your request was rejected as a result of our safety system. Your prompt may contain text that is not allowed by our safety system.';
+  const CASES = [
+    [{ message: SAFETY, type: 'user_error', param: null, code: 'content_policy_violation' }, 'A green door in a white wall', `OpenAI refused it (error 400): ${SAFETY}`],
+    [{ message: 'Billing hard limit has been reached', type: 'invalid_request_error', param: null, code: 'billing_hard_limit_reached' }, 'A red door in a grey wall',
+      'OpenAI refused this for your account (error 400): Billing hard limit has been reached. Check your OpenAI account.']];
+  let error = null;
+  const refuse = r => r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error }) });
+  await page.route('**/images/generations', refuse);
+  const ids = [];
+  try {
+    await S(() => { const s = window.__sl.S; s.keys.openai = 'sk-test-openai'; s.imageModel = 'gpt-image-1'; s.imageModels = ['gpt-image-1']; window.__sl.saveSettings(); });
+    for (const [given, prompt, want] of CASES) {
+      error = given;
+      ids.push(await chatWith('Here it is.\n\n' + FENCE + 'image\n' + prompt + '\n' + FENCE));
+      await page.waitForSelector('.vis-err');
+      const said = await page.locator('.vis-err').innerText();
+      assert.equal(said, want, given.code);
+      assert.doesNotMatch(said, /message|attachment/, given.code);
+      assert.deepEqual(await page.locator('.vis-image .code-tools button').allInnerTexts(), ['Description', 'Try again'], given.code);
+    }
+  } finally {
+    await page.unroute('**/images/generations', refuse);
+    for (const id of ids) await dropChat(id);
+    await S(h => { const s = window.__sl.S, x = JSON.parse(h); if (x.key) s.keys.openai = x.key; else delete s.keys.openai;
+      if (x.model) s.imageModel = x.model; else delete s.imageModel; if (x.models) s.imageModels = x.models; else delete s.imageModels; window.__sl.saveSettings(); }, had);
+  }
+});
+
 // The policy of a preview refuses the pictures of pictures.example.org on purpose (a preview loads nothing from elsewhere).
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource|^(Refused to load|Loading) the image 'https:\/\/pictures\.example\.org\//.test(e)), []); });

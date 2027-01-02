@@ -224,7 +224,9 @@ test('an answer of Anthropic to the key of this site says it was the site\'s key
     ['Too many answers from Claude at once through this site. Wait for one to finish, then choose Retry.', '']);
   // An answer of the site itself, not of Anthropic (no type: a sign-in that ran out, a guard of the API), says what it said.
   const own = s => explain(Object.assign(new Error(`Request failed (${s})`), { status: s, provider: 'anthropic' }), 'anthropic');
-  assert.deepEqual([own(401), own(403), own(404)], ['The Anthropic key was rejected. Check the key in Settings.', 'This key is not allowed to do that. Request failed (403)',
+  // Changed on purpose by the fix round of IMPROVE5 step 3 (note 13): a 403 without words of the service said 'This key is
+  // not allowed to do that. Request failed (403)'; 'Request failed (403)' stands in for no words and is not said.
+  assert.deepEqual([own(401), own(403), own(404)], ['The Anthropic key was rejected. Check the key in Settings.', 'This key is not allowed to do that.',
     'This model is not available for your key. Pick another model below the message box.']);
   // With a key of one's own the words are those of a key of one's own, as before.
   S.keys.anthropic = 'own-' + 'test-key';
@@ -324,12 +326,16 @@ test('the site\'s key out of credit says so and offers a key of one\'s own; a ke
   const LOW = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
   assert.deepEqual(await said(402, 'billing_error', 'Your credit balance is too low to access the Anthropic API.'), [NO_CREDIT, 'limit']);
   assert.deepEqual(await said(400, 'invalid_request_error', LOW), [NO_CREDIT, 'limit']);
-  // Another 400 of Anthropic keeps its words.
-  assert.deepEqual(await said(400, 'invalid_request_error', 'messages: at least one message is required'), ['messages: at least one message is required', '']);
+  // Another 400 of Anthropic keeps its words. Changed on purpose by IMPROVE5 (note 13, errors-3): they were the whole note;
+  // they now follow who refused the message, with what to change.
+  assert.deepEqual(await said(400, 'invalid_request_error', 'messages: at least one message is required'),
+    ['Anthropic refused this message (error 400): messages: at least one message is required. Change the message or remove an attachment, then choose Retry.', '']);
   S.keys.anthropic = 'own-' + 'test-key';
   try {
     assert.deepEqual(await said(402, 'billing_error', 'Your credit balance is too low to access the Anthropic API.'), ['Your Anthropic account has no credit left. Add credit at Anthropic, then choose Retry.', '']);
-    assert.deepEqual(await said(400, 'invalid_request_error', LOW), [LOW, '']);
+    // Changed on purpose by IMPROVE5 (note 13, errors-3): a 400 about the credit balance of one's own key said Anthropic's
+    // words alone; it is said as the 402 of one's own key, never as a message to change.
+    assert.deepEqual(await said(400, 'invalid_request_error', LOW), ['Your Anthropic account has no credit left. Add credit at Anthropic, then choose Retry.', '']);
   } finally { delete S.keys.anthropic; }
 });
 
@@ -495,4 +501,59 @@ test('a sign-in that ran out, where no Reload is offered, says to sign in from a
   const busy = Object.assign(new Error('Overloaded'), { status: 529 });
   assert.equal(signedOutWhy(busy, 'anthropic'), withoutRetry(explain(busy, 'anthropic')));
   assert.equal(signedOutWhy(busy, 'anthropic'), "Anthropic's servers are busy right now.");
+});
+
+// IMPROVE5 step 3, the fix round of note (13) (the checkers' errors-3 findings): a 400 where the person sent no message
+// (a key checked in Settings, a picture of a reply whose description Sleutel wrote, a canvas rewrite, a recording) says
+// which service refused it, in its words, with nothing about changing a message or removing an attachment; a 400 about
+// the account (its billing or quota, or the place it is used from: Gemini's location refusal, OpenAI's billing hard
+// limit) says to check the account, under a reply and everywhere else, never to change the message. The 400s said before
+// them stay as they are everywhere: a key, a model that is gone, the credit balance. A 403 ends the service's words with
+// a full stop, and 'Request failed (403)', which stands in for no words, is not said. Seen failing before the cure:
+// explain() took no third argument and said '<service> refused this message (error 400): … Change the message or
+// remove an attachment, then choose Retry.' for all of them, and the 403 ran the service's words into what followed.
+test('a 400 outside a message says who refused it without advice about a message; a 400 about the account says to check the account', async () => {
+  const { apiError, explain, errorKindOf, withoutRetry } = await loadApi();
+  const e400 = (message, p) => Object.assign(new Error(message), { status: 400, provider: p });
+  const SAFETY = 'Your request was rejected as a result of our safety system.';
+  const MAX = 'max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens for this model';
+  assert.equal(explain(e400(SAFETY, 'openai'), 'openai', 'picture'), `OpenAI refused it (error 400): ${SAFETY}`);
+  assert.equal(explain(e400(MAX, 'anthropic'), 'anthropic', 'canvas'), `Anthropic refused it (error 400): ${MAX}.`);
+  assert.equal(explain(e400('Invalid file format. Supported formats: flac, mp3, webm', 'openai'), 'openai', 'recording'),
+    'OpenAI refused it (error 400): Invalid file format. Supported formats: flac, mp3, webm.');
+  assert.equal(explain(e400('Request failed (400)', 'openai'), 'openai', 'key'), 'OpenAI refused it (error 400).');
+  for (const what of ['key', 'picture', 'canvas', 'recording']) {
+    assert.doesNotMatch(explain(e400(SAFETY, 'openai'), 'openai', what), /message|attachment|connector/, what);
+    // The 400s said before it keep their words: a key, a model that is gone, the credit balance.
+    assert.equal(explain(e400('Incorrect API key provided.', 'openai'), 'openai', what), 'The OpenAI key was rejected. Check the key in Settings.', what);
+    assert.equal(explain(e400('The model `gpt-4-32k` does not exist or you do not have access to it.', 'openai'), 'openai', what),
+      'This model is not available for your key. Pick another model below the message box.', what);
+    assert.equal(withoutRetry(explain(e400('Your credit balance is too low to access the Anthropic API.', 'anthropic'), 'anthropic', what)),
+      'Your Anthropic account has no credit left. Add credit at Anthropic.', what);
+  }
+  // A message keeps the words of note (13), and so does a connector.
+  assert.equal(explain(e400(SAFETY, 'openai'), 'openai'), `OpenAI refused this message (error 400): ${SAFETY} Change the message or remove an attachment, then choose Retry.`);
+  assert.equal(explain(e400('Connection error while communicating with MCP server', 'anthropic'), 'anthropic', 'message'),
+    'Anthropic could not reach a connector. Check its address in Settings › Tools › Connectors, or turn it off, then choose Retry. (Connection error while communicating with MCP server)');
+  // About the account: under a reply Retry is all there is (errorKindOf ''); elsewhere the same words without Retry.
+  const LOCATION = 'User location is not supported for the API use.';
+  const gemini = await apiError(new Response(JSON.stringify([{ error: { code: 400, message: LOCATION, status: 'FAILED_PRECONDITION' } }]), { status: 400, headers: { 'content-type': 'application/json' } }), 'gemini');
+  const geminiSays = `Gemini refused this for your account (error 400): ${LOCATION} Check your Gemini account, then choose Retry.`;
+  assert.deepEqual([explain(gemini, 'gemini'), errorKindOf(explain(gemini, 'gemini'))], [geminiSays, '']);
+  assert.equal(withoutRetry(explain(gemini, 'gemini', 'key')), `Gemini refused this for your account (error 400): ${LOCATION} Check your Gemini account.`);
+  const billing = await apiError(new Response(JSON.stringify({ error: { message: 'Billing hard limit has been reached', type: 'invalid_request_error', param: null, code: 'billing_hard_limit_reached' } }), { status: 400, headers: { 'content-type': 'application/json' } }), 'openai');
+  assert.deepEqual([explain(billing, 'openai'), errorKindOf(explain(billing, 'openai'))],
+    ['OpenAI refused this for your account (error 400): Billing hard limit has been reached. Check your OpenAI account, then choose Retry.', '']);
+  assert.equal(withoutRetry(explain(billing, 'openai', 'picture')), 'OpenAI refused this for your account (error 400): Billing hard limit has been reached. Check your OpenAI account.');
+  for (const m of ['This model is not available in your country.', 'The API is not supported in your region.', 'You exceeded your current quota for this request.'])
+    assert.match(explain(e400(m, 'openai'), 'openai'), /^OpenAI refused this for your account \(error 400\): .+ Check your OpenAI account, then choose Retry\.$/, m);
+  // A 400 about the message that names none of those stays one about the message.
+  assert.match(explain(e400('messages.0.content.1.image.source.base64: image exceeds 5 MB maximum', 'anthropic'), 'anthropic'), /^Anthropic refused this message \(error 400\)/);
+  // A 403 with the service's words ends them with a full stop; one without words says none.
+  const e403 = (message, code) => Object.assign(new Error(message), { status: 403, provider: 'openai' }, code ? { code } : {});
+  assert.equal(explain(e403('Project `proj_test` does not have access to model `gpt-4o-transcribe`', 'model_not_found'), 'openai'),
+    'This key is not allowed to do that. Project `proj_test` does not have access to model `gpt-4o-transcribe`.');
+  assert.equal(explain(e403('Not allowed.'), 'openai'), 'This key is not allowed to do that. Not allowed.');
+  assert.equal(explain(e403('Request failed (403)'), 'openai'), 'This key is not allowed to do that.');
+  assert.equal(errorKindOf(explain(e403('Request failed (403)'), 'openai')), 'key');
 });

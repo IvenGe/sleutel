@@ -341,7 +341,7 @@ async function makeImage(chat, m, key, prompt, size) {
     const j = await res.json(), d = j.data && j.data[0];
     if (!d || !d.b64_json) throw new Error('The image service sent no picture.');
     out = { data: d.b64_json, mime: 'image/png', model, size: sz, masked: sent !== prompt, at: Date.now() };
-  } catch (e) { out = { error: e.needKey ? e.message : withoutRetry(explain(e, 'openai')), needKey: !!e.needKey, at: Date.now() }; }
+  } catch (e) { out = { error: e.needKey ? e.message : withoutRetry(explain(e, 'openai', 'picture')), needKey: !!e.needKey, at: Date.now() }; }
   finally {
     // Into the message as it is kept now: a picture written into a copy that a pull replaced would be lost, and its
     // block would start a second request.
@@ -432,7 +432,7 @@ async function openImageModelMenu() {
   const from = heldPick();
   if (!ready('openai')) { subMenu([{ label: 'Add an OpenAI key first', icon: I.key(16, 1.8), dialog: true, run: () => { closeMenu(); openKeyFor('openai'); } }], { note: 'Images are made by OpenAI, with your own key.' }, openCreateMenu); return; }
   let failed = false, none = false;
-  try { await imageModel(true); } catch (e) { none = !!e && e.message === NO_IMAGE_MODEL; failed = !none; toast(withoutRetry(explain(e, 'openai'))); }
+  try { await imageModel(true); } catch (e) { none = !!e && e.message === NO_IMAGE_MODEL; failed = !none; toast(withoutRetry(explain(e, 'openai', 'picture'))); }
   const ids = S.imageModels || [];
   const note = !ids.length && failed ? 'The image models could not be loaded.' : !ids.length && none ? 'No image model to choose from with this key.'
     : 'The best model is picked automatically when you add a key.';
@@ -460,7 +460,7 @@ function fillPictures(box) {
   if (asked && asked.key === key) { if (asked.error) setStatus(status, 'warn', asked.error); return; }
   const now = asked = { key, error: '' };
   imageModel(true).then(() => refreshPart('setPictures'), e => {
-    now.error = e && e.message === NO_IMAGE_MODEL ? e.message : withoutRetry(explain(e, 'openai'));
+    now.error = e && e.message === NO_IMAGE_MODEL ? e.message : withoutRetry(explain(e, 'openai', 'picture'));
     const st = $('picStatus'); if (st && asked === now) setStatus(st, 'warn', now.error);
   });
 }

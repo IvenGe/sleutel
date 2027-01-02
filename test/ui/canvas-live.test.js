@@ -1283,6 +1283,29 @@ test('a change asked while signed out of this site says to sign in from another 
   } finally { await page.unroute(MODEL, out); }
 });
 
+// IMPROVE5 step 3, the fix round of note (13) (errors-3 of the review of 1b71d6a, as the person checker found it): a change
+// of the canvas that the service refuses with a 400 before any text came says which service refused it, in its words,
+// with the request back in its box, and never tells the person to change a message or remove an attachment: a canvas
+// request has no attachment, and it is back in its box to be changed. Seen failing before the cure: 'Anthropic refused
+// this message (error 400): max_tokens: … Change the message or remove an attachment. Your request is back in the box
+// below the canvas.' (the probe own-canvas of the person checker saw the same).
+test('a change the service refuses with a 400 says who refused it, in its words, with the request back in its box and nothing about a message', async () => {
+  const id = await chat('say: The chat whose change is refused.');
+  await trees(id); await editMode(); await noToast();
+  const MAX = 'max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens for this model';
+  app.model.script(r => asks(r) ? { error: { status: 400, type: 'invalid_request_error', message: MAX } } : null);
+  try {
+    await change('Add a line about the bark');
+    await ended();
+    await until(async () => !!(await toastText()), 'the toast');
+    const said = await toastText();
+    assert.equal(said, `Anthropic refused it (error 400): ${MAX}. Your request is back in the box below the canvas.`);
+    assert.doesNotMatch(said, /message|attachment/);
+    assert.equal(await page.inputValue('#canvas [aria-label="Change request"]'), 'Add a line about the bark');
+    assert.deepEqual((await canvasOf(id)).texts, TREES);
+  } finally { app.model.script(null); }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

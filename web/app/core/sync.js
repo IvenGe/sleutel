@@ -785,9 +785,12 @@ async function answerOf(method, path, body, signal) {
 const stopped = s => Object.assign(new Error(s), { stop: s });
 // A round stopped by an answer of the server: its status goes with the error, for serverFailed.
 const stoppedBy = (s, answer) => Object.assign(stopped(s), Number.isFinite(answer && answer.status) ? { status: answer.status } : {});
-// problem after a failure that is no refused upload: { status } when the Sleutel server answered with an error of its own
-// (500 or more: the API failed, or nginx in front of it answered 502 to 504), else null (no answer at all: offline).
-const serverFailed = e => (e && !e.auth && Number.isFinite(e.status) && e.status >= 500 ? { status: e.status } : null);
+// problem after a failure that is no refused upload: { status } when the Sleutel server, or what stands in front of it,
+// answered with an error (500 or more: the API failed, or nginx in front of it answered 502 to 504; 400 to 499: it
+// refused, as a rate limit of nginx or Cloudflare with 429, or a firewall page with 403), else null (no answer at all:
+// offline). A sign-in that ran out is no problem of the server (auth: the state says it); 413 and 507 of the upload keep
+// their own path (pushChats), with why the server gave.
+const serverFailed = e => (e && !e.auth && Number.isFinite(e.status) && e.status >= 400 ? { status: e.status } : null);
 
 // The start check (5.12, p1Start): when the notes come from the page before Release 1 (no pv), are marked stale (H2),
 // or an answer carries another boot (the API started again, as after a restore from a backup). The content-free list
@@ -1335,8 +1338,8 @@ function run(whole) {
   if (!running) {
     if (whole) clearTimeout(timer);
     // A round that stopped for another reason than the server refusing the upload (413, 507) forgets that refusal: the
-    // status line says what stopped the last round, and a Sleutel server that answered with an error of its own (500 or
-    // more) is named there (serverFailed), not the connection of this device.
+    // status line says what stopped the last round, and a Sleutel server that answered with an error (500 or more), or
+    // refused the round (400 to 499), is named there (serverFailed), not the connection of this device.
     // The push a pull asked for a moment ago (pullRound) does not pull again: that pull is what it would see. Every pull
     // asked the server twice before (the half-minute timer too), double the load of today's page.
     const pulledNow = whole && Date.now() - pulledAt < 2000;
@@ -1402,10 +1405,13 @@ function unsentHere() {
   const plan = signOutPlan({ unsent: paused() ? undefined : unsentCount(), reason: whyUnsent() });
   return plan === 'go' ? null : plan.ask;
 }
-// Why what is not on the server is not there, in words for the question (from what the status line is made of).
+// Why what is not on the server is not there, in words for the question (from what the status line is made of): a
+// round that got no answer cannot reach the server; one the server answered with an error names it as the sync line
+// does (core/sync-status.js: an upload it did not take, 500 or more, 400 to 499).
 function whyUnsent() {
-  const s = status(), big = s.held.tooBig;
-  if (s.net === 'offline') return 'the server cannot be reached';
+  const s = status(), big = s.held.tooBig, n = s.refused;
+  if (s.net === 'offline') return n === 413 ? 'the last upload was too large for the server' : n === 507 ? 'the server has no room left'
+    : Number.isFinite(n) && n >= 500 ? 'the Sleutel server is not answering' : Number.isFinite(n) ? 'the Sleutel server refuses to sync for now' : 'the server cannot be reached';
   if (s.net === 'auth') return 'your session has ended';
   if (s.net === 'sync2') return 'this account now syncs with a newer version of Sleutel';
   if (s.lock === 'LOCKED') return 'Sleutel is locked';
@@ -1640,13 +1646,17 @@ const tabsHere = () => new Set([...(Array.isArray(meta.tabs) ? meta.tabs : []), 
 // once the server has it: a restore that did not reach the server changes nothing. prepare(chat): what the caller makes
 // of the chat once its new id is known (its files on the server copied to that id: core/stored.js copyRefs); it gives
 // the chat to send. Gives {id, asNew, chat} once the server has it, or {why}: 'off' (no sync), 'locked' (locked, the lock
-// asked about or refused, or the account's lock is not this device's), 'offline', 'expired', 'too-big', 'lock' (refused
-// for its lock), 'sync2' or 'refused'.
+// asked about or refused, or the account's lock is not this device's), 'offline' (no answer at all), 'server' with the
+// status of an answer of the Sleutel server, or of what stands in front of it, that was an error of its own ({why,
+// status}: a 502 page of nginx, a 500, a 403 of a firewall), 'expired', 'too-big', 'lock' (refused for its lock), 'sync2'
+// or 'refused'.
 function restore(chat, { prepare = c => c } = {}) { return exclusive(() => restoreJob(chat, prepare)); }
 async function restoreJob(chat, prepare) {
   if (!on) return { why: 'off' };
   if (paused() || asked || (halted && (halted.why === 'lock' || halted.why === 'sync2'))) return { why: 'locked' };
-  const failed = e => ({ why: e && e.auth ? 'expired' : 'offline' });
+  // A request that got an answer of the server says its status; one that got none is offline (a 409 or 413 of the read
+  // of its place, which the batch below says in words of its own, stays as it was).
+  const failed = e => (e && e.auth ? { why: 'expired' } : e && Number.isFinite(e.status) && e.status !== 409 && e.status !== 413 ? { why: 'server', status: e.status } : { why: 'offline' });
   let id = chat.id, base = 0, asNew = false, made = null;
   try {
     const b = await api('GET', pullPath(meta.since || 0, '&ids=' + encodeURIComponent(id)));
@@ -1667,7 +1677,7 @@ async function restoreJob(chat, prepare) {
     if (answer.status === 401) return { why: 'expired' };
     if (answer.status === 413) return { why: 'too-big' };
     if (answer.status === 409) return { why: body.error === 'lock' ? 'lock' : body.error === 'sync2' ? 'sync2' : 'refused' };
-    if (answer.status !== 200) return { why: 'offline' };
+    if (answer.status !== 200) return { why: 'server', status: answer.status };
     const refused = (Array.isArray(body.refused) ? body.refused : []).find(x => isObj(x) && x.id === id);
     if (refused) return { why: refused.why === 'too-big' || refused.why === 'lock' ? refused.why : 'refused' };
     // Another revision than the one asked about: deleted again (its tombstone moved on), or live again (it came back

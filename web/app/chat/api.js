@@ -120,14 +120,20 @@ export async function askStream(p, q, onText = () => {}) {
 // address was moved, may stand behind the same nginx as this page: its 401 is its key's, with or without a type. What
 // Anthropic says to a key always names its type, so its refusal of the site's key keeps its words (siteKeySays).
 export async function apiError(res, p) {
-  let detail = '', type = null, notJson = false;
+  let detail = '', type = null, param = null, code = null, notJson = false;
+  const word = x => (typeof x === 'string' && x.length <= 64 ? x : null);
   try {
     const got = await res.json(), j = Array.isArray(got) ? got[0] : got;      // Google answers some errors as a list of one
     detail = j?.error?.message || j?.message || '';
-    if (typeof j?.error?.type === 'string' && j.error.type.length <= 64) type = j.error.type;
+    type = word(j?.error?.type);
+    // What the error names (OpenAI's param and code: 'model', 'audio_too_short'), for a caller that tells them apart
+    // (features/voice.js: a model that is not there, a recording too short).
+    param = word(j?.error?.param); code = word(j?.error?.code);
   } catch (err) { notJson = !!err && err.name === 'SyntaxError'; }
   const e = new Error(detail || `Request failed (${res.status})`); e.status = res.status; e.provider = p;
   if (type) e.type = type;
+  if (param) e.param = param;
+  if (code) e.code = code;
   let here = null;
   try { if (res.url && typeof location !== 'undefined' && location.origin) here = new URL(res.url).origin === location.origin; } catch {}
   if (here === false) e.site = false;
@@ -179,8 +185,21 @@ function siteKeySays(e, p, status = e.status) {
 // the functions field was retired.') is never taken for one. Each part of it reads on without going back far: linear
 // in the length of the message.
 const MODEL_GONE = /\bmodels?\b(?:[:=]?\s*[`'"]?[\w./:@-]+[`'"]?)?\s+(?:(?:has been|was|is|is now)\s+)?(?:not found|does not exist|doesn't exist|not exists?|deprecated|decommissioned|retired|no longer available)\b|\b(?:no such|unknown) model\b|\bis not a valid model\b/i;
+// The words a service gave with an error, without the 'Request failed (N)' that stands in for none; and words ended with
+// a full stop when they end without one.
+const saidOf = e => { const t = e && e.message ? String(e.message).trim() : ''; return /^Request failed \(\d+\)$/.test(t) ? '' : t; };
+const withStop = t => (/[.!?]$/.test(t) ? t : t + '.');
+// A 400 about the account rather than the message: its billing or quota, or the place it is used from (Gemini's 'User
+// location is not supported for the API use.', a service not offered in the person's country or region). Changing the
+// message cannot help; the account can be checked.
+const ACCOUNT_400 = /\b(?:billing|hard limit|quota|location is not supported|not (?:available|supported) in your (?:country|region))\b/i;
 export const modelGone = e => !!e && (e.status === 400 || e.status === 404) && MODEL_GONE.test(String(e.message || ''));
-export function explain(e, p) {
+// what: what was refused, for the words of a 400 that is none of those said before it: 'message' (a question of a chat,
+// a compared answer, an agent: the default) or another request that is no message of the person ('key': a key checked
+// in Settings; 'picture': a picture of a reply, whose description Sleutel wrote; 'canvas': a rewrite of the canvas,
+// whose request is back in its box; 'recording': a dictation), which gets the service's words and no advice about a
+// message or its attachments.
+export function explain(e, p, what = 'message') {
   p = p || e.provider;
   const P = PROVIDERS[p] || PROVIDERS.anthropic, detail = e.message ? ' ' + e.message : '';
   // A round that broke off is asked for again twice (chat/send.js), unless a tool that the service runs itself had been
@@ -216,7 +235,9 @@ export function explain(e, p) {
   }
   if (e.status === 401 || (e.status === 400 && /api.?key/i.test(e.message || ''))) return `The ${P.name} key was rejected. Check the key in Settings.`;
   if (e.status === 402) return `Your ${P.name} account has no credit left. Add credit at ${P.name}, then choose Retry.`;
-  if (e.status === 403) return 'This key is not allowed to do that.' + detail;
+  // The service's words of a 403 end with a full stop, as they go on into what follows ('… Choose Try again …'); 'Request
+  // failed (403)', which stands in for no words, is not said.
+  if (e.status === 403) return 'This key is not allowed to do that.' + (saidOf(e) ? ' ' + withStop(saidOf(e)) : '');
   if (e.status === 404) return 'This model is not available for your key. Pick another model below the message box.';
   if (e.status === 413) return `The message is still too large for ${P.name}, also after leaving out and shortening what could be. Remove an attachment, or turn on the computer (+ › Computer): large files then go there.`;
   // One's own key over its limit at the service (the site's 429s, and Anthropic's to the site's key, are said above):
@@ -240,6 +261,21 @@ export function explain(e, p) {
   if (e.name === 'TypeError' && typeof navigator !== 'undefined' && navigator.onLine === false) return 'This device is offline. Choose Retry once it is back online.';
   if (e.name === 'TypeError' && p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site) return 'Could not reach this site. Check your internet connection, then choose Retry.';
   if (e.name === 'TypeError') return `Could not reach ${P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;
+  // Any other 400 (those of a key, of a model that is gone and of the site's key are said above): the service refused the
+  // message itself, a picture too large or a part it cannot read, and says so in its words; one whose words name an MCP
+  // server could not reach a connector, which the person can check or turn off. Retry is all there is (errorKindOf). A
+  // 400 about the account (ACCOUNT_400) says to check the account, wherever it came; a request that is no message of
+  // the person (what) gets the service's words alone, with nothing about a message or an attachment.
+  if (e.status === 400) {
+    const said = saidOf(e), words = said ? `: ${withStop(said)}` : '.';
+    // A 400 about the credit balance (older Anthropic accounts answer so where others answer 402) is no fault of the
+    // message: it is said as the 402 of one's own key.
+    if (/credit balance/i.test(said)) return `Your ${P.name} account has no credit left. Add credit at ${P.name}, then choose Retry.`;
+    if (ACCOUNT_400.test(said)) return `${P.name} refused this for your account (error 400)${words} Check your ${P.name} account, then choose Retry.`;
+    if (what !== 'message') return `${P.name} refused it (error 400)${words}`;
+    if (/\bMCP server\b/i.test(said)) return `${P.name} could not reach a connector. Check its address in Settings › Tools › Connectors, or turn it off, then choose Retry. (${said})`;
+    return `${P.name} refused this message (error 400)${words} Change the message or remove an attachment, then choose Retry.`;
+  }
   return e.message || 'Something went wrong. Choose Retry to send the message again.';
 }
 // What the person can do about an error that explain() wrote, read from its text: 'key' (the key of the service),

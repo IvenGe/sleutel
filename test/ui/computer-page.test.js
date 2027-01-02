@@ -1270,4 +1270,32 @@ test('Look for agent programs that could not ask the sandbox computer says why i
   }
 });
 
+// IMPROVE5 note (14), n9 of IMPROVE4 step 5: after a Look for agent programs that could not ask the sandbox computer,
+// nothing was looked at, so the heading gives no count, as before any look: 'Agent programs'. A look that answered shows
+// its count as before. Seen failing before the cure: the heading read 'Agent programs (0)' after the 502 (the probe
+// count-nit of improve4-5 recheck-2 saw the same).
+test('after a look for agent programs that could not ask the sandbox computer, the heading gives no count', async () => {
+  const NGINX = { status: 502, contentType: 'text/html', body: '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>' };
+  await S(() => { const sl = window.__sl; sl.S.sandbox.on = true; sl.saveSettings(); sl.renderModes(); });
+  const lookWith = async answer => {
+    await page.route('**/api/sandbox/run', r => r.fulfill(answer));
+    try {
+      await computer();
+      await page.click('#agentsDetect');
+      await page.waitForFunction(() => { const n = document.querySelector('#agentsFound'); return !!n.textContent && !/^Looking/.test(n.textContent); });
+      return [await page.textContent('#ss-setAgents'), await page.textContent('#agentsFound')];
+    } finally { await page.unroute('**/api/sandbox/run'); await closeSettings(); }
+  };
+  try {
+    assert.deepEqual(await lookWith(NGINX), ['Agent programs', 'The sandbox computer could not be asked. The Sleutel server did not answer properly (error 502). Try again in a moment.']);
+    // A look that answered gives its count, also right after a failed one; a failed look after it takes the count away again.
+    assert.deepEqual(await lookWith({ status: 200, contentType: 'application/json', body: JSON.stringify({ stdout: '', stderr: '', exit: 0 }) }),
+      ['Agent programs (0)', 'Found no agent program on the sandbox computer.']);
+    assert.deepEqual((await lookWith(NGINX))[0], 'Agent programs');
+  } finally {
+    await S(() => { const sl = window.__sl; sl.S.sandbox.on = false; sl.saveSettings(); sl.renderModes(); });
+    await closeSettings();
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
