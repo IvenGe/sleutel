@@ -29,7 +29,14 @@ new MutationObserver(records => {
     const d = r.target; if (d.tagName !== 'DIALOG') continue;
     const at = opened.indexOf(d); if (at >= 0) opened.splice(at, 1);
     if (d.open) opened.push(d);
-    if (d.open && d.id === 'unlock') { endUndo(); dropAction(); if (T) { clearTimeout(toastT); T.classList.remove('is-on', 'is-act', 'is-stay', 'is-undo'); T.replaceChildren(); } }
+    // The passphrase asked: a toast that offers a step (toastAction, such as the one naming the chat whose reply is being
+    // written) goes, its words too, as the rest of the page is hidden; a plain notice (Key not saved) stays to be read.
+    if (d.open && d.id === 'unlock') {
+      endUndo();
+      const offered = !!T && T.classList.contains('is-act');
+      dropAction();
+      if (offered) { clearTimeout(toastT); T.classList.remove('is-on', 'is-act', 'is-stay', 'is-undo'); T.replaceChildren(); }
+    }
   }
   place();
 }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
