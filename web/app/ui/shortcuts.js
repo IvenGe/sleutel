@@ -122,8 +122,9 @@ function onKey(e) {
   }
   else if (mod && e.key === '/' && !dlg) { e.preventDefault(); openShortcuts(); }
   else if (e.key === '?' && !mod && !typing(e.target) && !dlg) { e.preventDefault(); openShortcuts(); }
-  // Esc stops a reply from the message box, and from the Stop above a discussion, whose title says so.
-  else if (e.key === 'Escape' && (e.target === $('input') || isStop(e.target)) && app.streaming && !listOpen() && !dlg && !menuEl) {
+  // Esc stops a reply from the message box, and from the Stop above a discussion, whose title says so: the reply of the
+  // chat that is open (core/app.js replyHere), never one that is being written in another chat.
+  else if (e.key === 'Escape' && (e.target === $('input') || isStop(e.target)) && app.streaming && app.streaming.chatId === app.currentId && !listOpen() && !dlg && !menuEl) {
     e.preventDefault(); app.streaming.controller.abort();
   }
 }

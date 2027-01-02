@@ -1,7 +1,7 @@
 // The message box: its height, the send button, and the files waiting to be sent or still being read.
 import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
-import { app } from '../core/app.js';
+import { app, replyHere } from '../core/app.js';
 import { letGo } from '../core/stored.js';
 import { LSK } from '../core/storage.js';
 import { boxChanged, follow, setRepaint } from './drafts.js';
@@ -17,10 +17,11 @@ export const readingHere = () => app.reading.some(e => e.list === app.pendingFil
 // A Send with nothing to send (an empty box, or a file still being read) is marked aria-disabled, never disabled: a
 // disabled button lets go of the focus, which then fell to the page each time a reply ended (Send is Stop while it is
 // written). It keeps the focus and Tab's place; a click on it sends nothing (ui/events.js sendOff), and it looks as the
-// disabled Send looked (index.html, improve4).
+// disabled Send looked (index.html, improve4). Send is Stop reply only in the chat whose reply is being written: in
+// another chat it is Send message, with the same rules (chat/send.js submit says there where the reply is written).
 export const sendOff = () => $('send').getAttribute('aria-disabled') === 'true';
 export function syncSend() {
-  const b = $('send'), busy = !!app.streaming, reading = !busy && readingHere();
+  const b = $('send'), busy = replyHere(), reading = !busy && readingHere();
   b.innerHTML = busy ? I.stop : I.up;
   b.setAttribute('aria-label', busy ? 'Stop reply' : 'Send message'); b.title = busy ? 'Stop reply' : reading ? 'The files are still being read' : 'Send message';
   b.disabled = false;

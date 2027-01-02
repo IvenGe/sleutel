@@ -2,7 +2,7 @@
 import { $, uid } from '../core/dom.js';
 import { emit, on } from '../core/events.js';
 import { capEffort, goesTo, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
-import { app, holdChat } from '../core/app.js';
+import { app, holdChat, replyHere } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { answerOf, current, plainText, projectById } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
@@ -77,16 +77,28 @@ export async function mayGoOut(text) { const what = holdsSecret(text); return !w
 // A message of its own for submit: { text, files }, files being blocks (features/python.js sends the result of a run so).
 // The click of Send hands submit its event, which is none.
 const givenOf = g => !!g && typeof g === 'object' && !(typeof Event !== 'undefined' && g instanceof Event) && (typeof g.text === 'string' || Array.isArray(g.files)) ? g : null;
+// What is said when a message is to go while a reply is being written in another chat: given the id of that chat and
+// its name (null for a chat the list does not show, a private one). ui/events.js hands it over as it wires the message
+// box: a toast with a step that opens that chat.
+let elsewhere = () => {};
+export function setElsewhere(fn) { if (typeof fn === 'function') elsewhere = fn; }
 // Sends what the message box holds, or, given { text, files }, that text and those blocks instead: the box, its draft
 // (ui/drafts.js) and the files waiting in it (app.pendingFiles) then stay as they are, and after a question only a reply
 // that started meanwhile stops it. The rest is as for the box: the checks of the service and the model, the questions
 // about a saved password or key and about the budget, a new chat when none is open, the files kept on the server, then
-// the work plan or the reply.
+// the work plan or the reply. A reply is written in its own chat: Send while it is written stops it there, and in
+// another chat stops nothing and sends nothing; the box, its draft and its files stay, and it is said where the reply
+// is being written.
 export async function submit(given) {
-  if (app.streaming) { app.streaming.controller.abort(); return; }
+  if (replyHere()) { app.streaming.controller.abort(); return; }
   const own = givenOf(given), input = $('input'), text = own ? String(own.text || '').trim() : input.value.trim();
   const files = own ? (Array.isArray(own.files) ? own.files : []).filter(b => b && typeof b === 'object') : null;
   if (!text && !(own ? files.length : app.pendingFiles.length)) return;
+  if (app.streaming) {
+    const id = app.streaming.chatId, c = app.chats.find(x => x.id === id);
+    elsewhere(id, c && !c.private ? c.title : null);
+    return;
+  }
   if (!ready(S.provider)) { openKeyFor(S.provider); return; }
   if (!S.model) { toast(noModelText(S.provider)); return; }
   // Whether what is to go changed while a question waited: a reply started meanwhile, or (for the box) its text changed.

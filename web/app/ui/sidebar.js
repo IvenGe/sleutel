@@ -231,12 +231,20 @@ function chatItem(c, typed) {
   return row;
 }
 // A chat whose command waits for Run or Skip says so under its name, wherever it is in the list (app.waiting, kept by
-// sandbox/tool.js). The line is added after the search has marked the name, which writes the name anew.
+// sandbox/tool.js). The line is added after the search has marked the name, which writes the name anew. A chat whose
+// reply (or work plan) is being written says 'Writing…' there in the same way, unless it waits for an OK, which says
+// more: a reply goes on in its own chat while another one is open (app.streaming), and the list is drawn again when it
+// starts and when it ends (chat/send.js, features/plan.js renderAll). Its line is no mark of a wait (.chat-wait).
 function markWaiting(row, c) {
   const link = row.querySelector('.chat-link');
-  if (!link || !app.waiting.has(c.id)) return row;
-  const w = el('span', 'chat-wait'); w.textContent = 'Waits for your OK';
-  row.classList.add('is-waiting'); link.appendChild(w);
+  if (!link) return row;
+  if (app.waiting.has(c.id)) {
+    const w = el('span', 'chat-wait'); w.textContent = 'Waits for your OK';
+    row.classList.add('is-waiting'); link.appendChild(w);
+  } else if (app.streaming && app.streaming.chatId === c.id) {
+    const w = el('span', 'chat-writing'); w.textContent = 'Writing…';
+    row.classList.add('is-writing'); link.appendChild(w);
+  }
   return row;
 }
 

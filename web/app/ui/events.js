@@ -1,20 +1,20 @@
 // What happens when buttons are pressed: the wiring of the general page.
 import { $, el } from '../core/dom.js';
 import { emit, on } from '../core/events.js';
-import { app } from '../core/app.js';
+import { app, replyHere } from '../core/app.js';
 import { saveChats } from '../core/save.js';
 import { LSK } from '../core/storage.js';
 import { S } from '../core/settings.js';
 import { secretIn } from '../core/passwords.js';
 import { SYNC } from '../core/sync.js';
 import { filesGoWith } from '../core/stored.js';
-import { confirmDialog, toast } from './toast.js';
+import { confirmDialog, toast, toastAction } from './toast.js';
 import { closeMenu } from './menu.js';
 import { setSide } from './theme.js';
-import { submit } from '../chat/send.js';
+import { setElsewhere, submit } from '../chat/send.js';
 import { searchSoon } from './sidebar.js';
 import { paintJump } from './thread.js';
-import { newChat, renderAll } from './navigation.js';
+import { newChat, openChat, renderAll } from './navigation.js';
 import { addFiles } from './attachments.js';
 import { autosize, coarse, enterSends, linesOf, paintEnter, readingHere, sendOff } from './composer.js';
 import { kb, PLAIN_PASTE } from './shortcuts.js';
@@ -156,7 +156,13 @@ function accountRows() {
 // Enter sends where this device says so (ui/composer.js enterSends: on a computer, unless chosen otherwise), and makes a
 // new line as the browser does elsewhere (a phone); Ctrl+Enter (⌘Enter on a Mac) always sends, Shift+Enter never. A list
 // that takes Enter in the box (the / list, features/prompts.js) has it before this: it listens first, and captures.
+// While a reply is being written in the chat that is open, Enter does nothing (Send is Stop reply); while one is being
+// written in another chat, Enter and Send go to submit, which sends nothing then and says so here: where the reply is
+// being written, with a step that opens that chat (a chat the list does not show, a private one, is another chat).
+const writtenIn = title => title ? `“${title}”` : 'another chat';
 function wireComposer() {
+  setElsewhere((id, title) => toastAction(`A reply is being written in ${writtenIn(title)}. Send this once it is done.`, 'Open it',
+    () => { if (app.chats.some(c => c.id === id)) openChat(id); }));
   // The browser does not put back what the box held when Back returns to this page (a share into an open Sleutel is a page
   // load of its own): that would cover the draft the box was filled with (ui/drafts.js), and the next key write it over.
   // Only while the page loads, as the browser puts the old text back by then: kept on, Chrome on Android tells the
@@ -170,7 +176,7 @@ function wireComposer() {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
     if (!enterSends() && !e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
-    if (app.streaming) return;
+    if (replyHere()) return;
     if (readingHere()) { toast('The files are still being read. Send the message once they are there.'); return; }
     submit();
   });
@@ -184,8 +190,8 @@ function wireComposer() {
   });
   input.addEventListener('paste', pasted);
   // An empty Send (ui/composer.js syncSend marks it aria-disabled) keeps the focus, and a click on it sends nothing,
-  // nor while a file of the message is being read. While a reply is written it is Stop.
-  $('send').addEventListener('click', () => { if (!app.streaming && (sendOff() || readingHere())) return; submit(); });
+  // nor while a file of the message is being read. While a reply is written in this chat it is Stop.
+  $('send').addEventListener('click', () => { if (!replyHere() && (sendOff() || readingHere())) return; submit(); });
   $('attach').addEventListener('click', openPlusMenu);
   $('file').addEventListener('change', e => { addFiles([...e.target.files]); e.target.value = ''; });
 }

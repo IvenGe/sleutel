@@ -28,6 +28,10 @@ export const app = {
 // holdsBack). What another device wrote of a busy chat waits
 // (core/sync.js), so that nothing takes the place of the chat that is being worked on.
 export const chatBusy = id => (!!app.streaming && app.streaming.chatId === id) || [...app.busy].some(b => b.id === id);
+// Whether the reply being written (app.streaming: a reply, or a work plan being made) is one of the chat that is open. A
+// reply is written in its own chat: Send, Enter and Esc stop it only there (ui/composer.js, ui/events.js, ui/shortcuts.js,
+// chat/send.js submit); in another chat they leave it alone.
+export const replyHere = () => !!app.streaming && app.streaming.chatId === app.currentId;
 // Holds the chat with this id for one reason, and gives the function that lets it go (once; again does nothing). When the
 // last reason of the chat ends, 'chat-idle' is told with its id: what waited for it is taken in then (core/sync.js). The
 // end of a reply needs no word of its own: it saves the chat, which plans a round of sync anyway.
