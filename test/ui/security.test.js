@@ -741,6 +741,48 @@ test('on a touch screen the fold under the rows of Encryption is 40px high, as t
   } finally { await ctx.close(); }
 });
 
+// IMPROVE5 g5 (note 26, the review of 0cd4726 gui-5): after a passphrase that does not unlock, a click on Unlock left the
+// focus on nothing (BODY), and after Enter the wrong words stayed with the cursor at their end: a keyboard user had to
+// find the field and clear it first. Now the field that was wrong has the focus and its text is selected, so the next try
+// is typed over it, with the error line of today (a role=alert, heard once as before; the field names no description).
+// The field of the new passphrase is the one for 'That passphrase is not the one set on the other device.'.
+test('a wrong passphrase in the unlock dialog leaves the focus in the field that was wrong, with its text selected', async () => {
+  const WRONG = 'That passphrase does not unlock the vault.', WRONG_NEW = 'That passphrase is not the one set on the other device.';
+  const state = () => ui.page.evaluate(() => {
+    const a = document.activeElement, f = a && /^ulPass2?$/.test(a.id) ? a : null;
+    return { focus: a && (a.id || a.tagName), err: document.getElementById('ulErr').textContent, selected: f ? [f.selectionStart, f.selectionEnd, f.value.length] : null };
+  });
+  const said = () => ui.page.waitForFunction(() => document.getElementById('ulErr').textContent.length > 0, null, { timeout: 20000 });
+  const clear = () => ui.page.evaluate(() => { document.getElementById('ulErr').textContent = ''; });
+  await security(ui); await press(ui, 'Lock now');
+  await ui.page.waitForSelector('#unlock[open]');
+  // Unlock clicked.
+  await ui.page.fill('#ulPass', 'wrong words');
+  await ui.page.click('#ulGo');
+  await said(); await sleep(200);
+  assert.deepEqual(await state(), { focus: 'ulPass', err: WRONG, selected: [0, 11, 11] });
+  assert.deepEqual(await ui.page.evaluate(() => [document.getElementById('ulErr').getAttribute('role'), document.getElementById('ulPass').getAttribute('aria-describedby')]), ['alert', null], 'heard once, as before');
+  await ui.page.keyboard.type('x');
+  assert.equal(await ui.page.inputValue('#ulPass'), 'x', 'what is typed next takes the place of the wrong words');
+  // Enter in the field.
+  await ui.page.fill('#ulPass', 'wrong again'); await clear();
+  await ui.page.focus('#ulPass'); await ui.page.keyboard.press('Enter');
+  await said(); await sleep(200);
+  assert.deepEqual(await state(), { focus: 'ulPass', err: WRONG, selected: [0, 11, 11] });
+  // The question of both passphrases (changed on another device while this one was locked): a wrong new one leaves the
+  // focus in the field of the new one.
+  await ui.sl(async () => (await import('/app/ui/lock.js')).showUnlock({ action: 'ask-both', lock: window.__sl.S.lock }));
+  await ui.page.waitForSelector('#ulPass2', { state: 'visible' });
+  await ui.page.fill('#ulPass', PASS); await ui.page.fill('#ulPass2', 'not the new one');
+  await ui.page.click('#ulGo');
+  await said(); await sleep(200);
+  assert.deepEqual(await state(), { focus: 'ulPass2', err: WRONG_NEW, selected: [0, 15, 15] });
+  // Back to the plain question, and unlocked.
+  await ui.sl(async () => (await import('/app/ui/lock.js')).showUnlock());
+  await ui.page.waitForSelector('#ulPass2', { state: 'hidden' });
+  await unlock(ui);
+});
+
 test('the pages logged no errors', () => {
   const real = l => l.filter(e => !/Failed to load resource/.test(e));
   assert.deepEqual(real(ui.errors), []);
