@@ -254,9 +254,12 @@ setBlockDrawers([imageBlock]);                  // the blocks of a reply that ar
 setBlockKinds([canvasBlock, pythonBlock, visualBlock]);       // what is added to the other blocks, in the order they get their turn
 setQuestionClasses([planStepClass, continueClass]);            // what marks a question as one of a kind: a step of a plan, the question of Continue
 setQuestionFiles(questionFiles);                // the files sent with a question: a picture opens whole, another file downloads
+// Edit reply is not offered under the reply to a step of a work plan (features/plan.js marks the question of a step):
+// the plan reads that reply to settle the step.
+const unlessStepReply = entry => ctx => !(ctx.i > 0 && planStepClass(ctx.chat.messages[ctx.i - 1] || {})) && entry(ctx);
 setMessageActions({                             // the row under a message, left to right
   user: [copyMessage, unlessPlanStep(editQuestion), promptButton, branchBefore, deleteMessage, versionSwitch],
-  assistant: [versionSwitch, copyReply, editReplyButton, speakButton, canvasButton, downloadFiles, downloadReply, shareReplyButton, branchFrom, retryReply, askCloud, deleteMessage, editedNote, usageNote],
+  assistant: [versionSwitch, copyReply, unlessStepReply(editReplyButton), speakButton, canvasButton, downloadFiles, downloadReply, shareReplyButton, branchFrom, retryReply, askCloud, deleteMessage, editedNote, usageNote],
 });
 setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, continuePart, sandboxFilesPart, refusalNote]);       // under the text of a reply, top to bottom
 setReplyAfter([comparePart]);                   // after the row of buttons under a reply: the answers of other models, with buttons of their own

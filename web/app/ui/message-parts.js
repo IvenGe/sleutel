@@ -168,10 +168,11 @@ export const retryReply = ({ chat, m, isLast }) => isLast && actButton({ icon: I
   ...((m.steps || []).some(ranCommand) ? { title: RETRY_AGAIN, label: RETRY_AGAIN } : {}) });
 // Edit reply (ideas-5), under the last reply of a chat: the person puts their own version of it in its place
 // (ui/versions.js editReply), and the next message sends that one. None under a reply that is being written, nor while a
-// reply is written in any chat (the box would stand in the way of it), nor under a reply without text, the reply to a
-// step of a work plan (the plan reads it to settle the step), or in a chat that is still being fetched from the server.
+// reply is written in any chat (the box would stand in the way of it), nor under a reply without text, or in a chat that
+// is still being fetched from the server. (main.js leaves it out under the reply to a step of a work plan: the plan reads
+// that reply to settle the step.)
 export const editReplyButton = ({ chat, m, i, isLast, box }) => isLast && !m.pending && !app.streaming && !chat._slim
-  && !!answerOf(m).trim() && !(i > 0 && chat.messages[i - 1] && chat.messages[i - 1].planStep)
+  && !!answerOf(m).trim()
   && actButton({ icon: I.pen, title: 'Edit this reply: the next message sends your version', label: 'Edit reply', run: () => editReply(chat, i, box) });
 // 'Edited by you' under a reply the person edited (chat/versions.js editedReply), before the note of what it took.
 export function editedNote({ m }) {
