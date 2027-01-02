@@ -49,6 +49,8 @@ test('the buttons under a question and under a reply, left to right', async () =
     'button.act | title=Read aloud | label=Read aloud',
     'button.act | title=Open in canvas | label=Open in canvas',
     'button.act | popup=menu | text=Download reply',
+    // Changed on purpose by IMPROVE5 (note 7): Share this reply, after Download reply.
+    'button.act.act-share | title=Share this reply: a link to your question and this reply only | label=Share this reply',
     'button.act | title=Branch: continue from this reply in a new chat | label=Branch from here',
     'button.act | text=Retry',
     'button.act.msg-del | title=Delete this reply | label=Delete reply',
@@ -67,7 +69,7 @@ test('the buttons under a question and under a reply, left to right', async () =
   ]);
   const first = await contents(ui.page.locator('.msg-assistant').first().locator('.msg-actions'));
   assert.deepEqual(first.map(x => x.startsWith('span') ? x.split(' | ')[0] : x.split(' | ')[1]),
-    ['title=Copy reply', 'title=Read aloud', 'title=Open in canvas', 'popup=menu', 'title=Branch: continue from this reply in a new chat', 'title=Delete this reply', 'span.usage']);
+    ['title=Copy reply', 'title=Read aloud', 'title=Open in canvas', 'popup=menu', 'title=Share this reply: a link to your question and this reply only', 'title=Branch: continue from this reply in a new chat', 'title=Delete this reply', 'span.usage']);      // Share this reply: on purpose by IMPROVE5 (note 7)
 });
 
 test('the blocks of a finished reply: their buttons, and the blocks that are shown as something else', async () => {
@@ -164,7 +166,8 @@ test('what stands under a reply, top to bottom, and the switch between versions'
   assert.deepEqual((await contents(q2.locator('.msg-actions'))).map(x => x.split(' | ')[1]), ['title=Copy message', 'title=Save as a / prompt', 'title=Branch: new chat with everything before this message, ready to edit',
     'title=Delete this message and its reply']);
   const row2 = await contents(r2.locator('.msg-actions'));
-  assert.deepEqual(row2.slice(5, 7), ['button.act | text=Retry', 'button.act | title=Not good enough? Send this question to the cloud model | text=Ask Claude Haiku 5.5 instead']);
+  // Changed on purpose by IMPROVE5 (note 7): Share this reply stands before Branch from here, so these are one place later.
+  assert.deepEqual(row2.slice(6, 8), ['button.act | text=Retry', 'button.act | title=Not good enough? Send this question to the cloud model | text=Ask Claude Haiku 5.5 instead']);
   assert.match(row2.at(-1), /^span\.usage \| text=.*on your computer, free$/);
   assert.deepEqual(ui.errors.filter(e => e.startsWith('PAGE ERROR')), [], 'nothing that was drawn in this file threw');
 });

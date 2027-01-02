@@ -810,3 +810,183 @@ test('coming back online while an ask of the list is still failing asks once mor
     assert.equal(asked, 3);
   } finally { if (slow) slow(); await page.unroute('**/api/shares', gate); }
 });
+
+// IMPROVE5 note 7 (ideas-3): Share this reply, under a reply, makes a link to that reply and the question nearest before
+// it, and to nothing else of the chat. Before it, the only way to share was the whole chat (Share link in the chat's
+// menu): the buttons under a reply had no share (the review's PROBE-C: Copy reply, Read aloud, Open in canvas, Download
+// reply, Branch from here, Retry, Delete reply), and the only dialog said 'a copy of this chat' (PROBE-G). The copy, its
+// line in the list and the POST say part: true; Settings › Data controls › Shared links names the row 'One reply · ' with
+// Copy link and Stop sharing and no Update link; Stop sharing from the chat's menu stops it with the chat's other links.
+const twoTurns = (id, title) => ({ ...chat(id, title), messages: [
+  { role: 'user', content: [{ type: 'text', text: 'What grows in shade?' }] },
+  { role: 'assistant', content: [{ type: 'text', text: 'Ferns and hostas grow in shade.' }], provider: 'anthropic', model: 'claude-sonnet-5' },
+  { role: 'user', content: [{ type: 'text', text: 'And my neighbour, second question?' }] },
+  { role: 'assistant', content: [{ type: 'text', text: 'private answer two' }], provider: 'anthropic', model: 'claude-sonnet-5' }] });
+const shareReplyOf = (k, p = page) => p.locator('#thread .msg-assistant').nth(k).locator('button[aria-label="Share this reply"]');
+// Changed on purpose by the fix round of IMPROVE5 step 2: the page of the link shows the chat's title (in its head and
+// in the title of the tab, which link previews show), and the question says so.
+const ABOUT_REPLY = 'Anyone with the link can read your question and this reply under the chat\'s title “Shade garden”, nothing else of the chat (file names, no file contents). You can stop sharing at any time.';
+test('Share this reply shares the question and that reply, nothing else of the chat, and its link is listed as one reply', async () => {
+  await put(twoTurns('c-shade', 'Shade garden'));
+  await ui.sl(id => window.__sl.openChat(id), 'c-shade');
+  await seen('the two replies', () => document.querySelectorAll('#thread .msg-assistant').length === 2);
+  for (const k of [0, 1]) {
+    const b = shareReplyOf(k);
+    assert.equal(await b.count(), 1, `reply ${k + 1} has Share this reply`);
+    assert.equal(await b.getAttribute('title'), 'Share this reply: a link to your question and this reply only');
+  }
+  // In the row, after Download reply.
+  const row = await page.locator('#thread .msg-assistant').first().locator('.msg-actions button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label') || b.textContent.trim()));
+  assert.equal(row[row.indexOf('Download reply') + 1], 'Share this reply', row.join(', '));
+  await shareReplyOf(0).click(); await page.waitForSelector('#editor[open]');
+  assert.deepEqual(await question(), { title: 'Share this reply?', text: ABOUT_REPLY, label: 'Link works for', ttl: TTL, picked: 'A week', yes: 'Create link' });
+  let body = null;
+  const seeBody = r => { if (r.request().method() === 'POST') body = r.request().postDataJSON(); return r.fallback(); };
+  await page.route('**/api/share', seeBody);
+  let made;
+  try { made = await (await createLink()).json(); await toast(/^Link copied\. Anyone with it can read this question and its reply\.$/); } finally { await page.unroute('**/api/share', seeBody); }
+  assert.deepEqual(body.chat.messages.map(m => [m.role, m.text]), [['user', 'What grows in shade?'], ['assistant', 'Ferns and hostas grow in shade.']]);
+  assert.deepEqual([body.chat.id, body.chat.title, body.before, body.part, body.ttl], ['c-shade', 'Shade garden', 0, true, 'week']);
+  assert.equal(/private answer two|second question/.test(JSON.stringify(body)), false, 'nothing else of the chat goes to the server');
+  // The server keeps the mark, on the copy and the line; the page of the link says it is one reply, and shows no more.
+  assert.equal(JSON.parse(fs.readFileSync(copyFile(made.id), 'utf8')).part, true);
+  assert.deepEqual((await links()).filter(x => x.chatId === 'c-shade').map(x => [x.id, x.part]), [[made.id, true]]);
+  const html = await (await fetch(app.url + 'share/' + made.id)).text();
+  assert.ok(html.includes('One reply from a chat.') && html.includes('Ferns and hostas grow in shade.'), html.slice(0, 300));
+  assert.equal(/private answer two|second question/.test(html), false);
+  // Settings › Data controls › Shared links: the chat's title, 'One reply · ' before the detail of today, Copy link and
+  // Stop sharing, and no Update link (no ⋯).
+  // Changed on purpose by the fix round of IMPROVE5 step 2: the row names the reply it shares by the first words of its
+  // question, and its buttons say they act on one reply of the chat.
+  assert.match(await lineOf('Shade garden'), new RegExp(`^One reply · “What grows in shade\\?” · shared on ${await today()} · ends .+ at \\d\\d:\\d\\d · last opened .+ at \\d\\d:\\d\\d · https?:\\/\\/.+\\/share\\/${made.id}$`));
+  const r = named('Shade garden');
+  assert.deepEqual(await r.locator('button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label') || b.textContent.trim())),
+    ['Copy link to one reply of Shade garden, “What grows in shade?”', 'Stop sharing one reply of Shade garden, “What grows in shade?”']);
+  assert.equal(await page.locator('#setShares [aria-label="Options for Shade garden"]').count(), 0, 'no Update link');
+  await closeSettings();
+  // The chat's menu counts it, and its Stop sharing stops it.
+  assert.deepEqual(await sharing('c-shade'), { menu: ['Share link', 'Stop sharing'], note: 'Its shared link stops working too.' });
+  await menu('Shade garden', 'Stop sharing'); await page.waitForSelector('#confirm[open]');
+  assert.equal((await asked()).text, 'The link stops working. The chat stays.');
+  await page.click('#cfYes'); await toast(/^Sharing stopped\./);
+  assert.deepEqual((await links()).filter(x => x.chatId === 'c-shade'), []);
+  assert.equal((await fetch(app.url + 'share/' + made.id)).status, 404);
+});
+
+// A private chat never shows the button (nothing of it goes to the server), nor does a page without a Sleutel server: the
+// chat's menu says so there, and the button is not there to press.
+test('a private chat, and a page without a server, have no Share this reply', async () => {
+  await ui.sl(() => { const sl = window.__sl, c = { id: 'c-hidden', title: 'Hidden', private: true, pinned: false, createdAt: Date.now(), updatedAt: Date.now(),
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Only here?' }] }, { role: 'assistant', content: [{ type: 'text', text: 'Only here.' }], provider: 'anthropic', model: 'claude-sonnet-5' }] };
+  sl.app.chats.unshift(c); sl.openChat(c.id); });
+  await seen('the private reply', () => /Only here\./.test((document.querySelector('#thread .msg-assistant') || {}).textContent || ''));
+  assert.equal(await page.locator('#thread .msg-actions').count() > 0, true);
+  assert.equal(await shareReplyOf(0).count(), 0, 'no Share this reply in a private chat');
+  await ui.sl(async () => { const sl = window.__sl; sl.app.chats = sl.app.chats.filter(c => c.id !== 'c-hidden'); sl.app.currentId = null; sl.renderAll(); });
+  await put(twoTurns('c-sun', 'Sun garden'));
+  await ui.sl(id => window.__sl.openChat(id), 'c-sun');
+  await seen('the two replies', () => document.querySelectorAll('#thread .msg-assistant').length === 2);
+  try {
+    // A page without a server (as one opened from a file, or whose account never signed in). The conversation is drawn
+    // anew from scratch (renderAll keeps a message that did not change).
+    await ui.sl(async () => { const { SYNC } = await import('/app/core/sync.js'); SYNC.wasOn = SYNC.on; SYNC.on = () => false; (await import('/app/ui/thread.js')).renderThread(); });
+    assert.equal(await shareReplyOf(0).filter({ visible: true }).count(), 0, 'no Share this reply without a server');
+  } finally {
+    // Sync comes on after the conversation was drawn, as at every load (core/sync.js init asks /api/me first): the reply
+    // drawn before keeps its place (renderThread({ keep: true })), and its Share this reply shows once sync says so.
+    await ui.sl(async () => { const { SYNC } = await import('/app/core/sync.js'), { emit } = await import('/app/core/events.js'); SYNC.on = SYNC.wasOn; delete SYNC.wasOn; emit('sync-state-changed', 'ok', Date.now()); });
+  }
+  assert.equal(await shareReplyOf(0).filter({ visible: true }).count(), 1, 'with the server there, it shows');
+});
+
+// The fix round of IMPROVE5 step 2 (the review's person lens): under the rest of a reply that Continue went on with, Share
+// this reply shared Sleutel's own instruction ('Continue your reply from exactly where it stopped. ...') as 'your
+// question' and only the second part of the answer, leaving out the person's question and the start of the reply. The
+// parts of a continued reply are joined, and the question is the person's own, before its first part.
+const CONT = 'Continue your reply from exactly where it stopped. Do not repeat what you already wrote.';
+test('Share this reply under the rest of a continued reply shares the whole reply and the person\'s own question', async () => {
+  await put({ ...chat('c-fox', 'Long story'), messages: [
+    { role: 'user', content: [{ type: 'text', text: 'Tell me a long story about a fox.' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Once upon a time a fox' }], provider: 'anthropic', model: 'claude-sonnet-5', stopReason: 'max_tokens' },
+    { role: 'user', cont: true, content: [{ type: 'text', text: CONT }] },
+    { role: 'assistant', content: [{ type: 'text', text: ' walked into the woods and was happy.' }], provider: 'anthropic', model: 'claude-sonnet-5' }] });
+  await ui.sl(id => window.__sl.openChat(id), 'c-fox');
+  await seen('the two parts of the reply', () => document.querySelectorAll('#thread .msg-assistant').length === 2);
+  await shareReplyOf(1).click(); await page.waitForSelector('#editor[open]');
+  assert.equal((await question()).text, 'Anyone with the link can read your question and this reply under the chat\'s title “Long story”, nothing else of the chat (file names, no file contents). You can stop sharing at any time.');
+  let body = null;
+  const seeBody = r => { if (r.request().method() === 'POST') body = r.request().postDataJSON(); return r.fallback(); };
+  await page.route('**/api/share', seeBody);
+  let made;
+  try { made = await (await createLink()).json(); await toast(/^Link copied\. Anyone with it can read this question and its reply\.$/); } finally { await page.unroute('**/api/share', seeBody); }
+  assert.deepEqual(body.chat.messages.map(m => [m.role, m.text]), [['user', 'Tell me a long story about a fox.'], ['assistant', 'Once upon a time a fox walked into the woods and was happy.']]);
+  const html = await (await fetch(app.url + 'share/' + made.id)).text();
+  assert.ok(html.includes('Tell me a long story about a fox.') && html.includes('Once upon a time a fox walked into the woods and was happy.'), html.slice(html.indexOf('<main>'), html.indexOf('<main>') + 400));
+  assert.equal(html.includes('Continue your reply'), false, 'Sleutel\'s own instruction is not in the copy');
+  await ui.sl(async id => window.__sl.sync.api('DELETE', '/share/' + id, {}), made.id);
+});
+
+// The fix round of IMPROVE5 step 2 (the review's person lens): several replies shared from one chat were rows of the same
+// name, detail and buttons in Shared links. Each row names the reply by the first words of its question, and its buttons
+// say which reply they act on, so a reader hears which link Copy link or Stop sharing takes.
+test('the links of several replies of one chat are told apart in Shared links', async () => {
+  await put(twoTurns('c-two', 'Two replies'));
+  await ui.sl(id => window.__sl.openChat(id), 'c-two');
+  await seen('the two replies', () => document.querySelectorAll('#thread .msg-assistant').length === 2);
+  const made = [];
+  for (const k of [0, 1]) {
+    await shareReplyOf(k).click(); await page.waitForSelector('#editor[open]');
+    made.push(await (await createLink()).json()); await toast(/^Link copied\. Anyone with it can read this question and its reply\.$/);
+  }
+  assert.deepEqual((await links()).filter(x => x.chatId === 'c-two').map(x => [x.id, x.label]), [[made[0].id, 'What grows in shade?'], [made[1].id, 'And my neighbour, second question?']]);
+  await ui.sl(() => window.__sl.openSettingsTab('data'));
+  await named('Two replies').first().waitFor();
+  const rows = await named('Two replies').evaluateAll(rs => rs.map(r => [r.querySelector('.pn-main > span').textContent.replace(/ · shared on .*/, ''), [...r.querySelectorAll('button')].map(b => b.getAttribute('aria-label'))]));
+  // The list shows the link made last first.
+  assert.deepEqual(rows, [
+    ['One reply · “And my neighbour, second question?”', ['Copy link to one reply of Two replies, “And my neighbour, second question?”', 'Stop sharing one reply of Two replies, “And my neighbour, second question?”']],
+    ['One reply · “What grows in shade?”', ['Copy link to one reply of Two replies, “What grows in shade?”', 'Stop sharing one reply of Two replies, “What grows in shade?”']]]);
+  // Stop sharing one of them stops that one only.
+  await page.click('#setShares button[aria-label="Stop sharing one reply of Two replies, “What grows in shade?”"]'); await page.waitForSelector('#confirm[open]');
+  await page.click('#cfYes'); await toast(/^Sharing stopped\./);
+  assert.deepEqual((await links()).filter(x => x.chatId === 'c-two').map(x => x.id), [made[1].id]);
+  await closeSettings();
+  await ui.sl(async id => window.__sl.sync.api('DELETE', '/share/' + id, {}), made[1].id);
+});
+
+// The fix round of IMPROVE5 step 2 (both lenses): a list whose line of a reply link lost its mark (the copy keeps it: the
+// server refuses the update of it) offered Update link, and the refusal was taken for a chat deleted on another device:
+// 'This chat was deleted on another device, so its link cannot be updated.', with the chat's links dropped from the list
+// and a pull. The server's own words are said, the links stay, and the row no longer offers Update link.
+test('Update link of a reply link that the list names without its mark says what the server said, and the links stay', async () => {
+  await put(twoTurns('c-mark', 'Lost mark'));
+  await ui.sl(id => window.__sl.openChat(id), 'c-mark');
+  await seen('the two replies', () => document.querySelectorAll('#thread .msg-assistant').length === 2);
+  await shareReplyOf(0).click(); await page.waitForSelector('#editor[open]');
+  const made = await (await createLink()).json(); await toast(/^Link copied/);
+  // The list as a page reads it that does not know the mark.
+  const strip = async r => { const res = await r.fetch(); const j = await res.json(); j.shares = j.shares.map(({ part, label, ...x }) => x); await r.fulfill({ response: res, json: j }); };
+  await page.route('**/api/shares', strip);
+  try {
+    await ui.sl(() => window.__sl.openSettingsTab('data'));
+    await page.locator('#setShares [aria-label="Options for Lost mark"]').waitFor();
+    let put409 = 0;
+    const seePut = r => { if (r.request().method() === 'PUT') put409++; return r.fallback(); };
+    await page.route('**/api/share/*', seePut);
+    try {
+      await rowOptions('Lost mark', 'Update link'); await page.waitForSelector('#confirm[open]');
+      await page.click('#cfYes');
+      await toast(/^This link shares one reply; make a new link for it instead\.$/);
+    } finally { await page.unroute('**/api/share/*', seePut); }
+    assert.equal(put409, 1);
+    assert.deepEqual(await ui.sl(async () => (await import('/app/features/shares.js')).shares.filter(x => x.chatId === 'c-mark').map(x => [x.id, x.part])), [[made.id, true]]);
+    assert.equal(await page.locator('#setShares [aria-label="Options for Lost mark"]').count(), 0, 'no Update link any more');
+    assert.equal(await named('Lost mark').count(), 1, 'the row stays');
+    assert.deepEqual((await links()).filter(x => x.chatId === 'c-mark').map(x => x.id), [made.id]);
+  } finally {
+    await page.unroute('**/api/shares', strip);
+    await closeSettings();
+    await ui.sl(async () => (await import('/app/features/shares.js')).loadShares());
+    await ui.sl(async id => window.__sl.sync.api('DELETE', '/share/' + id, {}), made.id);
+  }
+});

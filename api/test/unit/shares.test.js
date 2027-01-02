@@ -8,17 +8,21 @@ const { endedPage } = require('../../lib/sharepage');
 const { fakeClock, fakeFiles, fakeAccount, fakeRes, call } = require('./fakes');
 
 // AT: the moment of the clock when a test starts. A link that was given no lifetime lives a week (WEEK).
-const AT = Date.UTC(2026, 0, 15, 12), DAY = 864e5, WEEK = 7 * DAY;
+const AT = Date.UTC(2026, 0, 15, 12), DAY = 864e5, WEEK = 7 * DAY, MINUTE = 60e3;
 // dirs: the folders of the users, which the sweep goes through (accounts.dirs); the account in each is made as
 // accounts.at makes it.
 // queueFrom: from how many bytes the copy of a visit waits its turn behind the visits before it (a megabyte when not said).
+// keptPages: how many bytes of drawn pages are kept (64 MB when not said; 0 keeps none).
 // free, minFree: the free space of the disk (file-store.js free) and FILES_MIN_FREE_MB, for the floor of sync; without
 // them nothing is refused for room.
-function setup({ dirs = ['/users/ann', '/users/bob'], queueFrom, free, minFree } = {}) {
+function setup({ dirs = ['/users/ann', '/users/bob'], queueFrom, free, minFree, keptPages } = {}) {
   const clock = fakeClock(AT), files = fakeFiles(), logged = [];
   return { clock, files, logged, shares: createShares({ dir: '/data/shares', files, now: clock.now, log: (...a) => logged.push(a.join(' ')), dirs: () => dirs, at: dir => fakeAccount(files, dir), ...(queueFrom === undefined ? {} : { queueFrom }),
+    ...(keptPages === undefined ? {} : { keptPages }),
     ...(free === undefined ? {} : { free }), ...(minFree === undefined ? {} : { minFree }) }), account: (dir = '/users/ann') => fakeAccount(files, dir) };
 }
+// The ETag of a shared page: 22 letters, digits, - or _ between quotes (shares.js tagOf).
+const ETAG = /^"[A-Za-z0-9_-]{22}"$/;
 const chat = (more = {}) => ({ id: 'chat-1', title: 'Trip to Rome', messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'] }, { role: 'assistant', text: 'Try Da Enzo.', model: 'claude-x' }], ...more });
 // A visit of the public page: the page is made a message at a time (sharepage.js sharePageSoon), so a visit is awaited.
 const serve = async (shares, pathname) => { const res = fakeRes(); await shares.publicPage.serve(res, pathname); return res; };
@@ -202,7 +206,11 @@ test('the public page is under /share/ and shows the copy, to anyone, with heade
   for (const path of ['/share/' + id, '/share/' + id + '/']) {
     const res = await serve(shares, path);
     assert.equal(res.status, 200);
-    assert.deepEqual(res.headers, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
+    // Changed on purpose by IMPROVE5 (note 8): the page names the version of its copy (etag: a tag that tells nothing of
+    // the copy file itself, see 'the ETag of a page ...' below).
+    const { etag, ...rest } = res.headers;
+    assert.match(etag, ETAG);
+    assert.deepEqual(rest, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
       'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" });
     assert.ok(res.text.includes('<title>Trip to Rome · Sleutel</title>')); assert.ok(res.text.includes('Try Da Enzo.'));
   }
@@ -767,8 +775,9 @@ test('a link stopped, ended or swept while its page was drawn answers as it is t
 // API out of memory). The copy of a visit is read only once the page before it is answered; a visitor who left while
 // waiting is drawn nothing and its copy is not read; and a visit that fails does not hold up the ones after it.
 test('visits at the same moment are drawn one at a time, in the order they came, each copy read only once the page before is answered', async () => {
-  // Every copy waits its turn here, short as the copies of this test are.
-  const { shares, files, account } = setup({ queueFrom: 0 });
+  // Every copy waits its turn here, short as the copies of this test are. No page is kept (keptPages 0), so that every
+  // visit draws its page, as every visit did before IMPROVE5 (note 8): a page kept is answered without a turn.
+  const { shares, files, account } = setup({ queueFrom: 0, keptPages: 0 });
   const one = await make(shares, account, { c: long() }), two = await make(shares, account, { c: long() }), three = await make(shares, account, { c: long() });
   const name = f => [one, two, three].findIndex(r => f === `/data/shares/${r.id}.json`) + 1;
   const seen = [], read = files.readJson;
@@ -1206,4 +1215,253 @@ test('Update link keeps to the same rules and counts the page\'s before', async 
   assert.equal(copy.messages.length, 40); assert.equal(copy.left, 15);
   const v = await update(shares, account, r.id, { chat: numbered(30), before: 'many' });
   assert.deepEqual(v.body, { id: r.id, url: r.url, endsAt: AT + WEEK, updatedAt: AT + DAY });
+});
+
+/* ---- a link of one reply (IMPROVE5 note 7) ---- */
+
+// Share this reply (web/app/features/shares.js shareReplyButton) sends the question and the reply alone, with part: true.
+// The copy and its line in the list say so (part: true), GET /shares gives it, so that Settings says 'One reply' and offers
+// no Update link, and an update of such a link is refused with 409: Update link would put the whole chat under an address
+// that was given out for one reply. Only part === true counts; a link without it is made as before.
+const PART = 'This link shares one reply; make a new link for it instead.';
+const onePart = () => chat({ messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'] }, { role: 'assistant', text: 'Try Da Enzo.', model: 'claude-x' }] });
+test('a link of one reply keeps part on its copy and its line, GET /shares gives it, and it cannot be updated', async () => {
+  const { shares, files, account } = setup();
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: onePart(), before: 0, part: true, ttl: 'week' } });
+  assert.equal(r.status, 200);
+  // Changed on purpose by the fix round of IMPROVE5 step 2: the answer and the line name the first words of what the link
+  // shares (label), so that several links of one chat can be told apart in Settings.
+  assert.deepEqual(r.body, { id: r.body.id, url: '/share/' + r.body.id, endsAt: AT + WEEK, label: 'Where to eat?' });
+  assert.deepEqual(files.disk.get(`/data/shares/${r.body.id}.json`), { at: AT, endsAt: AT + WEEK, owner: 'ann', chatId: 'chat-1', part: true, chat: { title: 'Trip to Rome',
+    messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'], model: '' }, { role: 'assistant', text: 'Try Da Enzo.', files: [], model: 'claude-x' }] } });
+  const line = { id: r.body.id, title: 'Trip to Rome', chatId: 'chat-1', at: AT, endsAt: AT + WEEK, part: true, label: 'Where to eat?' };
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list, [line]);
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares, [line]);
+  // Update link of it: refused, and nothing on the disk changes.
+  const before = everything(files);
+  const u = await update(shares, account, r.body.id, { chat: later() });
+  assert.equal(u.status, 409); assert.deepEqual(u.body, { error: PART }); assert.equal(everything(files), before);
+  // Stop sharing and the delete of its chat take it back as any link.
+  assert.equal(shares.dropChat(account(), 'chat-1'), 1);
+  assert.equal(files.disk.has(`/data/shares/${r.body.id}.json`), false); assert.deepEqual(files.disk.get('/users/ann/shares.json').list, []);
+});
+
+test('only part: true makes a link of one reply; a link without it is made as before', async () => {
+  const { shares, files, account } = setup();
+  for (const part of [undefined, false, 'true', 1, {}, [true]]) {
+    const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat(), ...(part === undefined ? {} : { part }) } });
+    assert.equal(r.status, 200, JSON.stringify(part));
+    assert.equal(Object.hasOwn(files.disk.get(`/data/shares/${r.body.id}.json`), 'part'), false, JSON.stringify(part));
+    assert.equal(Object.hasOwn(files.disk.get('/users/ann/shares.json').list.at(-1), 'part'), false, JSON.stringify(part));
+    assert.equal(Object.hasOwn(files.disk.get('/users/ann/shares.json').list.at(-1), 'label'), false, 'only a link of one reply has a label');
+    assert.equal(Object.hasOwn(r.body, 'label'), false);
+    assert.equal((await update(shares, account, r.body.id, { chat: later() })).status, 200, 'an ordinary link is updated as before');
+  }
+});
+
+test('a link of one reply is refused an update also when only its copy says part, and its line made again from the copy keeps part', async () => {
+  const { shares, files, account } = setup();
+  const LIST = '/users/ann/shares.json';
+  const r = (await call(shares, 'POST', '/share', { account: account(), body: { chat: onePart(), part: true } })).body;
+  // The line lost its mark (written by hand, or by an older server restored over it): the copy is what the address shows.
+  const { list } = files.disk.get(LIST); delete list[0].part; files.disk.set(LIST, { list });
+  let before = everything(files);
+  let u = await update(shares, account, r.id, { chat: later() });
+  assert.equal(u.status, 409); assert.deepEqual(u.body, { error: PART }); assert.equal(everything(files), before);
+  // A list cut off by a crash is made again from the copies: the line of the link of one reply says part again.
+  files.disk.set(LIST, 'cut off'); const read = files.readText; files.readText = f => (f === LIST ? '{"list":[{"id":"' : read(f));
+  const lines = (await call(shares, 'GET', '/shares', { account: account() })).body.shares;
+  assert.deepEqual(lines, [{ id: r.id, title: 'Trip to Rome', chatId: 'chat-1', at: AT, endsAt: AT + WEEK, part: true, label: 'Where to eat?' }]);
+  files.readText = read; before = everything(files);
+  u = await update(shares, account, r.id, { chat: later() });
+  assert.equal(u.status, 409); assert.deepEqual(u.body, { error: PART }); assert.equal(everything(files), before);
+});
+
+// The fix round of IMPROVE5 step 2 (the review's person lens): Settings named every link of one reply by the chat's title
+// alone, with the same detail and the same buttons ('Copy link to Three turns'), so several replies shared from one chat
+// could not be told apart, by a screen reader least of all. The line of a link of one reply names the first words of what
+// it shares (label): of the first message of its copy with text (the question, or the reply when the question holds only
+// files), at most 60 characters, on one line. The copy holds that text already, and the list is its owner's own; a line
+// made again from the copies gets it again from the copy.
+test('the line of a link of one reply names the first words of what it shares, at most 60 characters', async () => {
+  const { shares, files, account } = setup();
+  const LIST = '/users/ann/shares.json';
+  const post = async messages => (await call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ messages }), part: true } })).body;
+  const long = await post([{ role: 'user', text: '  Which of these\n\nplants   grows best in the deep shade under an old beech tree in my garden?' }, { role: 'assistant', text: 'Ferns.' }]);
+  const label = 'Which of these plants grows best in the deep shade under an…';
+  assert.equal([...label].length, 60); assert.equal(long.label, label);
+  const files1 = await post([{ role: 'user', text: '', files: ['plan.pdf'] }, { role: 'assistant', text: 'The plan has **three** parts.' }]);
+  assert.equal(files1.label, 'The plan has **three** parts.', 'a question of files alone: the words of the reply');
+  const alone = await post([{ role: 'assistant', text: 'A reply that stands first.' }]);
+  assert.equal(alone.label, 'A reply that stands first.');
+  const wide = await post([{ role: 'user', text: '😀'.repeat(70) }, { role: 'assistant', text: 'Yes.' }]);
+  assert.equal(wide.label, '😀'.repeat(59) + '…', 'characters are not cut in half');
+  const byId = Object.fromEntries(files.disk.get(LIST).list.map(x => [x.id, x.label]));
+  assert.deepEqual([byId[long.id], byId[files1.id], byId[alone.id], byId[wide.id]], [label, 'The plan has **three** parts.', 'A reply that stands first.', '😀'.repeat(59) + '…']);
+  // A list cut off by a crash is made again from the copies, labels too.
+  files.disk.set(LIST, 'cut off'); const read = files.readText; files.readText = f => (f === LIST ? '{"list":[{"id":"' : read(f));
+  const lines = (await call(shares, 'GET', '/shares', { account: account() })).body.shares;
+  files.readText = read;
+  assert.deepEqual(Object.fromEntries(lines.map(x => [x.id, x.label])), byId);
+});
+
+/* ---- the drawn page of a copy is kept per version (IMPROVE5 note 8) ---- */
+
+// A visit of a long shared chat drew its whole page anew every time (the review of 0cd4726, s5: 20 views of a page of
+// 14 MB took the API 4.4 s of CPU, against 0.25 s for one), and nothing limits how often anyone opens a public link. The
+// page drawn is kept in memory by its link, with the size and the time of change of its copy file and its end: a visit of
+// the same version is answered from it, once the link is checked not to have ended (the kept end and the clock) and its
+// copy to be still there; the answer names the version (ETag "<size>-<time>"), and a visit that names it
+// (If-None-Match) gets 304 and no body. Stop sharing, Update link, the sweep and the delete of a chat drop the kept page
+// of their link at once. At most keptPages bytes (64 MB) are kept in all, the least recently shown first to go, and no
+// page over keptPage (16 MB). Whatever a visit notes (when it was opened) stays.
+// The fake disk gives every file a time of change of its own, which a write changes (as the real one does).
+function timed(files) {
+  let tick = 1; const write = files.writeJson;
+  files.writeJson = (f, v) => { write(f, v); files.times.set(f, tick++); };
+  return files;
+}
+const counting = files => { const seen = []; const read = files.readJson; files.readJson = (f, d) => { if (/\/data\/shares\/[^/]+(?<!opened|ended)\.json$/.test(f)) seen.push(f); return read(f, d); }; return seen; };
+const visitWith = async (shares, url, headers = {}) => { const res = fakeRes(); res.req = { headers }; await shares.publicPage.serve(res, url); return res; };
+test('a page is drawn once per version of its copy: a visit of the same version is answered from the page kept, with its ETag, and notes the open', async () => {
+  const { shares, files, clock, account } = setup(); timed(files);
+  const r = await make(shares, account, { c: long() }), reads = counting(files);
+  const first = await visitWith(shares, r.url);
+  assert.equal(first.status, 200); assert.ok(first.text.includes('<p>Line 39</p>'));
+  // Changed on purpose by the fix round of IMPROVE5 step 2: the tag names the version without its size or time of change.
+  assert.match(first.headers.etag, ETAG); assert.equal(reads.length, 1);
+  clock.tick(2 * MINUTE);
+  const again = await visitWith(shares, r.url + '/');
+  assert.deepEqual([again.status, again.text, again.headers.etag], [200, first.text, first.headers.etag]);
+  assert.equal(reads.length, 1, 'the copy was not read again'); assert.deepEqual(files.disk.get(OPENED(r.id)), { at: AT + 2 * MINUTE }, 'the open is noted');
+  // A visit that names the version it has gets 304 and no body, with the headers of the page; one that names another, the page.
+  clock.tick(2 * MINUTE);
+  const same = await visitWith(shares, r.url, { 'if-none-match': first.headers.etag });
+  assert.deepEqual([same.status, same.text], [304, '']); assert.equal(same.headers.etag, first.headers.etag);
+  assert.equal(same.headers['cache-control'], 'no-store'); assert.equal(Object.hasOwn(same.headers, 'content-type'), false);
+  assert.deepEqual(files.disk.get(OPENED(r.id)), { at: AT + 4 * MINUTE }, 'a 304 is an open too');
+  for (const inm of ['W/' + first.headers.etag, `"other", ${first.headers.etag}`, '*']) assert.equal((await visitWith(shares, r.url, { 'if-none-match': inm })).status, 304, inm);
+  for (const inm of ['"1-1"', first.headers.etag.slice(1, -1), '']) assert.equal((await visitWith(shares, r.url, { 'if-none-match': inm })).status, 200, inm);
+  assert.equal(reads.length, 1);
+});
+
+test('the first visit that finds nothing kept answers 304 to a version it has without drawing the page', async () => {
+  // No page is kept (keptPages 0): the tag comes from a first visit, and the visit after it finds nothing kept.
+  const { shares, files, account } = setup({ keptPages: 0 }); timed(files);
+  const r = await make(shares, account, { c: long() });
+  const etag = (await visitWith(shares, r.url)).headers.etag;
+  assert.match(etag, ETAG);
+  const res = await visitWith(shares, r.url, { 'if-none-match': etag });
+  assert.deepEqual([res.status, res.text, res.headers.etag], [304, '', etag]);
+});
+
+test('Stop sharing, Update link, the delete of a chat, the sweep and the end of a link show at the next visit, also once the page was kept', async () => {
+  const { shares, files, clock, account } = setup(); timed(files);
+  const stop = await make(shares, account, { c: long() }), upd = await make(shares, account, { c: long() }), gone = await make(shares, account, { c: long(), ...{} });
+  const del = await make(shares, account, { c: chat({ id: 'chat-2', messages: long().messages }) }), ends = await make(shares, account, { ttl: 'day', c: chat({ id: 'chat-3', messages: long().messages }) });
+  const swept = await make(shares, account, { ttl: 'day', c: chat({ id: 'chat-4', messages: long().messages }) });
+  for (const r of [stop, upd, gone, del, ends, swept]) assert.equal((await serve(shares, r.url)).status, 200);
+  assert.equal((await call(shares, 'DELETE', '/share/' + stop.id, { account: account() })).status, 200);
+  assert.deepEqual([(await serve(shares, stop.url)).status, (await serve(shares, stop.url)).text], [404, NOT_THERE]);
+  assert.equal((await update(shares, account, upd.id, { chat: later() })).status, 200);
+  const shown = await serve(shares, upd.url);
+  assert.ok(shown.text.includes('Try Sorbillo.') && !shown.text.includes('Line 39'), 'Update link shows the new copy at once');
+  assert.equal(shares.dropChat(account(), 'chat-2'), 1);
+  assert.equal((await serve(shares, del.url)).status, 404);
+  // A copy that went from the disk some other way (restored by hand, a sweep of a copy no list names) is not shown either.
+  files.disk.delete(`/data/shares/${gone.id}.json`);
+  assert.equal((await serve(shares, gone.url)).status, 404);
+  // The end comes: 410 from the moment it comes, kept page or not, before the sweep and after it.
+  clock.set(ends.endsAt - 1); assert.equal((await serve(shares, ends.url)).status, 200);
+  clock.set(ends.endsAt);
+  const e = await serve(shares, ends.url);
+  assert.deepEqual([e.status, e.text, e.headers], [410, endedPage(), HEAD]);
+  assert.equal((await visitWith(shares, ends.url, { 'if-none-match': '*' })).status, 410, 'an ended link never answers 304');
+  shares.sweep();
+  assert.equal((await serve(shares, swept.url)).status, 410);
+  assert.equal((await serve(shares, upd.url)).status, 200, 'a link that works still does');
+});
+
+test('a copy changed on the disk another way is drawn anew, and a page being drawn while its link changes is not kept', async () => {
+  const { shares, files, account } = setup(); timed(files);
+  const r = await make(shares, account, { c: long() }), reads = counting(files);
+  assert.equal((await serve(shares, r.url)).status, 200);
+  // The same size, another time of change (written again as it was): drawn anew.
+  const copy = files.disk.get(`/data/shares/${r.id}.json`); files.writeJson(`/data/shares/${r.id}.json`, copy);
+  assert.equal((await serve(shares, r.url)).status, 200); assert.equal(reads.length, 2);
+  assert.equal((await serve(shares, r.url)).status, 200); assert.equal(reads.length, 2, 'that version is kept in its turn');
+  // An update while the page of the version before is drawn: that visit gets the page it drew, as before, and it is not
+  // kept for the next one, which shows the update.
+  const v = await make(shares, account, { c: long() }), res = fakeRes(), visit = shares.publicPage.serve(res, v.url);
+  await turns(5);
+  assert.equal((await update(shares, account, v.id, { chat: later() })).status, 200);
+  await visit;
+  assert.equal(res.status, 200); assert.ok(res.text.includes('Line 39'));
+  assert.ok((await serve(shares, v.url)).text.includes('Try Sorbillo.'));
+});
+
+test('at most keptPages bytes of pages are kept, the least recently shown going first, and no page over keptPage', async () => {
+  const clock = fakeClock(AT), files = timed(fakeFiles());
+  const shares = createShares({ dir: '/data/shares', files, now: clock.now, dirs: () => ['/users/ann'], at: dir => fakeAccount(files, dir), keptPages: 3 * 9000, keptPage: 20000 });
+  const account = () => fakeAccount(files, '/users/ann'), reads = counting(files);
+  const sized = n => chat({ messages: [{ role: 'assistant', text: 'x'.repeat(n) }] });
+  const a = await make(shares, account, { c: sized(5000) }), b = await make(shares, account, { c: sized(5000) }), c = await make(shares, account, { c: sized(5000) });
+  const d = await make(shares, account, { c: sized(5000) }), big = await make(shares, account, { c: sized(30000) });
+  const visit = async r => { const before = reads.length; assert.equal((await serve(shares, r.url)).status, 200); return reads.length > before ? 'drawn' : 'kept'; };
+  assert.ok((await serve(shares, a.url)).text.length > 5000 && (await serve(shares, a.url)).text.length < 9000, 'a page of some 5 KB');
+  assert.deepEqual([await visit(b), await visit(c), await visit(a)], ['drawn', 'drawn', 'kept']);
+  assert.equal(await visit(d), 'drawn');                      // the fourth page takes the place of the one shown least recently: b
+  assert.deepEqual([await visit(a), await visit(c), await visit(d), await visit(b)], ['kept', 'kept', 'kept', 'drawn']);
+  assert.deepEqual([await visit(big), await visit(big)], ['drawn', 'drawn'], 'a page over keptPage is never kept');
+});
+
+// The fix round of IMPROVE5 step 2 (the review's server-and-privacy lens): the ETag was "<size>-<mtimeMs>" of the copy
+// file, which handed any visitor the moment the person shared the link or last chose Update link, to the fraction of a
+// millisecond, where the page says only the day it was shared. The tag is a hash of the link and that version with a
+// secret the API makes when it starts: it names the version and tells nothing of it. After a restart a visitor gets one
+// page again.
+test('the ETag of a page names its version and tells nothing of when its copy was written or how large it is', async () => {
+  const { shares, files, clock, account } = setup(); timed(files);
+  const r = await make(shares, account, { c: long() }), file = `/data/shares/${r.id}.json`;
+  files.times.set(file, 1798850761441.3926);
+  const first = await visitWith(shares, r.url), tag = first.headers.etag;
+  assert.match(tag, ETAG);
+  for (const told of [String(files.size(file)), '1798850761441', '3926']) assert.equal(tag.includes(told), false, `the tag ${tag} holds ${told}`);
+  assert.equal((await visitWith(shares, r.url)).headers.etag, tag, 'the same version, the same tag');
+  assert.equal((await visitWith(shares, r.url, { 'if-none-match': tag })).status, 304);
+  // Another copy of the same size and time of change has a tag of its own.
+  const other = await make(shares, account, { c: long() }); files.times.set(`/data/shares/${other.id}.json`, 1798850761441.3926);
+  assert.equal(files.size(`/data/shares/${other.id}.json`), files.size(file));
+  assert.notEqual((await visitWith(shares, other.url)).headers.etag, tag);
+  // Update link: a new version, a new tag.
+  clock.tick(1500); assert.equal((await update(shares, account, r.id, { chat: later() })).status, 200);
+  const updated = await visitWith(shares, r.url, { 'if-none-match': tag });
+  assert.equal(updated.status, 200); assert.match(updated.headers.etag, ETAG); assert.notEqual(updated.headers.etag, tag);
+  // The API started again (a new instance over the same disk): the tag of the same version is another one, and a visit
+  // with the old tag gets the page.
+  const again = createShares({ dir: '/data/shares', files, now: clock.now, dirs: () => ['/users/ann'], at: dir => fakeAccount(files, dir) });
+  const after = await visitWith(again, r.url, { 'if-none-match': updated.headers.etag });
+  assert.equal(after.status, 200); assert.match(after.headers.etag, ETAG); assert.notEqual(after.headers.etag, updated.headers.etag);
+});
+
+// The fix round of IMPROVE5 step 2 (the review's server-and-privacy lens): a first visit with If-None-Match: * was answered
+// 304 before the page was drawn, so a copy that cannot be drawn (a damaged file) answered 304 to it, where the same visit
+// without the header gets the page of a link that is not there. On a first visit only the exact tag of the version counts;
+// a page drawn of it answers '*' with 304, as a page kept does.
+test('If-None-Match: * on a first visit is answered as the page is: 404 for a copy that cannot be drawn', async () => {
+  const { shares, files, account } = setup(); timed(files);
+  const bad = await make(shares, account, { c: chat() }), file = `/data/shares/${bad.id}.json`;
+  files.disk.set(file, { ...files.disk.get(file), chat: { title: 'Trip to Rome', messages: [null] } });
+  for (const inm of [undefined, '*', 'W/*', '"a", *']) {
+    const res = await visitWith(shares, bad.url, inm === undefined ? {} : { 'if-none-match': inm });
+    assert.deepEqual([res.status, res.text], [404, NOT_THERE], String(inm));
+  }
+  assert.equal(files.disk.has(OPENED(bad.id)), false, 'no open was noted');
+  // A copy that can be drawn: '*' gets 304 on a first visit too, once its page is drawn, and the page is kept.
+  const good = await make(shares, account, { c: long() }), reads = counting(files);
+  const star = await visitWith(shares, good.url, { 'if-none-match': '*' });
+  assert.deepEqual([star.status, star.text], [304, '']); assert.match(star.headers.etag, ETAG);
+  const next = await visitWith(shares, good.url);
+  assert.deepEqual([next.status, next.headers.etag], [200, star.headers.etag]); assert.ok(next.text.includes('Line 39'));
+  assert.equal(reads.length, 1, 'the page drawn for the visit with * was kept');
 });
