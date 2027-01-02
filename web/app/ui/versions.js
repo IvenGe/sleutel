@@ -121,6 +121,9 @@ export function editReply(chat, i, box) {
   cancel.type = save.type = 'button'; cancel.textContent = 'Cancel'; save.textContent = 'Save';
   row.append(cancel, save); wrap.append(note.n, ta, row); wrap.dataset.edits = 'reply';
   box.replaceWith(wrap); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  // The whole box in sight, Cancel and Save with it: on a phone with the keyboard up the focus brings only the text
+  // field into view, and there is no Ctrl+Enter there.
+  wrap.scrollIntoView({ block: 'nearest' });
   wrap.question = questionKey(chat, i);
   wrap.release = holdChat(id, 'edit');
   const close = () => { wrap.question = null; wrap.release(); renderAll(); focusEditReply(id, i); };

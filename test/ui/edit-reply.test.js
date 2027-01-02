@@ -226,6 +226,72 @@ test('a message sent while Edit reply is open keeps the box and what was typed i
   assert.equal(await replyText(page.locator('#thread > .msg-assistant').first()), 'The answer is forty-one.');
 });
 
+// IMPROVE5 step 4 fix round (check-person, nit): on a phone with the keyboard up (390x450, touch) the buttons of the box
+// of Edit reply stood below the message box, out of sight: only its text field was brought into view. Now the whole box
+// is. Seen failing on the branch: the chat showed 52..344 px, Cancel and Save stood at 352..396.
+test('on a phone with the keyboard up, Cancel and Save of Edit reply are in sight', async () => {
+  const u = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
+  const p = u.page;
+  try {
+    await u.use('anthropic', 'claude-sonnet-5');
+    await p.evaluate(() => window.__sl.newChat());
+    await u.say('say: One short reply for the phone.');
+    await u.reply(/phone/);
+    await p.setViewportSize({ width: 390, height: 450 });
+    await sleep(300);
+    await p.locator('#thread > .msg-assistant').last().getByRole('button', { name: 'Edit reply' }).click();
+    await p.locator('#thread > .edit-box textarea').waitFor();
+    await sleep(300);
+    const where = await p.evaluate(() => {
+      const s = document.getElementById('scroll').getBoundingClientRect(), box = document.querySelector('#thread > .edit-box');
+      return [...box.querySelectorAll('.btn-row button')].map(b => { const r = b.getBoundingClientRect(); return [b.textContent, r.top >= s.top && r.bottom <= s.bottom, Math.round(r.top), Math.round(r.bottom), Math.round(s.top), Math.round(s.bottom)]; });
+    });
+    assert.deepEqual(where.map(([name, shows]) => [name, shows]), [['Cancel', true], ['Save', true]], JSON.stringify(where));
+  } finally { await u.close(); }
+});
+
+// IMPROVE5 step 4 fix round (check-person, should): Save of an edited reply makes it the last message of a chat changed
+// just now, so a picture block in it counted as one written in the last 15 minutes and was made by itself: a changed
+// description was a new request to the image service, paid for, without a click. A picture of a reply the person edited
+// waits for Create this picture; one the edit left as it was stays as it is. Seen failing on the branch: after Save,
+// asked ['A red bicycle against a wall', 'A blue bicycle against a wall'] without a click.
+const DOT = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+test('a picture block of an edited reply is made only on a click', async () => {
+  const FENCE = '`'.repeat(3), asked = [];
+  const draw = async r => { try { asked.push(r.request().postDataJSON().prompt); } catch { asked.push('?'); } await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: [{ b64_json: DOT }] }) }); };
+  await page.route('**/images/generations', draw);
+  const OPENAI = ['sk', 'test', 'openai'].join('-');
+  try {
+    await ui.sl(k => { const s = window.__sl.S; s.keys.openai = k; s.imageModel = 'gpt-image-1'; s.imageModels = ['gpt-image-1']; window.__sl.saveSettings(); }, OPENAI);
+    await newChat('say: Here it is.\n\n' + FENCE + 'image\nA red bicycle against a wall\n' + FENCE, /Here it is/);
+    await until('the picture of the reply', () => page.evaluate(() => !!document.querySelector('#thread .vis-img')));
+    assert.deepEqual(asked, ['A red bicycle against a wall'], 'the picture of a new reply is made by itself, as before');
+    // The text changed, the picture block as it was: the picture stays, nothing is asked for.
+    await lastReply().getByRole('button', { name: 'Edit reply' }).click();
+    await editBox().getByRole('textbox', { name: 'Edit the reply' }).fill('Here it is, as you asked.\n\n' + FENCE + 'image\nA red bicycle against a wall\n' + FENCE);
+    await editBox().getByRole('button', { name: 'Save' }).click();
+    await until('the edit', async () => /as you asked/.test(await replyText(lastReply())));
+    await sleep(1500);
+    assert.equal(await lastReply().locator('.vis-img').count(), 1, 'the picture stays');
+    assert.deepEqual(asked, ['A red bicycle against a wall']);
+    // A new description waits for a click, and the click asks once.
+    await lastReply().getByRole('button', { name: 'Edit reply' }).click();
+    await editBox().getByRole('textbox', { name: 'Edit the reply' }).fill('Here it is, in blue.\n\n' + FENCE + 'image\nA blue bicycle against a wall\n' + FENCE);
+    await editBox().getByRole('button', { name: 'Save' }).click();
+    await until('the edit', async () => /in blue/.test(await replyText(lastReply())));
+    const create = lastReply().locator('.vis button', { hasText: 'Create this picture' });
+    await create.waitFor({ timeout: 5000 });
+    await sleep(1500);
+    assert.deepEqual(asked, ['A red bicycle against a wall'], 'nothing asked for without a click');
+    await create.click();
+    await until('the new picture', () => page.evaluate(() => !!document.querySelector('#thread > .msg-assistant:last-child .vis-img')));
+    assert.deepEqual(asked, ['A red bicycle against a wall', 'A blue bicycle against a wall']);
+  } finally {
+    await page.unroute('**/images/generations', draw);
+    await ui.sl(() => { const s = window.__sl.S; delete s.keys.openai; delete s.imageModel; delete s.imageModels; window.__sl.saveSettings(); });
+  }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

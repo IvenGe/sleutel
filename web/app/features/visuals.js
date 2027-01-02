@@ -379,8 +379,10 @@ export function imageCard(raw, final, ctx = null) {
     btn('Try again', I.retry, start);
   } else {
     // Only a picture of the last reply, written in the last 15 minutes, is made by itself; older ones wait for a click,
-    // so that a second device, or the reply before it, does not pay twice.
-    const last = ctx.chat.messages[ctx.chat.messages.length - 1] === ctx.m, fresh = last && Date.now() - (ctx.chat.updatedAt || 0) < 15 * 60e3;
+    // so that a second device, or the reply before it, does not pay twice. So does one of a reply the person edited
+    // (ui/versions.js editReply): Save makes it the last message of a chat changed just now, and a description they
+    // changed is no request of theirs to pay for a picture.
+    const last = ctx.chat.messages[ctx.chat.messages.length - 1] === ctx.m, fresh = last && !Number.isFinite(ctx.m.edited) && Date.now() - (ctx.chat.updatedAt || 0) < 15 * 60e3;
     if (imgBusy.has(key) || (fresh && ready('openai'))) {
       body.innerHTML = `<div class="vis-wait"><span class="live-dot"></span>Creating the picture${S.imageModel ? ` with ${esc(S.imageModel)}` : ''}…</div>`;
       if (!imgBusy.has(key)) setTimeout(() => makeImage(ctx.chat, ctx.m, key, prompt, size));
