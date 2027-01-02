@@ -79,9 +79,14 @@ export async function mayGoOut(text) { const what = holdsSecret(text); return !w
 const givenOf = g => !!g && typeof g === 'object' && !(typeof Event !== 'undefined' && g instanceof Event) && (typeof g.text === 'string' || Array.isArray(g.files)) ? g : null;
 // What is said when a message is to go while a reply is being written in another chat: given the id of that chat and
 // its name (null for a chat the list does not show, a private one). ui/events.js hands it over as it wires the message
-// box: a toast with a step that opens that chat.
+// box: a toast with a step that opens that chat. Send, Enter, Retry, Continue and Send the result to Sleutel
+// (features/python.js, through submit) say so alike.
 let elsewhere = () => {};
 export function setElsewhere(fn) { if (typeof fn === 'function') elsewhere = fn; }
+function sayElsewhere() {
+  const id = app.streaming && app.streaming.chatId, c = app.chats.find(x => x.id === id);
+  elsewhere(id, c && !c.private ? c.title : null);
+}
 // Sends what the message box holds, or, given { text, files }, that text and those blocks instead: the box, its draft
 // (ui/drafts.js) and the files waiting in it (app.pendingFiles) then stay as they are, and after a question only a reply
 // that started meanwhile stops it. The rest is as for the box: the checks of the service and the model, the questions
@@ -94,11 +99,7 @@ export async function submit(given) {
   const own = givenOf(given), input = $('input'), text = own ? String(own.text || '').trim() : input.value.trim();
   const files = own ? (Array.isArray(own.files) ? own.files : []).filter(b => b && typeof b === 'object') : null;
   if (!text && !(own ? files.length : app.pendingFiles.length)) return;
-  if (app.streaming) {
-    const id = app.streaming.chatId, c = app.chats.find(x => x.id === id);
-    elsewhere(id, c && !c.private ? c.title : null);
-    return;
-  }
+  if (app.streaming) { sayElsewhere(); return; }
   if (!ready(S.provider)) { openKeyFor(S.provider); return; }
   if (!S.model) { toast(noModelText(S.provider)); return; }
   // Whether what is to go changed while a question waited: a reply started meanwhile, or (for the box) its text changed.
@@ -134,8 +135,10 @@ export async function submit(given) {
 // to it is the same model going on, so Retry under it asks no agent, no other model and no router either.
 const CONTINUING = { noCouncil: true, noCompare: true, noRoute: true };
 const askedOf = (u, opts) => u && u.cont ? { ...(opts || {}), ...CONTINUING } : opts;
+// Retry writes the last reply again, as a version of it. While a reply is being written it waits: in another chat that
+// reply is left alone, and it is said where it is being written, as Send says it.
 export async function retry(chat, opts) {
-  if (app.streaming) return;
+  if (app.streaming) { if (app.streaming.chatId !== chat.id) sayElsewhere(); return; }
   const last = chat.messages[chat.messages.length - 1];
   let keep = null, at = -1;
   if (last && last.role === 'assistant') { at = chat.messages.length - 1; keep = last.versions ? last.versions.slice() : []; keep[last.versions ? last.vi : 0] = tailFrom(chat, at); chat.messages.pop(); }
@@ -159,7 +162,7 @@ export async function retry(chat, opts) {
 // own. Nothing is put in the model's mouth: the reply so far goes as its turn, as any earlier reply does. Under the
 // privacy mask the question is not read for names (Sleutel wrote it). The ready and model checks are those of Send.
 export async function continueReply(chat) {
-  if (app.streaming) { toast('Wait until the reply is finished'); return; }
+  if (app.streaming) { if (app.streaming.chatId !== chat.id) sayElsewhere(); else toast('Wait until the reply is finished'); return; }
   if (!ready(S.provider)) { openKeyFor(S.provider); return; }
   if (!S.model) { toast(noModelText(S.provider)); return; }
   const q = { role: 'user', cont: true, content: [{ type: 'text', text: CONTINUE_TEXT }] };

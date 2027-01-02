@@ -158,11 +158,33 @@ function accountRows() {
 // that takes Enter in the box (the / list, features/prompts.js) has it before this: it listens first, and captures.
 // While a reply is being written in the chat that is open, Enter does nothing (Send is Stop reply); while one is being
 // written in another chat, Enter and Send go to submit, which sends nothing then and says so here: where the reply is
-// being written, with a step that opens that chat (a chat the list does not show, a private one, is another chat).
+// being written, with a step that opens that chat (a chat the list does not show, a private one, is another chat). A
+// reply that waits for the OK of a command goes no further until it is answered there, and the words say that.
+// Once that reply is done (finished, stopped or failed; a work plan between its steps is not done), a toast says so,
+// also to a screen reader, which hears nothing else of another chat: unless that chat is open by then (its own status
+// line says it), another toast has taken the place of the one that said to wait (it says something newer), or the chat
+// is gone from the list (deleted, or Sleutel locked: nothing of it is named then). A reply ends in several ways that
+// tell no word of their own (a work plan that was made or stopped), so the page looks twice a second while one is
+// waited for; a next step of a work plan starts in the same moment as the one before ends, and is the same work.
 const writtenIn = title => title ? `“${title}”` : 'another chat';
+let waitFor = null;                          // the reply a toast said to wait for: { id, timer, shows }
+function waitedFor(id, title) {
+  const words = app.waiting.has(id) ? `The reply in ${writtenIn(title)} waits for your OK of a command. Answer it there, then send this.`
+    : `A reply is being written in ${writtenIn(title)}. Send this once it is done.`;
+  if (waitFor) clearInterval(waitFor.timer);
+  const w = waitFor = { id, timer: 0, shows: true }, over = () => { w.shows = false; };
+  const t = toastAction(words, 'Open it', () => { over(); if (app.chats.some(c => c.id === id)) openChat(id); }, over);
+  w.timer = setInterval(() => {
+    if (waitFor !== w) { clearInterval(w.timer); return; }
+    if (app.streaming && app.streaming.chatId === id) return;
+    clearInterval(w.timer); waitFor = null;
+    const other = !w.shows && $('toast').classList.contains('is-on');
+    t.close();
+    if (app.currentId !== id && !other && app.chats.some(c => c.id === id)) toast(`The reply in ${writtenIn(title)} is done. You can send your message now.`);
+  }, 500);
+}
 function wireComposer() {
-  setElsewhere((id, title) => toastAction(`A reply is being written in ${writtenIn(title)}. Send this once it is done.`, 'Open it',
-    () => { if (app.chats.some(c => c.id === id)) openChat(id); }));
+  setElsewhere(waitedFor);
   // The browser does not put back what the box held when Back returns to this page (a share into an open Sleutel is a page
   // load of its own): that would cover the draft the box was filled with (ui/drafts.js), and the next key write it over.
   // Only while the page loads, as the browser puts the old text back by then: kept on, Chrome on Android tells the

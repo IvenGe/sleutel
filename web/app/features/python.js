@@ -328,9 +328,10 @@ function drawBox({ chat, m, box }, key, code, r = m.runs && m.runs[key]) {
 const fenced = t => { const f = '`'.repeat((t.match(/`+/g) || []).reduce((n, x) => Math.max(n, x.length + 1), 3)); return `${f}\n${t}\n${f}`; };
 // The result of a run goes as a message of its own (chat/send.js submit with { text, files }), with up to three of its
 // charts: what the person typed and attached in the message box stays there, for the message they were writing. A run
-// stopped by the time limit asks why, with what it printed so far.
+// stopped by the time limit asks why, with what it printed so far. While a reply is being written in this chat it waits;
+// in another chat submit leaves that reply alone and says where it is being written.
 function sendRun(chat, r) {
-  if (app.streaming) { toast('Wait until the reply is finished'); return; }
+  if (app.streaming && app.streaming.chatId === chat.id) { toast('Wait until the reply is finished'); return; }
   if (current() !== chat) openChat(chat.id);
   const lead = endOf(r) === 'time' ? 'The code did not finish within 3 minutes in my browser, so it was stopped. Find out why (a loop that never ends, or too much work for the browser) and give the complete corrected code.'
     : r.err ? 'The code stopped with an error. Fix it and give the complete corrected code.' : 'I ran the code. Here is the result; explain what it means.';
