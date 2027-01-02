@@ -5,9 +5,11 @@
 // wrap (html[data-code-wrap="on"]) and every Wrap lines button shows aria-pressed true; the choice is kept in this
 // browser only (LSK('codeWrap')), never in a synced setting, and holds after a reload. Copy and Download still give
 // the code exactly. At 320 px the head of a block keeps its buttons on one line, also a block named after a file, and so
-// does a named block on a phone of 390 px and in a conversation of 562 px. The button pressed stays where it was on the
-// screen while the blocks above it get longer or shorter, also in an answer of another model, a box that scrolls of
-// its own, where it stays in sight inside that box.
+// does a named block on a phone of 390 px and in a conversation of 562 px; where the buttons leave a file's name too
+// little room (in a list on a phone, in answers of other models side by side) they go on a row below it, and the name
+// is never squeezed into a column of a letter or two. The button pressed stays where it was on the screen while the
+// blocks above it get longer or shorter, also in an answer of another model, a box that scrolls of its own, where it
+// stays in sight inside that box.
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/code-wrap.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -257,3 +259,36 @@ test('Wrap lines in an answer of another model keeps the button where it was on 
   }
 });
 
+// The second check of this step: as the head of a block named after a file no longer wrapped, its name was squeezed into
+// a column of one to four letters, hundreds of pixels high, wherever the buttons left little room beside it: a named
+// block in a numbered list on a phone of 320 px (and in a list in that list), and in two answers of other models side by
+// side on a computer. The buttons now go on a row below the name there, as they did before Wrap lines, and stay beside it
+// where the name has room for a few letters a line.
+const headsIn = (p, sel) => p.evaluate(sel => [...document.querySelectorAll(sel)].map(h => {
+  const n = h.querySelector('.code-name'), box = h.getBoundingClientRect(), r = n.getBoundingClientRect();
+  return { name: n.textContent.trim(), file: n.classList.contains('is-file'), width: Math.round(r.width), height: Math.round(box.height), whole: n.scrollWidth <= n.clientWidth + 1,
+    inside: [...h.querySelectorAll('.code-tools button')].every(b => { const q = b.getBoundingClientRect(); return q.right <= box.right + 0.5 && q.left >= box.left - 0.5; }) };
+}), sel);
+// Each name whole, a file's name at least 40 px wide (a language such as bash is shorter than that), no head over 80 px.
+const roomy = got => got.every(h => h.whole && h.inside && (!h.file || h.width >= 40) && h.height <= 80);
+test('a block named after a file in a numbered list on a phone of 320 px, and in two compared answers on a computer, shows its name whole', async () => {
+  const LONG = 'x = "' + 'a long value that goes on '.repeat(12) + '"';
+  const item = (n, name) => `${n}. Make the file:\n\n   ${FENCE}python ${name}\n   ${LONG}\n   ${FENCE}\n`;
+  const list = 'Steps:\n\n' + item(1, 'main.py') + '\n' + item(2, 'src/report_builder.py') + '\n' + item(3, 'app/services/payment_gateway.py')
+    + '\n   - nested:\n\n     ' + FENCE + 'python tests/test_report.py\n     ' + LONG + '\n     ' + FENCE + '\n\nEnd.';
+  const ui = await open(app, { viewport: { width: 320, height: 568 }, context: { isMobile: true, hasTouch: true } }), { page } = ui;
+  try {
+    await chat(ui, list, /End\./);
+    const got = await headsIn(page, '#thread .msg-assistant:last-child .code > .code-head');
+    assert.deepEqual(got.map(h => h.name), ['main.py', 'src/report_builder.py', 'app/services/payment_gateway.py', 'tests/test_report.py']);
+    assert.ok(roomy(got), 'each name whole, a file\'s at least 40 px wide, the head no higher than 80 px: ' + JSON.stringify(got));
+  } finally { await ui.close(); }
+  const desk = await open(app, { viewport: { width: 1280, height: 800 } });
+  try {
+    const other = `Other:\n\n${FENCE}python src/report_builder.py\nprint(1)\n${FENCE}\n\n${FENCE}bash\necho hi\n${FENCE}\n\nEnd.`;
+    await plantCompare(desk, 'Mine.', [other, other]);
+    const got = await headsIn(desk.page, '#thread .cmp-body .code > .code-head');
+    assert.deepEqual(got.map(h => h.name), ['src/report_builder.py', 'bash', 'src/report_builder.py', 'bash']);
+    assert.ok(roomy(got), 'each name whole, a file\'s at least 40 px wide, the head no higher than 80 px: ' + JSON.stringify(got));
+  } finally { await desk.close(); }
+});
