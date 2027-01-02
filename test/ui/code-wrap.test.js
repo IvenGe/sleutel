@@ -6,7 +6,8 @@
 // browser only (LSK('codeWrap')), never in a synced setting, and holds after a reload. Copy and Download still give
 // the code exactly. At 320 px the head of a block keeps its buttons on one line, also a block named after a file, and so
 // does a named block on a phone of 390 px and in a conversation of 562 px. The button pressed stays where it was on the
-// screen while the blocks above it get longer or shorter.
+// screen while the blocks above it get longer or shorter, also in an answer of another model, a box that scrolls of
+// its own, where it stays in sight inside that box.
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/code-wrap.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -204,3 +205,55 @@ test('Wrap lines keeps the button pressed where it was on the screen, by touch o
     } finally { await ui.close(); }
   }
 });
+
+// The second check of this step: in an answer of another model under a reply (features/compare.js, a box of at most
+// 380 px that scrolls of its own), Wrap lines kept the button's place on the screen but scrolled it out of its box,
+// where nobody could see it, with the focus on it: the blocks of the reply above the box got longer too, which moved the
+// box itself, and the box was scrolled by the whole move. Each box now keeps the button where it stood in that box, so
+// the button stays where it was on the screen and in sight.
+const longLines = (k, n) => Array.from({ length: n }, (_, j) => `echo "step ${k}.${j}: ${'some words of a long command line '.repeat(3)}"`).join('\n');
+async function plantCompare(ui, reply, others) {
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await ui.page.evaluate(([reply, others]) => {
+    const sl = window.__sl, at = Date.now(), id = 'cw' + at.toString(36);
+    const compare = others.map((text, k) => ({ id: `cmp-${k}-${id}`, prov: 'anthropic', model: k ? 'claude-sonnet-5' : 'claude-haiku-5-5', text }));
+    sl.chats.push({ id, title: 'Compared', createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'Go' }] },
+      { role: 'assistant', content: [{ type: 'text', text: reply }], provider: 'anthropic', model: 'claude-haiku-5-5', compare }] });
+    sl.saveChats(); sl.openChat(id);
+  }, [reply, others]);
+  await ui.page.waitForSelector('#thread .cmp-body .code-head .code-wrap');
+}
+test('Wrap lines in an answer of another model keeps the button where it was on the screen and in sight in its box', async () => {
+  const reply = `Mine:\n\n${FENCE}bash\n${longLines(1, 30)}\n${FENCE}\n\nEnd.`;
+  const other = `Other:\n\n${FENCE}bash\n${longLines(2, 30)}\n${FENCE}\n\n${FENCE}bash\n${longLines(3, 10)}\n${FENCE}\n\nEnd.`;
+  for (const [opts, how] of [[{ viewport: { width: 1280, height: 800 } }, 'key'], [PHONE, 'tap']]) {
+    const ui = await open(app, opts), { page } = ui;
+    try {
+      await plantCompare(ui, reply, [other]);
+      for (const which of [0, 1]) {
+        const btn = page.locator('#thread .cmp-body .code').nth(which).locator('.code-head .code-wrap');
+        // The head of the block near the top of its box, and in the middle of the screen.
+        await btn.evaluate(b => { const c = b.closest('.cmp-body'); c.scrollTop += b.getBoundingClientRect().top - c.getBoundingClientRect().top - 40; });
+        await btn.evaluate(b => { document.getElementById('scroll').scrollTop += b.getBoundingClientRect().top - innerHeight / 2; });
+        await sleep(200);
+        // Where the button is, and whether it can be seen: the point at its middle is the button, inside its box and the screen.
+        const look = () => btn.evaluate(b => {
+          const r = b.getBoundingClientRect(), c = b.closest('.cmp-body').getBoundingClientRect(), y = r.top + r.height / 2, hit = document.elementFromPoint(r.left + r.width / 2, y);
+          return { top: Math.round(r.top), seen: !!hit && b.contains(hit) && y > c.top && y < c.bottom && y > 0 && y < innerHeight, focus: document.activeElement === b };
+        });
+        const was = await look();
+        assert.ok(was.seen, 'in sight before: ' + JSON.stringify(was));
+        if (how === 'key') await btn.focus();
+        for (const on of ['on', null]) {
+          if (how === 'tap') await btn.tap(); else await page.keyboard.press('Enter');
+          await page.waitForFunction(on => document.documentElement.getAttribute('data-code-wrap') === on, on);
+          await sleep(400);
+          const now = await look();
+          assert.ok(Math.abs(now.top - was.top) <= 1 && now.seen, `${how} block ${which} ${on || 'off'}: the button stays where it was, in sight: ` + JSON.stringify([was, now]));
+          if (how === 'key') assert.ok(now.focus, 'the focus stays on it');
+        }
+      }
+    } finally { await ui.close(); }
+  }
+});
+

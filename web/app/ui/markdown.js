@@ -378,16 +378,19 @@ function setWrap(on) {
 }
 // The button pressed stays where it was on the screen: the blocks above it get longer or shorter, and the browser keeps
 // the top of the screen in place, not the button, which went out of sight with the focus on it. Each box that scrolls
-// around it (the conversation, and the page itself) is scrolled by what is left of the move, from the nearest out.
+// around it (an answer of another model, the conversation, the page itself) is scrolled, from the nearest out, so that
+// the button stands where it stood in that box: a box takes up what the blocks inside it moved, and a box that moved
+// itself, with the blocks above it, is put back by the box around it. (Scrolling the nearest box by the whole move
+// kept the button's place on the screen but hid it at the edge of an answer of another model.) A box that cannot
+// scroll as far leaves the rest to the one around it.
+const scrolls = p => p === document.scrollingElement || /^(auto|scroll)$/.test(getComputedStyle(p).overflowY);
+const topOf = x => (x === document.scrollingElement ? 0 : x.getBoundingClientRect().top);
 function keepInPlace(b, change) {
-  const y = b.getBoundingClientRect().top;
+  const boxes = [];
+  for (let p = b.parentElement; p; p = p.parentElement) if (scrolls(p)) boxes.push(p);
+  const y = topOf(b), was = boxes.map(topOf);
   change();
-  for (let p = b.parentElement; p; p = p.parentElement) {
-    const moved = b.getBoundingClientRect().top - y;
-    if (Math.abs(moved) < 0.5) return;
-    const o = getComputedStyle(p).overflowY;
-    if (o === 'auto' || o === 'scroll' || p === document.scrollingElement) p.scrollTop += moved;
-  }
+  boxes.forEach((p, k) => { const moved = topOf(b) - topOf(p) - (y - was[k]); if (Math.abs(moved) >= 0.5) p.scrollTop += moved; });
 }
 function wrapButton() {
   const b = toolButton({ cls: 'code-copy code-wrap', label: 'Wrap lines', icon: WRAP_ICON, title: 'Wrap long lines in the code blocks on this device', run: b => keepInPlace(b, () => setWrap(!wrapOn())) });
