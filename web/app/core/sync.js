@@ -785,9 +785,12 @@ async function answerOf(method, path, body, signal) {
 const stopped = s => Object.assign(new Error(s), { stop: s });
 // A round stopped by an answer of the server: its status goes with the error, for serverFailed.
 const stoppedBy = (s, answer) => Object.assign(stopped(s), Number.isFinite(answer && answer.status) ? { status: answer.status } : {});
-// problem after a failure that is no refused upload: { status } when the Sleutel server answered with an error of its own
-// (500 or more: the API failed, or nginx in front of it answered 502 to 504), else null (no answer at all: offline).
-const serverFailed = e => (e && !e.auth && Number.isFinite(e.status) && e.status >= 500 ? { status: e.status } : null);
+// problem after a failure that is no refused upload: { status } when the Sleutel server, or what stands in front of it,
+// answered with an error (500 or more: the API failed, or nginx in front of it answered 502 to 504; 400 to 499: it
+// refused, as a rate limit of nginx or Cloudflare with 429, or a firewall page with 403), else null (no answer at all:
+// offline). A sign-in that ran out is no problem of the server (auth: the state says it); 413 and 507 of the upload keep
+// their own path (pushChats), with why the server gave.
+const serverFailed = e => (e && !e.auth && Number.isFinite(e.status) && e.status >= 400 ? { status: e.status } : null);
 
 // The start check (5.12, p1Start): when the notes come from the page before Release 1 (no pv), are marked stale (H2),
 // or an answer carries another boot (the API started again, as after a restore from a backup). The content-free list
@@ -1335,8 +1338,8 @@ function run(whole) {
   if (!running) {
     if (whole) clearTimeout(timer);
     // A round that stopped for another reason than the server refusing the upload (413, 507) forgets that refusal: the
-    // status line says what stopped the last round, and a Sleutel server that answered with an error of its own (500 or
-    // more) is named there (serverFailed), not the connection of this device.
+    // status line says what stopped the last round, and a Sleutel server that answered with an error (500 or more), or
+    // refused the round (400 to 499), is named there (serverFailed), not the connection of this device.
     // The push a pull asked for a moment ago (pullRound) does not pull again: that pull is what it would see. Every pull
     // asked the server twice before (the half-minute timer too), double the load of today's page.
     const pulledNow = whole && Date.now() - pulledAt < 2000;

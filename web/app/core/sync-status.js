@@ -3,8 +3,9 @@
 
 // s, what the engine knows (core/sync.js status()); every field may be missing:
 //   phase 'local' (not signed in); net 'old-server' | 'sync2' | 'auth' (the session ended) | 'offline', and refused
-//   (413 or 507) when the server answered but did not take the upload, or the status (500 or more) of the Sleutel server
-//   that answered with an error of its own; quota true (the storage is full), 'no-store' or
+//   (413 or 507) when the server answered but did not take the upload, the status (500 or more) of the Sleutel server
+//   that answered with an error of its own, or the status (400 to 499) of the Sleutel server, or what stands in front of
+//   it, that refused the round; quota true (the storage is full), 'no-store' or
 //   'not-saved' (the encrypted copy in this browser could not be written for another reason, which saveWhy says);
 //   tabNewer (chats newer in this tab than in the storage); lock 'ASK-ON' | 'ASK-CHANGED' | 'ASK-OFF' | 'ASK-ON-OR-OFF' | 'LOCKED';
 //   busy, toFetch, converting (with decrypting when the lock went); held {tooBig, otherKey, conflict} and undecodable;
@@ -71,6 +72,14 @@ export function statusOf(state) {
   // 502 to 504 while it started again): the connection of this device is fine, so the line does not say Offline.
   if (s.net === 'offline' && Number.isFinite(s.refused) && s.refused >= 500) {
     return go(11, 'bad', `The Sleutel server is not answering right now (error ${s.refused}).${only('on this device')} Sleutel tries again every 20 seconds.`);
+  }
+  // The Sleutel server, or what stands in front of it, refused the round (400 to 499): a rate limit of nginx or Cloudflare
+  // (429), a firewall page (403), a route the server refused. It answered, so the line does not say Offline either.
+  if (s.net === 'offline' && s.refused === 429) {
+    return go(11, 'bad', `The Sleutel server is refusing requests for a moment (error 429).${only('on this device')} Sleutel tries again every 20 seconds.`);
+  }
+  if (s.net === 'offline' && Number.isInteger(s.refused) && s.refused >= 400 && s.refused < 500) {
+    return go(11, 'bad', `The Sleutel server refused to sync (error ${s.refused}).${only('on this device')} Sleutel tries again every 20 seconds.`);
   }
   if (s.net === 'offline') return go(11, 'waiting', `Offline.${only('on this device')}`);
   if (num(s.converting)) return go(12, 'busy', `${s.decrypting ? 'Decrypting' : 'Encrypting'} ${many(num(s.converting), 'chat', 'chats')}…`);

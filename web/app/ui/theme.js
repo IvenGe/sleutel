@@ -54,13 +54,15 @@ export function paintUser() {
   const sy = SYNC.state();
   if (sy === 'expired') { st.textContent = 'Session ended. Reload to sign in'; st.classList.add('is-missing'); }
   // Offline is what sync says after a round that got no answer, and after one the Sleutel server answered with an error
-  // of its own (500 or more): then the server is named, as on the Account page (core/sync-status.js), not the connection.
-  // A 507 is the server that answered but has no room for the upload (a full disk, or the last room the server keeps),
-  // which the Account page says in a row of its own: it is named as such, neither a server that is not answering nor a
-  // connection that is offline.
+  // of its own (500 or more) or refused (400 to 499: a rate limit in front of it with 429, a firewall page with 403): then
+  // the server is named, as on the Account page (core/sync-status.js), not the connection. A 507 is the server that
+  // answered but has no room for the upload (a full disk, or the last room the server keeps), which the Account page says
+  // in a row of its own: it is named as such, neither a server that is not answering nor a connection that is offline.
+  // Offline is said only for a round that got no answer at all.
   else if (sy === 'offline' && (nKeys || unsure)) {
-    const p = SYNC.problem();
-    st.textContent = p && p.status === 507 ? 'Server has no room. Changes sync later' : p && p.status >= 500 ? 'Server not answering. Changes sync later' : 'Offline. Changes sync later';
+    const p = SYNC.problem(), n = p && Number.isFinite(p.status) ? p.status : 0;
+    st.textContent = n === 507 ? 'Server has no room. Changes sync later' : n >= 500 ? 'Server not answering. Changes sync later'
+      : n === 429 ? 'Server busy. Changes sync later' : n >= 400 ? 'Server refused. Changes sync later' : 'Offline. Changes sync later';
   }
   // The whole line also where a pointer rests on it (it goes on two lines when it needs them, index.html).
   st.title = st.textContent;

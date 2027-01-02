@@ -239,8 +239,37 @@ test('row 11: the Sleutel server that does not answer is named, not the connecti
   await row({ net: 'offline', refused: 507, unsent: three }, 11, 'bad', 'The server did not take the last upload, as it has no room left; trying again. 3 changes are only on this device.');
   await row({ net: 'offline', unsent: three }, 11, 'waiting', 'Offline. 3 changes are only on this device.');
   await row({ net: 'offline' }, 11, 'waiting', 'Offline.');
-  // A status under 500 that is no refused upload is no failing server: plain Offline, as before.
-  await row({ net: 'offline', refused: 404 }, 11, 'waiting', 'Offline.');
+  // Changed on purpose by IMPROVE5 (note 9, errors-1): a status under 500 that is no refused upload said plain 'Offline.';
+  // the server that answered 404 is now named (see the next test).
+  await row({ net: 'offline', refused: 404 }, 11, 'bad', 'The Sleutel server refused to sync (error 404). Sleutel tries again every 20 seconds.');
   // Only while offline: once a round ended well the refusal is gone from the line.
   await row({ refused: 502 }, 20, 'ok', 'Everything is on the server. Checked at 09:41.');
+});
+
+// IMPROVE5 note (9), errors-1 of the review of 1b71d6a: the Sleutel server, or what stands in front of it (the rate limit
+// of nginx or Cloudflare, a firewall page), answered the round with a status of 400 to 499 that is no refused upload.
+// The device's connection is fine, so the line names the server and says that Sleutel tries again, never 'Offline.',
+// which sent the person to check a connection that works. Seen failing before the cure: 'Offline. 1 change is only on
+// this device.' for 429, 403 and 404 (the probe errors/p1-sync-4xx of the review saw the same in the page).
+test('row 11: a Sleutel server that refused the round (400 to 499) is named, never Offline', async () => {
+  const s = (await load()).statusOf(frozen({ phase: 'signed-in', net: 'offline', refused: 429, lastOk: 1, unsent: { chats: 1 } }));
+  assert.ok(!s.text.startsWith('Offline.'), s.text);
+  same([s.row, s.level, s.text], [11, 'bad', 'The Sleutel server is refusing requests for a moment (error 429). 1 change is only on this device. Sleutel tries again every 20 seconds.']);
+  await row({ net: 'offline', refused: 429 }, 11, 'bad', 'The Sleutel server is refusing requests for a moment (error 429). Sleutel tries again every 20 seconds.');
+  await row({ net: 'offline', refused: 403, unsent: three }, 11, 'bad', 'The Sleutel server refused to sync (error 403). 3 changes are only on this device. Sleutel tries again every 20 seconds.');
+  await row({ net: 'offline', refused: 404, unsent: { chats: 1, deletes: 0, docs: 0 } }, 11, 'bad', 'The Sleutel server refused to sync (error 404). 1 change is only on this device. Sleutel tries again every 20 seconds.');
+  await row({ net: 'offline', refused: 400 }, 11, 'bad', 'The Sleutel server refused to sync (error 400). Sleutel tries again every 20 seconds.');
+  await row({ net: 'offline', refused: 499 }, 11, 'bad', 'The Sleutel server refused to sync (error 499). Sleutel tries again every 20 seconds.');
+  // The rows before it say what they said: the refused upload (413, 507) and the server that fails (500 and more).
+  await row({ net: 'offline', refused: 413, unsent: three }, 11, 'bad', 'The server did not take the last upload, as it was too large for it; trying again. 3 changes are only on this device.');
+  await row({ net: 'offline', refused: 507, unsent: three }, 11, 'bad', 'The server did not take the last upload, as it has no room left; trying again. 3 changes are only on this device.');
+  await row({ net: 'offline', refused: 502 }, 11, 'bad', 'The Sleutel server is not answering right now (error 502). Sleutel tries again every 20 seconds.');
+  // A round with no answer at all is Offline, as before; so is a status that is no status of an answer.
+  await row({ net: 'offline', unsent: three }, 11, 'waiting', 'Offline. 3 changes are only on this device.');
+  await row({ net: 'offline', refused: 399 }, 11, 'waiting', 'Offline.');
+  await row({ net: 'offline', refused: NaN }, 11, 'waiting', 'Offline.');
+  // The rows before row 11 come first, as ever: a session that ended is no refusal.
+  await row({ net: 'auth', refused: 403 }, 10, 'waiting', 'Your session ended. Reload to sign in again.');
+  // Only while offline: once a round ended well the refusal is gone from the line.
+  await row({ refused: 429 }, 20, 'ok', 'Everything is on the server. Checked at 09:41.');
 });

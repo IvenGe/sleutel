@@ -432,6 +432,41 @@ test('a change made offline is on the server within 3 seconds of the network com
   assert.equal((await probe.chatOnServer(app, id) || {}).title, 'Lilies named offline', 'the new name is on the server');
 });
 
+// IMPROVE5 note (9), errors-1 of the review of 1b71d6a. What stands in front of the Sleutel server (the rate limit of
+// nginx or Cloudflare, a firewall) answers the sync of this device with a page of 429, then of 403, while the device is
+// online all along. The line on the Account page and the words under the name say that the Sleutel server refused, never
+// 'Offline.', and once the server answers again the line is back to 'Everything is on the server'. Seen failing before
+// the cure: '#syncState' said 'Offline. 1 change is only on this device.' and '#userState' 'Offline. Changes sync later'
+// for both (the probes errors/p1-sync-4xx and verify1/v-errors1 of the review saw the same).
+test('a Sleutel server that refuses the sync (a page of 429 or 403 in front of it) is named on the sync line and under the name, never Offline', async () => {
+  const id = await chatOn(A, 'say: Irises are blue.', /Irises are blue/);
+  await A.sl(id => window.__sl.openChat(id), id);
+  await A.sl(() => window.__sl.openSettingsTab('account'));
+  await A.page.waitForSelector('#syncNow');
+  const syncOfPage = url => url.pathname === '/api/sync' || url.pathname === '/api/batch';
+  try {
+    for (const [status, body, sync, user] of [
+      [429, '<html><body><h1>429 Too Many Requests</h1></body></html>', 'The Sleutel server is refusing requests for a moment (error 429). 1 change is only on this device. Sleutel tries again every 20 seconds.', 'Server busy. Changes sync later'],
+      [403, '<html><body>Access denied</body></html>', 'The Sleutel server refused to sync (error 403). 1 change is only on this device. Sleutel tries again every 20 seconds.', 'Server refused. Changes sync later'],
+    ]) {
+      const answer = r => r.fulfill({ status, contentType: 'text/html', body });
+      await A.page.route(syncOfPage, answer);
+      try {
+        await rename(A, id, `Irises while the server answers ${status}`);
+        await A.page.click('#syncNow');
+        const seen = await until(`the line after a ${status}`, async () => { const l = await syncLines(A); return A.sl(() => window.__sl.sync.state()).then(s => s === 'offline' && l); }, 10000);
+        assert.ok(!seen.sync.startsWith('Offline.'), `${status}: the line does not say Offline: ${seen.sync}`);
+        assert.deepEqual([seen.sync, seen.user], [sync, user], `the sync got a page of ${status}`);
+        assert.equal(await A.page.evaluate(() => navigator.onLine), true, 'the device is online all along');
+        assert.deepEqual(await userLine(A), { cut: false, wide: true, title: true }, `${status}: the words under the name are all in sight`);
+      } finally { await A.page.unroute(syncOfPage, answer); }
+      await A.page.click('#syncNow');
+      await until(`everything on the server after the ${status}`, async () => { await round(A); return /^Everything is on the server/.test((await syncLines(A)).sync); });
+      assert.ok(!/^Server (busy|refused)\./.test((await syncLines(A)).user), 'the words under the name are back once a round ended well');
+    }
+  } finally { await A.page.evaluate(() => { const d = document.getElementById('settings'); if (d && d.open) d.close(); }); }
+});
+
 test('the pages logged no errors', () => {
   const real = l => l.filter(e => !/Failed to load resource/.test(e));
   assert.deepEqual([real(A.errors), real(B.errors)], [[], []]);
