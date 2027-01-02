@@ -5,7 +5,8 @@
 // wrap (html[data-code-wrap="on"]) and every Wrap lines button shows aria-pressed true; the choice is kept in this
 // browser only (LSK('codeWrap')), never in a synced setting, and holds after a reload. Copy and Download still give
 // the code exactly. At 320 px the head of a block keeps its buttons on one line, also a block named after a file, and so
-// does a named block on a phone of 390 px, in a conversation of 562 px and on a computer.
+// does a named block on a phone of 390 px and in a conversation of 562 px. The button pressed stays where it was on the
+// screen while the blocks above it get longer or shorter.
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/code-wrap.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -167,4 +168,39 @@ test('the head of a block named after a file keeps its buttons beside the name o
     assert.deepEqual(got, ONE, 'beside the name at 1280 px: ' + JSON.stringify(got));
     assert.deepEqual(await wide.page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .code-wrap')].map(b => b.querySelector('span').getBoundingClientRect().width > 2)), [true, true, true]);
   } finally { await wide.close(); }
+});
+
+// The check of the person of this step: pressing Wrap lines moved the block it was pressed in, and the button itself, out
+// of sight (the lines of the blocks above it wrap and push it down, and the browser keeps the top of the screen in place,
+// not the button): on a phone from 422 to 1304 px in a window of 844. The button pressed now stays where it was on the
+// screen, on and off, by touch and from the keyboard, where the focus stays on it.
+test('Wrap lines keeps the button pressed where it was on the screen, by touch on a phone and from the keyboard on a computer', async () => {
+  const lines = k => Array.from({ length: 20 }, (_, j) => `echo "step ${k}.${j}: ${'some words of a long command line '.repeat(3)}"`).join('\n');
+  const reply = `First:\n\n${FENCE}bash\n${lines(1)}\n${FENCE}\n\nSecond:\n\n${FENCE}bash\n${lines(2)}\n${FENCE}\n\nEnd.`;
+  for (const [opts, how] of [[PHONE, 'tap'], [{ viewport: { width: 1280, height: 800 } }, 'key']]) {
+    const ui = await open(app, opts), { page } = ui;
+    try {
+      await chat(ui, reply, /End\./);
+      const second = page.locator('#thread .msg-assistant:last-child .code').nth(1).locator('.code-head .code-wrap');
+      // The head of the second block in the middle of the screen, the tail of the first block above it.
+      await second.evaluate(b => { document.getElementById('scroll').scrollTop += b.getBoundingClientRect().top - innerHeight / 2; });
+      await sleep(200);
+      const place = () => page.evaluate(() => {
+        const [a, b] = [...document.querySelectorAll('#thread .msg-assistant:last-child .code')], w = b.querySelector('.code-wrap');
+        return { top: Math.round(w.getBoundingClientRect().top), first: Math.round(a.getBoundingClientRect().height), focus: document.activeElement === w };
+      });
+      const was = await place();
+      assert.ok(Math.abs(was.top - (await page.evaluate(() => innerHeight)) / 2) <= 2, 'in the middle of the screen: ' + JSON.stringify(was));
+      if (how === 'key') await second.focus();
+      for (const on of ['on', null]) {
+        if (how === 'tap') await second.tap(); else await page.keyboard.press('Enter');
+        await page.waitForFunction(on => document.documentElement.getAttribute('data-code-wrap') === on, on);
+        await sleep(400);
+        const now = await place();
+        assert.ok(on ? now.first > was.first + 100 : Math.abs(now.first - was.first) <= 1, 'the first block ' + (on ? 'got longer' : 'is as it was') + ': ' + JSON.stringify([was, now]));
+        assert.ok(Math.abs(now.top - was.top) <= 1, `${how} ${on || 'off'}: the button stays where it was: ` + JSON.stringify([was, now]));
+        if (how === 'key') assert.ok(now.focus, 'the focus stays on it');
+      }
+    } finally { await ui.close(); }
+  }
 });

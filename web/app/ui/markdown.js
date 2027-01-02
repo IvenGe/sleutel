@@ -376,8 +376,21 @@ function setWrap(on) {
   try { localStorage.setItem(WRAP_KEY(), on ? 'on' : 'off'); } catch { /* for this page only */ }
   wraps = wraps.filter(r => { const b = r.deref(); if (b) b.setAttribute('aria-pressed', String(on)); return !!b; });
 }
+// The button pressed stays where it was on the screen: the blocks above it get longer or shorter, and the browser keeps
+// the top of the screen in place, not the button, which went out of sight with the focus on it. Each box that scrolls
+// around it (the conversation, and the page itself) is scrolled by what is left of the move, from the nearest out.
+function keepInPlace(b, change) {
+  const y = b.getBoundingClientRect().top;
+  change();
+  for (let p = b.parentElement; p; p = p.parentElement) {
+    const moved = b.getBoundingClientRect().top - y;
+    if (Math.abs(moved) < 0.5) return;
+    const o = getComputedStyle(p).overflowY;
+    if (o === 'auto' || o === 'scroll' || p === document.scrollingElement) p.scrollTop += moved;
+  }
+}
 function wrapButton() {
-  const b = toolButton({ cls: 'code-copy code-wrap', label: 'Wrap lines', icon: WRAP_ICON, title: 'Wrap long lines in the code blocks on this device', run: () => setWrap(!wrapOn()) });
+  const b = toolButton({ cls: 'code-copy code-wrap', label: 'Wrap lines', icon: WRAP_ICON, title: 'Wrap long lines in the code blocks on this device', run: b => keepInPlace(b, () => setWrap(!wrapOn())) });
   b.setAttribute('aria-pressed', String(wrapOn()));
   wraps.push(new WeakRef(b));
   if (wraps.length > wrapsAt) { wraps = wraps.filter(r => r.deref()); wrapsAt = Math.max(256, 2 * wraps.length); }
