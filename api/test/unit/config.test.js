@@ -95,10 +95,16 @@ test('the scheduler is off for any value of NO_SCHEDULER, also "0"', () => {
   assert.equal(readConfig({ DEV_EMAIL: 'd@example.com', NO_SCHEDULER: 'false' }).scheduler, false);
 });
 
-test('a number that is not a number is taken as it is (and then means: no number)', () => {
+// Changed on purpose (IMPROVE5, server-4): MAX_BODY_MB that is no whole number used to be taken as it is (NaN), and the
+// API then took bodies of any size. Now it means the default, 40 MB, and the least is 1 MB (0 refused every body with a
+// byte in it). PORT is taken as it is, as before.
+test('a number that is not a number is taken as it is (and then means: no number), but MAX_BODY_MB that is none keeps the limit on bodies', () => {
+  const MB = 1024 * 1024;
   const c = readConfig({ DEV_EMAIL: 'd@example.com', PORT: 'abc', MAX_BODY_MB: 'lots' });
-  assert.ok(Number.isNaN(c.port)); assert.ok(Number.isNaN(c.maxBody));
+  assert.ok(Number.isNaN(c.port)); assert.equal(c.maxBody, 40 * MB, 'lots: the default, 40 MB');
   assert.equal(readConfig({ DEV_EMAIL: 'd@example.com', PORT: '8080abc' }).port, 8080);
+  const body = v => readConfig({ DEV_EMAIL: 'd@example.com', MAX_BODY_MB: v }).maxBody / MB;
+  assert.deepEqual(['0', '-5', '12', '12abc', '', undefined, 'forty', '1', '100'].map(body), [1, 1, 12, 12, 40, 40, 40, 1, 100]);
 });
 
 // What each person may spend on the site's key a month (lib/ledger.js createMeter): dollars with at most two decimals, in

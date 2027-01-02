@@ -149,7 +149,8 @@ Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RU
 `OWNER_EMAIL` (the one address that sees the people and a check of the server, see [The owner of the site](#the-owner-of-the-site)), `DATA_DIR`,
 `BACKUP_DIR`, `BACKUP_KEEP` and `BACKUP_HOUR` (the nightly copy of the data folder, see [Nightly copy of the data](#nightly-copy-of-the-data)),
 `DEV_EMAIL` (local testing only: skips auth), `MAX_BODY_MB` and the settings of sync (see [Sync](#sync-of-chats-settings-and-projects)).
-- `MAX_BODY_MB`: the largest body of a request, default 40 (it was 100). A larger one is read to its end without
+- `MAX_BODY_MB`: the largest body of a request, default 40 (it was 100); a value that is no whole number means 40, and
+  the least is 1. A larger one is read to its end without
   being kept, and answered 413 once it ended, so the caller hears why. It counts for every route that takes a body:
   an upload of chats, the knowledge files and the road to Claude. nginx's `client_max_body_size` must not be smaller.
   install.sh runs the API with 512 MB of memory and a heap of 384 MB (`NODE_OPTIONS=--max-old-space-size=384`), so that

@@ -2473,3 +2473,16 @@ test('while eight fetches of 99,999 made-up chats from Deleted chats are answere
   const over = await p.post('/v2/trash/fetch', { tids: Array.from({ length: 100001 }, (_, i) => `chat-${String(i).padStart(6, '0')}@1`) });
   assert.deepEqual([over.status, over.json], [400, { error: 'tid' }], 'more than 100,000 tids');
 });
+
+// IMPROVE5 (server-4): MAX_BODY_MB that is no whole number (a typo such as 'lots') used to leave the API without a limit
+// on bodies: a body of 60 MB was kept whole. Now it means the default, 40 MB, and /me says so to the page.
+test('an API started with MAX_BODY_MB=lots keeps the limit of 40 MB: a 60 MB project file is refused with 413', async () => {
+  const app = await api({ DEV_EMAIL: 'owner@example.test', MAX_BODY_MB: 'lots' });
+  try {
+    const p = who(app);
+    const big = await p.put('/kb/doc00001', JSON.stringify({ data: 'x'.repeat(60 * 1024 * 1024) }));
+    assert.equal(big.status, 413, big.text.slice(0, 200));
+    assert.equal((await ok(p.get('/me'))).maxBody, 40 * 1024 * 1024);
+    assert.equal((await p.put('/kb/doc00002', { data: { text: 'small' } })).status, 200, 'a body under the limit is taken');
+  } finally { await app.stop(); }
+});
