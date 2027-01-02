@@ -102,6 +102,7 @@ export function editMessage(chat, i, box) {
 const REPLY_EMPTY = 'A reply needs some text. Cancel keeps it as it was.';
 const REPLY_MOVED = 'The chat went on since, so this reply is no longer the last one. Cancel keeps it as it was.';
 const REPLY_CHANGED = 'The chat changed meanwhile, so the reply could not be put back as it was.';
+const REPLY_GONE = 'The reply changed meanwhile, so your version was not saved.';
 // The text of the box as it is saved: without empty lines above it and without spaces at its end. An indented first
 // line (a code block) keeps its indent.
 const replyText = t => String(t).replace(/^(?:[ \t]*\n)+/, '').trimEnd();
@@ -131,7 +132,7 @@ export function editReply(chat, i, box) {
     if (wrap.question === null) return;                       // closed meanwhile (Esc while it asked)
     if (app.streaming) { toast('Wait until the reply is finished'); return; }
     const c = app.chats.find(x => x.id === id);
-    if (!c || !c.messages[i] || questionKey(c, i) !== wrap.question) { close(); toast(REPLY_CHANGED); return; }
+    if (!c || !c.messages[i] || questionKey(c, i) !== wrap.question) { close(); toast(REPLY_GONE); return; }
     if (i !== c.messages.length - 1) { if (wrap.isConnected) note.say(REPLY_MOVED); else toast(REPLY_MOVED); return; }
     const was = c.messages, edited = editedReply(c.messages[i], text), n = (c.messages[i].versions || [0]).length + 1;
     let release = () => {};
