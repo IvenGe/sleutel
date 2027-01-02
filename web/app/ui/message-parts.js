@@ -6,6 +6,8 @@ import { I } from '../core/icons.js';
 import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { EFFORTS, PROVIDERS } from '../core/providers.js';
+import { plainText } from '../core/chats.js';
+import { pastedText } from '../core/message.js';
 import { priceText, replyCost, roughCost } from '../core/prices.js';
 import { S } from '../core/settings.js';
 import { b64ToBytes, blockKind, fileBody, isStored, kindOf, saveName, thumbOf } from '../core/stored-rules.js';
@@ -112,11 +114,15 @@ function openPicture(b, opener) {
 }
 
 /* ---- the row under a question ---- */
+// The text of the row is what the person wrote (ui/message.js: the typed text and the texts they pasted, an empty line
+// apart): a question that is only a pasted text can be copied too. Branch from here puts the typed text in the box of
+// the new chat and the pasted texts back as the chips a paste makes (ui/thread.js branchChat).
 export const copyMessage = ({ text }) => text && actButton({ icon: I.copy, title: 'Copy message', label: 'Copy message', run: b => copyText(text, b) });
 export const editQuestion = ({ chat, i, box }) => actButton({ icon: I.pen, title: 'Edit and send again', label: 'Edit message',
   run: () => editMessage(chat, i, box) });
-export const branchBefore = ({ chat, i, text }) => i > 0 && actButton({ icon: I.branch, label: 'Branch from here',
-  title: 'Branch: new chat with everything before this message, ready to edit', run: () => branchChat(chat, i - 1, text) });
+const pastedOf = m => (Array.isArray(m.content) ? m.content : []).filter(b => pastedText(b) !== null).map(b => ({ name: b.fileName, text: pastedText(b) }));
+export const branchBefore = ({ chat, m, i }) => i > 0 && actButton({ icon: I.branch, label: 'Branch from here',
+  title: 'Branch: new chat with everything before this message, ready to edit', run: () => branchChat(chat, i - 1, plainText(m), pastedOf(m)) });
 
 /* ---- the row under a reply ---- */
 export const copyReply = ({ text }) => text && actButton({ icon: I.copy, title: 'Copy reply', label: 'Copy reply', run: b => copyText(text, b) });

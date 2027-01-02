@@ -5,7 +5,7 @@ import { I } from '../core/icons.js';
 import { el, uid } from '../core/dom.js';
 import { on } from '../core/events.js';
 import { answerOf, plainText } from '../core/chats.js';
-import { pastedText } from '../core/message.js';
+import { ownText, pastedText } from '../core/message.js';
 import { stepsEl } from './steps.js';
 import { linesOf } from './composer.js';
 import { renderProse } from './markdown.js';
@@ -14,8 +14,9 @@ import { renderProse } from './markdown.js';
 // under the text of a finished reply, top to bottom, and what stands after its row of buttons (the answers of other
 // models, which come with buttons of their own). Every entry of these lists is a function of the message,
 //   ({ chat, m, i, text, files, box, isLast }) => an element, or nothing
-// m is the message, i its place in the chat, text what it says, files the files in a reply, box the message on screen,
-// isLast whether it is the last of the chat.
+// m is the message, i its place in the chat, text what it says (of a question, what the person wrote: the typed text and
+// the texts they pasted, core/message.js ownText), files the files in a reply, box the message on screen, isLast
+// whether it is the last of the chat.
 let actions = { user: [], assistant: [] };
 export function setMessageActions(lists) { actions = lists; }
 let replyParts = [], replyAfter = [];
@@ -136,7 +137,7 @@ function questionEl(chat, m, i) {
   }
   (Array.isArray(m.content) ? m.content : []).forEach((b, k) => { const p = pastedText(b); if (p !== null) box.appendChild(pastedEl(b, p, `${keyOf()}:p${k}:${hashOf(p)}`)); });
   box._tailFrom = box.children.length; box._files = [];
-  box.appendChild(actionsEl(actions.user, { chat, m, i, text, files: [], box, isLast: i === chat.messages.length - 1 }));
+  box.appendChild(actionsEl(actions.user, { chat, m, i, text: ownText(m), files: [], box, isLast: i === chat.messages.length - 1 }));
   return box;
 }
 // Fills the text of a reply and gives the files found in it. The blocks of the reply are told which chat and
@@ -171,7 +172,7 @@ export function messageEl(chat, m, i) { return m.role === 'user' ? questionEl(ch
 export function refreshTail(box, chat, m, i) {
   if (!box || typeof box._tailFrom !== 'number') return false;
   while (box.children.length > box._tailFrom) box.lastElementChild.remove();
-  const user = m.role === 'user', ctx = { chat, m, i, text: user ? plainText(m) : answerOf(m), files: user ? [] : box._files || [], box, isLast: i === chat.messages.length - 1 };
+  const user = m.role === 'user', ctx = { chat, m, i, text: user ? ownText(m) : answerOf(m), files: user ? [] : box._files || [], box, isLast: i === chat.messages.length - 1 };
   if (user) box.appendChild(actionsEl(actions.user, ctx)); else replyTail(box, ctx);
   return true;
 }

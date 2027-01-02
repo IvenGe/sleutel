@@ -15,6 +15,7 @@ import { messageEl, refreshTail, unfold } from './message.js';
 import { chatKey, headKey, settingsKey, tailKey } from './drawn.js';
 import { openChat } from './navigation.js';
 import { autosize } from './composer.js';
+import { addFiles } from './attachments.js';
 import { openChatMenu } from './sidebar.js';
 import { paintAsides } from './asides.js';
 import { paintFind } from './findbar.js';
@@ -264,10 +265,13 @@ export function focusQuestion(node) {
 /* ---- branch a chat: a new chat with the messages up to and including index i ---- */
 // The files the chat keeps on the Sleutel server get copies of their own for the branch first (core/stored.js copyRefs),
 // so that the branch keeps them when the first chat is deleted; a toast says so while that takes a moment. A file that
-// could not be copied is shared with the first chat, and the toast says that too.
+// could not be copied is shared with the first chat, and the toast says that too. draft is the typed text of the
+// question it was branched before, which goes into the message box of the new chat; pasted its pasted texts
+// ([{ name, text }]), which come back there as the chips a paste makes (ui/attachments.js addFiles with pasted: Put it in
+// the box works on them), so that the question can be edited and sent as it was written.
 let branching = false;
 const WHY_NOT = { full: 'there is no room for it on the Sleutel server', gone: 'it is no longer on the Sleutel server' };
-export async function branchChat(chat, i, draft) {
+export async function branchChat(chat, i, draft, pasted = []) {
   if (app.streaming && app.streaming.chatId === chat.id) { toast('Wait until the reply is finished'); return; }
   if (branching) return;
   let nc = branchOf(chat, i, uid(), Date.now()), failed = [];
@@ -277,10 +281,12 @@ export async function branchChat(chat, i, draft) {
     try { ({ chat: nc, failed } = await copyRefs(nc)); } catch { failed = []; } finally { clearTimeout(slow); branching = false; }
   }
   app.chats.push(nc); saveChats(); openChat(nc.id);
-  if (draft) { const inp = $('input'); inp.value = draft; autosize(); inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  const edits = !!draft || pasted.length > 0;
+  if (pasted.length) addFiles(pasted.map(p => new File([p.text], p.name, { type: 'text/plain' })), { pasted: true });
+  if (edits) { const inp = $('input'); inp.value = draft || ''; autosize(); inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   const one = failed.length === 1, kept = failed.length
     ? ` ${failed.map(f => f.name).join(', ')} could not be copied (${WHY_NOT[failed[0].kind] || 'the Sleutel server could not be reached'}), so the branch shows ${one ? 'it' : 'them'} only as long as the first chat keeps ${one ? 'it' : 'them'}.` : '';
-  const said = draft ? 'Branched. Edit your message and send it' : 'Branched into a new chat';
+  const said = edits ? 'Branched. Edit your message and send it' : 'Branched into a new chat';
   toast(kept ? said + '.' + kept : said);
 }
 // The / command that branches the open chat after its last message.

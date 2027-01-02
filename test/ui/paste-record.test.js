@@ -342,6 +342,117 @@ test('drawing a long chat of short questions does not read every earlier message
   assert.ok(many < few * 8, `the roles of the messages were read ${few} times for 100 questions and ${many} times for 400`);
 });
 
+/* ================= IMPROVE5 step 4: the buttons under a question that holds a pasted text, and its fold ================= */
+
+// IMPROVE5 note 15 (recent-1): the row under a question that holds a pasted text takes the text the person wrote, the
+// typed text and the pasted texts (core/message.js ownText): a question that is only a pasted text has Copy message, and
+// Copy message copies both, an empty line apart. Edit message keeps the pasted text as it is and says so (ui/versions.js,
+// .edit-note): Send of the box left empty sends the question again with its blocks (chat/versions.js editedQuestion adds
+// no empty text block), so the model gets what it got the first time. Branch from here puts the pasted texts back as the
+// chips a paste makes, with the typed text in the box. Seen failing on the base (the probe recent/pasted-question-actions
+// of the review of 1b71d6a): the row had no Copy message, the Edit box was empty and its Send did nothing (the box stayed,
+// 2 messages), Copy copied 'Why did the build fail?' only, and the branch's box was empty without a chip.
+// The last question of the last request to the model, without the cache markers (where they stand depends on the turn;
+// requests.test.js pins them).
+const lastUser = () => JSON.parse(JSON.stringify(chats().pop().body.messages.filter(m => m.role === 'user').pop().content, (k, v) => k === 'cache_control' ? undefined : v));
+const rowOf = q => q.locator(':scope > .msg-actions button[aria-label]').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label')));
+const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+test('a question that is only a pasted text has Copy message, and Edit message sends it again as it is', async () => {
+  await page.click('#newChat');
+  await paste(LOG);
+  await until('the chip of the pasted text', async () => (await page.locator('#chips .chip').count()) === 1);
+  await page.click('#send');
+  await ui.reply();
+  const first = lastUser();
+  const q = page.locator('#thread > .msg-user').first();
+  assert.ok((await rowOf(q)).includes('Copy message'), JSON.stringify(await rowOf(q)));
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await q.locator('button[aria-label="Copy message"]').click();
+  await until('the pasted text on the clipboard', async () => (await clipboard()) === LOG);
+  // Edit message: the box is empty (nothing was typed), and the line above it says what Send does with the pasted text.
+  await q.locator('button[aria-label="Edit message"]').click();
+  const box = page.locator('#thread > .edit-box');
+  await box.locator('textarea').waitFor();
+  assert.equal(await box.locator('textarea').inputValue(), '');
+  assert.equal(await box.locator('.edit-note').textContent(), 'The pasted text stays as it is. Type what to add, or choose Send to send it again as it is.');
+  assert.equal(await box.locator('textarea').getAttribute('aria-describedby'), await box.locator('.edit-note').getAttribute('id'));
+  const asked = chats().length;
+  await box.getByRole('button', { name: 'Send' }).click();
+  await until('the question sent again', async () => chats().length === asked + 1);
+  await ui.reply();
+  assert.equal(await page.locator('#thread > .edit-box').count(), 0, 'the box closed');
+  // What went to the model is what went the first time: the pasted text as a file part of its own, and no empty text.
+  assert.deepEqual(lastUser(), first);
+  const c = await ui.sl(() => { const c = window.__sl.current(); return { n: c.messages.length, versions: (c.messages[0].versions || []).length, content: c.messages[0].content.map(b => [b.type, b.fileName || '', b.text.length]) }; });
+  assert.deepEqual(c, { n: 2, versions: 2, content: [['text', 'Pasted text.txt', wrap('Pasted text.txt', LOG).length]] });
+  assert.equal(await page.locator('#thread > .msg-user').first().locator('.ver span').textContent(), '2/2');
+});
+
+test('Copy message of a typed line and a paste copies both, an empty line apart', async () => {
+  await page.click('#newChat');
+  await page.fill('#input', 'What broke?');
+  await paste(LOG);
+  await until('the chip of the pasted text', async () => (await page.locator('#chips .chip').count()) === 1);
+  await page.click('#send');
+  await ui.reply();
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await page.locator('#thread > .msg-user').first().locator('button[aria-label="Copy message"]').click();
+  await until('both on the clipboard', async () => (await clipboard()) === 'What broke?\n\n' + LOG);
+  // Edit message holds the typed line, with the line about the pasted text; a question without one has no such line.
+  await page.locator('#thread > .msg-user').first().locator('button[aria-label="Edit message"]').click();
+  const box = page.locator('#thread > .edit-box');
+  assert.equal(await box.locator('textarea').inputValue(), 'What broke?');
+  assert.equal(await box.locator('.edit-note').count(), 1);
+  await box.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await page.locator('#thread > .edit-box').count(), 0);
+});
+
+test('Branch from here puts the pasted text back as its chip, with the typed line in the box', async () => {
+  await page.click('#newChat');
+  await ui.say('say: hello there');
+  await ui.reply(/hello there/);
+  await page.fill('#input', 'What broke?');
+  await paste(LOG);
+  await until('the chip of the pasted text', async () => (await page.locator('#chips .chip').count()) === 1);
+  await page.click('#send');
+  await ui.reply();
+  const from = await ui.sl(() => window.__sl.app.currentId);
+  await page.locator('#thread > .msg-user').nth(1).locator('button[aria-label="Branch from here"]').click();
+  await until('the branch open', () => ui.sl(from => window.__sl.app.currentId !== from, from));
+  await until('the chip of the pasted text in the branch', async () => (await page.locator('#chips .chip').count()) === 1);
+  assert.equal(await page.inputValue('#input'), 'What broke?');
+  assert.match((await page.locator('#chips .chip').allInnerTexts())[0], /^Pasted text · 600 lines/);
+  assert.equal(await page.locator('#toast').innerText(), 'Branched. Edit your message and send it');
+  assert.deepEqual(await ui.sl(() => window.__sl.current().messages.map(m => m.role)), ['user', 'assistant']);
+  // Put it in the box works on it, as on any pasted text.
+  await page.locator('#chips .chip').getByRole('button', { name: 'Put the pasted text back in the message box' }).click();
+  await until('the text in the box', async () => (await page.locator('#chips .chip').count()) === 0);
+  const inBox = await page.inputValue('#input');
+  assert.ok(inBox.startsWith('What broke?') && inBox.includes(LINE) && inBox.endsWith('line 600: all quiet on the build server, nothing to report here'), inBox.slice(0, 80));
+  await page.fill('#input', '');
+});
+
+test('Send of an empty edit box of a question without a pasted text sends nothing, and says why; a file alone has no Copy message', async () => {
+  await page.click('#newChat');
+  await ui.say('say: plain words');
+  await ui.reply(/plain words/);
+  await page.locator('#thread > .msg-user').first().locator('button[aria-label="Edit message"]').click();
+  const box = page.locator('#thread > .edit-box');
+  assert.equal(await box.locator('.edit-note:not(:empty)').count(), 0, 'no note about a pasted text');
+  await box.locator('textarea').fill('');
+  const asked = chats().length;
+  await box.getByRole('button', { name: 'Send' }).click();
+  await until('the words of the box', async () => (await box.locator('.edit-note').textContent().catch(() => '')) === 'Type a message, or choose Cancel.');
+  await sleep(300);
+  assert.equal(chats().length, asked, 'nothing was sent');
+  assert.equal(await page.locator('#thread > .edit-box').count(), 1, 'the box stays');
+  await box.getByRole('button', { name: 'Cancel' }).click();
+  // A question of an attached file alone has nothing of its own to copy, as before.
+  const title = 'File alone ' + Date.now().toString(36);
+  await put(title, [{ type: 'text', fileName: 'notes.txt', text: wrap('notes.txt', 'the recipe of the okapiberry') }]);
+  assert.ok(!(await rowOf(page.locator('#thread > .msg-user').first())).includes('Copy message'));
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

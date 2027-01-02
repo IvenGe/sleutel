@@ -2001,6 +2001,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 #send[aria-disabled="true"]:active{transform:none}
 .chips{max-height:calc(min(30dvh,168px) + 6px);overflow-y:auto;overscroll-behavior:contain;padding:3px;margin:-3px -3px 7px}
 @media (max-height:500px){.chips{max-height:calc(66px + 6px)}}
+/* ==== improve5-4 ==== */
+/* An edit box has a line above its text (ui/versions.js .edit-note): what happens to a pasted text, or why Send or Save
+   did nothing. */
+.edit-note{margin:0 0 6px;color:var(--muted);font-size:13px;line-height:1.45}
 </style>
 </head>
 <body>

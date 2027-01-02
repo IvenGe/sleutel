@@ -197,3 +197,14 @@ test('a branch marks its copied messages with the fields it was given, and only 
   assert.deepStrictEqual(branchOf(chat, 0, 'n', 1).messages, [user('q')], 'nothing is marked unless it was named');
   setBranchFields(MAIN_FIELDS);
 });
+
+// IMPROVE5 note 15: a question of a pasted text (or of a file) edited with an empty box is sent again with its blocks
+// alone: no empty text block goes to the model. Seen failing on the base: the edited question held { type: 'text', text: '' }.
+test('an edited question with no text keeps its attachments and pasted texts, without an empty text block', async () => {
+  const { editedQuestion } = await load();
+  const pasted = { type: 'text', fileName: 'Pasted text.txt', pasted: true, text: '<file name="Pasted text.txt">\nrow 1\nrow 2\n</file>' };
+  const file = { type: 'text', fileName: 'notes.txt', text: '<file name="notes.txt">\nnote\n</file>' };
+  assert.deepStrictEqual(editedQuestion({ role: 'user', content: [pasted] }, ''), { role: 'user', content: [pasted] });
+  assert.deepStrictEqual(editedQuestion({ role: 'user', content: [file, pasted, { type: 'text', text: 'old' }] }, ''), { role: 'user', content: [file, pasted] });
+  assert.deepStrictEqual(editedQuestion({ role: 'user', content: [pasted, { type: 'text', text: 'old' }] }, 'new'), { role: 'user', content: [pasted, { type: 'text', text: 'new' }] });
+});

@@ -20,8 +20,10 @@ export function stepVersion(chat, i, dir) {
 // What the switch under a message has to say, or null for a message that has only one version.
 export const versionsOf = m => !m.versions || m.versions.length < 2 ? null
   : { label: `${m.vi + 1}/${m.versions.length}`, first: m.vi === 0, last: m.vi === m.versions.length - 1 };
-// A question after it was edited: the new text, with the files that were attached to it.
-export const editedQuestion = (m, text) => ({ role: 'user', content: [...m.content.filter(b => b.fileName), { type: 'text', text }] });
+// A question after it was edited: the new text, with the files that were attached to it (and the texts pasted into it,
+// which are attachments of their own). Without a text (a question of a pasted text or a file, sent again as it was) it
+// holds those blocks alone: no empty text block goes to the model.
+export const editedQuestion = (m, text) => ({ role: 'user', content: [...m.content.filter(b => b.fileName), ...(text ? [{ type: 'text', text }] : [])] });
 // What a branch takes from its chat besides the messages (keep: fields of the chat, copied in this order), what the
 // copied messages lose (drop: fields of a message), and what marks them as copies (mark: fields set to true on each).
 // The features that keep state there decide, so main.js hands the names over.
