@@ -1174,6 +1174,73 @@ test('a Quote while hands-free listens ends it, says the message box was changed
   assert.equal(replies().length, before, 'nothing was sent');
 });
 
+// IMPROVE5 note (11), errors-2 of the review of 1b71d6a: dictation through OpenAI that OpenAI refused for the recording
+// itself. Only a model that is not there (a 404, or a 400 whose words name the model) gives way to the next model; any
+// other answer ends it at once, in words of its own: a recording too short (400 audio_too_short) and one too long (413)
+// say what to do and offer no Try again (the recording is let go); another 400 says why, with Try again; 'No
+// speech-to-text model is available on your OpenAI account.' only when every model was not there. One request per
+// recording unless a model is not there. Seen failing before the cure: a recording too short, and a file OpenAI could not
+// read, asked all three models and said 'No speech-to-text model is available on your OpenAI account.'; one too long said
+// '… still too large for OpenAI … Remove an attachment, or turn on the computer …' with Try again (the probe
+// errors/p3-dictation of the review saw the same).
+test('a dictation OpenAI refused for the recording itself says why in one request, and only a model that is not there gives way to the next', async () => {
+  await reset();
+  await page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+    window.MediaRecorder = class { constructor() { this.mimeType = 'audio/webm'; } start() {}
+      stop() { this.ondataavailable({ data: new Blob(['pretend speech'], { type: 'audio/webm' }) }); setTimeout(() => this.onstop(), 0); } };
+  });
+  const was = await S(() => JSON.stringify({ voice: window.__sl.S.voice, key: window.__sl.S.keys.openai || null }));
+  await S(() => { const s = window.__sl.S; s.keys.openai = s.keys.openai || 'sk-test-openai'; s.voice = { ...s.voice, engine: 'openai' }; window.__sl.saveSettings(); });
+  // The transcriptions, answered in turn from answers, and the model each one asked for.
+  const AT = /api\.openai\.com\/v1\/audio\/transcriptions/, answers = [], models = [];
+  await page.route(AT, r => {
+    models.push((String(r.request().postDataBuffer() || '').match(/name="model"\r\n\r\n([^\r]+)/) || [])[1]);
+    const a = answers.shift() || { status: 500, body: { error: { message: 'The server had an error while processing your request.' } } };
+    return r.fulfill({ status: a.status, contentType: 'application/json', body: JSON.stringify(a.body) });
+  });
+  const shown = () => page.evaluate(() => { const t = document.getElementById('toast'); return { text: (t.querySelector('.toast-text') || t).textContent,
+    tryAgain: !!t.querySelector('.toast-act') }; });
+  const dictate = async (...given) => {
+    answers.length = 0; answers.push(...given); models.length = 0;
+    await page.fill('#input', ''); await noToasts();
+    await page.click('#mic'); await toasted('Recording… tap the microphone again to stop'); await page.click('#mic');
+    await toasted('Turning your speech into text…');
+    await until(async () => { const t = (await toasts()).filter(x => x !== 'Recording… tap the microphone again to stop' && x !== 'Turning your speech into text…'); return t.length > 0 || await box(); }, 'what the dictation came to');
+    await sleep(300);
+    return { ...(await shown()), models: models.slice(), box: await box() };
+  };
+  const err = (status, error) => ({ status, body: { error: { type: 'invalid_request_error', ...error } } });
+  const KEPT = ' Choose Try again while this message shows: the recording is kept until then.';
+  try {
+    // Too short: one request, what to do, no Try again.
+    const short = await dictate(err(400, { message: 'Audio file is too short. Minimum audio length is 0.1 seconds.', param: 'file', code: 'audio_too_short' }));
+    assert.deepEqual(short, { text: 'Your recording was too short to turn into text. Tap the microphone and speak a little longer.', tryAgain: false, models: ['gpt-4o-transcribe'], box: '' });
+    // A 400 of the words too short with no code, as some answers have it: the same.
+    const shortWords = await dictate(err(400, { message: 'Audio file is too short. Minimum audio length is 0.1 seconds.', param: 'file' }));
+    assert.deepEqual([shortWords.text, shortWords.tryAgain, shortWords.models.length], ['Your recording was too short to turn into text. Tap the microphone and speak a little longer.', false, 1]);
+    // A file OpenAI cannot read: one request, OpenAI's words, with Try again.
+    const bad = await dictate(err(400, { message: 'Invalid file format. Supported formats: flac, mp3, webm', param: 'file', code: 'invalid_value' }));
+    assert.deepEqual(bad, { text: 'Your recording could not be turned into text. OpenAI refused it (error 400): Invalid file format. Supported formats: flac, mp3, webm.' + KEPT, tryAgain: true, models: ['gpt-4o-transcribe'], box: '' });
+    assert.doesNotMatch(bad.text, /No speech-to-text model|Change the message|attachment/);
+    await page.evaluate(() => { const x = document.querySelector('#toast .toast-x'); if (x) x.click(); });
+    // Too long: OpenAI takes at most 25 MB; no Try again, and nothing about attachments or the computer.
+    const long = await dictate({ status: 413, body: { error: { message: 'Maximum content size limit (26214400) exceeded (26234567 bytes read)', type: 'server_error', code: null } } });
+    assert.deepEqual(long, { text: 'Your recording could not be turned into text: it is too long for OpenAI (at most 25 MB). Record it in shorter parts.', tryAgain: false, models: ['gpt-4o-transcribe'], box: '' });
+    // A model that is not there gives way to the next: a 404 model_not_found, and a 400 that names the model.
+    const next = await dictate(err(404, { message: 'The model `gpt-4o-transcribe` does not exist or you do not have access to it.', code: 'model_not_found' }),
+      err(400, { message: 'This model is not available for audio transcription.', param: 'model' }), { status: 200, body: { text: 'hello there' } });
+    assert.deepEqual([next.models, next.box], [['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'], 'hello there']);
+    // None of the three there: only then no model is available.
+    const none = await dictate(err(404, { message: 'The model `gpt-4o-transcribe` does not exist or you do not have access to it.', code: 'model_not_found' }),
+      err(400, { message: 'This model is not available for audio transcription.', param: 'model' }), err(400, { message: 'Invalid model whisper-1.', param: null }));
+    assert.deepEqual(none, { text: 'No speech-to-text model is available on your OpenAI account.', tryAgain: false, models: ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'], box: '' });
+  } finally {
+    await page.unroute(AT);
+    await S(w => { const o = JSON.parse(w), s = window.__sl.S; s.voice = o.voice; if (o.key) s.keys.openai = o.key; else delete s.keys.openai; window.__sl.saveSettings(); }, was);
+  }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

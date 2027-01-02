@@ -120,14 +120,20 @@ export async function askStream(p, q, onText = () => {}) {
 // address was moved, may stand behind the same nginx as this page: its 401 is its key's, with or without a type. What
 // Anthropic says to a key always names its type, so its refusal of the site's key keeps its words (siteKeySays).
 export async function apiError(res, p) {
-  let detail = '', type = null, notJson = false;
+  let detail = '', type = null, param = null, code = null, notJson = false;
+  const word = x => (typeof x === 'string' && x.length <= 64 ? x : null);
   try {
     const got = await res.json(), j = Array.isArray(got) ? got[0] : got;      // Google answers some errors as a list of one
     detail = j?.error?.message || j?.message || '';
-    if (typeof j?.error?.type === 'string' && j.error.type.length <= 64) type = j.error.type;
+    type = word(j?.error?.type);
+    // What the error names (OpenAI's param and code: 'model', 'audio_too_short'), for a caller that tells them apart
+    // (features/voice.js: a model that is not there, a recording too short).
+    param = word(j?.error?.param); code = word(j?.error?.code);
   } catch (err) { notJson = !!err && err.name === 'SyntaxError'; }
   const e = new Error(detail || `Request failed (${res.status})`); e.status = res.status; e.provider = p;
   if (type) e.type = type;
+  if (param) e.param = param;
+  if (code) e.code = code;
   let here = null;
   try { if (res.url && typeof location !== 'undefined' && location.origin) here = new URL(res.url).origin === location.origin; } catch {}
   if (here === false) e.site = false;
