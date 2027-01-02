@@ -6,6 +6,8 @@ import { app, holdChat } from '../core/app.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { pastedText } from '../core/message.js';
 import { saveChats } from '../core/save.js';
+import { goesTo } from '../core/providers.js';
+import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { branchAt, editedQuestion, editedReply, stepVersion, versionsOf } from '../chat/versions.js';
 import { mayGoOut, runAssistant } from '../chat/send.js';
@@ -93,8 +95,8 @@ export function editMessage(chat, i, box) {
 // editedReply) and the original stays one click away, as version 1 of the switch under it; the next message sends the
 // edited one as the history, and the row under it says 'Edited by you'. The toast has Undo, which puts the reply back as
 // it was while nothing was added to the chat. A text that holds a saved password or a key asks first, as the box of a
-// question does, since it goes to the service with the next message. The same text closes the box and changes nothing;
-// an empty one says why nothing was saved.
+// question does, in words of its own (KEEP): Save sends nothing, the text goes to the service with the next message.
+// The same text closes the box and changes nothing; an empty one says why nothing was saved.
 // The box is kept by the thread as the box of a question is (ui/thread.js editOpen, marked as a reply's), while the
 // reply stands in its place with the same text, also once the chat went on after it (Save then says it is no longer the
 // last one, and Cancel keeps it as it was); while it is open the chat is busy (core/app.js holdChat), and during Undo
@@ -104,6 +106,11 @@ const REPLY_EMPTY = 'A reply needs some text. Cancel keeps it as it was.';
 const REPLY_MOVED = 'The chat went on since, so this reply is no longer the last one. Cancel keeps it as it was.';
 const REPLY_CHANGED = 'The chat changed meanwhile, so the reply could not be put back as it was.';
 const REPLY_GONE = 'The reply changed meanwhile, so your version was not saved.';
+// The question before a reply that holds a saved password or a key is saved: Save sends nothing, the text goes to the
+// service with the next message (chat/send.js mayGoOut asks it in these words).
+const KEEP = what => ({ title: what === 'key' ? 'Keep a key in this reply?' : 'Keep a saved password in this reply?',
+  text: `This reply holds ${what === 'key' ? 'one of the keys Sleutel uses' : 'one of your saved passwords'}. It goes to ${goesTo(S.provider)}, with your next message.`,
+  yes: 'Save anyway' });
 // The text of the box as it is saved: without empty lines above it and without spaces at its end. An indented first
 // line (a code block) keeps its indent.
 const replyText = t => String(t).replace(/^(?:[ \t]*\n)+/, '').trimEnd();
@@ -132,7 +139,7 @@ export function editReply(chat, i, box) {
     const text = replyText(ta.value);
     if (!text.trim()) { note.say(REPLY_EMPTY); return; }
     if (text === before) { close(); return; }
-    if (!await mayGoOut(text)) { if (ta.isConnected) ta.focus(); return; }
+    if (!await mayGoOut(text, KEEP)) { if (ta.isConnected) ta.focus(); return; }
     if (wrap.question === null) return;                       // closed meanwhile (Esc while it asked)
     if (app.streaming) { toast('Wait until the reply is finished'); return; }
     const c = app.chats.find(x => x.id === id);
