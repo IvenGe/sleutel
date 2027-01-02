@@ -159,7 +159,8 @@ export function editProject(pr, then) {
     values: { ...(pr || {}), computer: was }, onDelete: pr ? () => deleteProject(pr) : null,
     onSave: ({ computer: picked, ...v }) => {
       if (!v.name) return 'Give the project a name.';
-      if (pr) { const before = projectText(pr); Object.assign(pr, v); if (projectText(pr) !== before) forgetProject(before); } else { pr = { id: uid(), ...v }; app.projects.push(pr); }
+      // A new project opens the Projects of the list where they were folded, so that it shows there.
+      if (pr) { const before = projectText(pr); Object.assign(pr, v); if (projectText(pr) !== before) forgetProject(before); } else { pr = { id: uid(), ...v }; app.projects.push(pr); setFolded(false); }
       if (server && picked !== undefined && picked !== was) { if (picked === SAME) delete pr.envId; else pr.envId = picked === DEFAULT ? '' : picked; }
       saveProjects(); renderAll();
       const said = then ? then(pr) : 'Project saved';
