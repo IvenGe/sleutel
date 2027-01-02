@@ -445,6 +445,46 @@ test('Try again of Deleted chats that fails again keeps the focus on the line th
   await closeAll(A);
 });
 
+// IMPROVE5 note (10), n10 of IMPROVE4 step 5: a Restore whose request the Sleutel server answered with an error says what
+// the server did, in the words of the rest of the page, never that the server could not be reached: the batch that puts
+// the chat back answered with the 502 page of nginx, or refused with a 403, and the read of its place among the chats
+// answered 502. A request that got no answer at all keeps the words of today. Seen failing before the cure: each said
+// 'The chat could not be restored. The Sleutel server could not be reached. Try again in a moment.' (restoreJob mapped
+// every answer that was no 200, 401, 409 or 413 to offline).
+test('a Restore the Sleutel server answered with an error says what the server did, not that it could not be reached', async () => {
+  const NGINX = { status: 502, contentType: 'text/html', body: '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>' };
+  const FIREWALL = { status: 403, contentType: 'text/html', body: '<html><body>Access denied</body></html>' };
+  const BAD = 'The chat could not be restored. The Sleutel server did not answer properly (error 502). Try again in a moment.';
+  await made(A, chat('trash-refused', 'Refused back'));
+  await deleted(A, 'trash-refused', 'Refused back');
+  await openTrash(A);
+  const restoreSays = async (match, answer) => {
+    await clearToast(A);
+    const route = r => !match(r.request()) ? r.fallback() : answer ? r.fulfill(answer) : r.abort('connectionrefused');
+    await A.page.route('**/api/**', route);
+    try {
+      await rowOf(A, 'Refused back').getByRole('button', { name: 'Restore Refused back' }).click();
+      await A.page.waitForFunction(() => /^The chat could not be restored/.test(document.getElementById('toast').textContent), null, { timeout: 20000 });
+      return A.page.evaluate(() => document.getElementById('toast').textContent);
+    } finally { await A.page.unroute('**/api/**', route); await until('the list to be free', () => A.page.evaluate(() => document.getElementById('trashBox').getAttribute('aria-busy') !== 'true')); }
+  };
+  // The batch of the restore: the one that names this chat.
+  const itsBatch = q => q.method() === 'POST' && new URL(q.url()).pathname === '/api/batch' && (q.postData() || '').includes('"trash-refused"');
+  const itsPlace = q => { const u = new URL(q.url()); return u.pathname === '/api/sync' && u.searchParams.get('ids') === 'trash-refused'; };
+  assert.equal(await restoreSays(itsBatch, NGINX), BAD, 'the batch answered with the 502 page of nginx');
+  assert.equal(await restoreSays(itsBatch, FIREWALL), 'The chat could not be restored. The Sleutel server refused this (error 403).', 'the batch refused with a 403 page');
+  assert.equal(await restoreSays(itsPlace, NGINX), BAD, 'its place among the chats answered with the 502 page of nginx');
+  // No answer at all, as today.
+  assert.equal(await restoreSays(itsBatch, null), 'The chat could not be restored. The Sleutel server could not be reached. Try again in a moment.', 'the batch got no answer');
+  assert.equal(await holds(A, 'trash-refused'), false, 'nothing came back');
+  // Once the server answers, Restore brings it back.
+  await clearToast(A);
+  await rowOf(A, 'Refused back').getByRole('button', { name: 'Restore Refused back' }).click();
+  await toastIs(A, /is back in your chats/);
+  assert.equal(await holds(A, 'trash-refused'), true);
+  await closeAll(A);
+});
+
 test('the pages logged no errors', () => {
   for (const u of [A, B, C, D]) if (u) assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });
