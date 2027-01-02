@@ -444,6 +444,9 @@ test('a change of the paired devices that the server has no room for says so in 
   await page.route('**/api/paired/pause', full);
   try {
     const sw = section().getByRole('switch', { name: 'Pause all paired devices' }), was = await sw.isChecked();
+    // A toast of an earlier test can still show (the one of Unpair stays 4.8 s, and the tests after it can take less):
+    // it goes first, so that the toast waited for is the answer of this click, as in the test below.
+    await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
     await sw.click();
     await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on'), null, { timeout: 10000, polling: 50 });
     assert.equal(await page.locator('#toast').textContent(), NO_ROOM);
