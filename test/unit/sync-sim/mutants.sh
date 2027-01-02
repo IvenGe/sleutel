@@ -120,8 +120,8 @@ echo "$sn server mutants: $scaught caught, $sbad survivors or patterns not found
 
 # ---- the page's rules (web/app/core/sync-rules.js), under their unit tests, the probes and the P1 histories ----
 pcopy() {
-  mkdir -p "$1/web" "$1/api" "$1/test/unit/sync-sim" "$1/test/fixtures" &&
-  cp -R "$ROOT/web/app" "$1/web/" && cp -R "$ROOT/api/lib" "$1/api/" && cp -R "$ROOT/test/fixtures/." "$1/test/fixtures/" &&
+  mkdir -p "$1/web" "$1/api/test/unit" "$1/test/unit/sync-sim" "$1/test/fixtures" &&
+  cp -R "$ROOT/web/app" "$1/web/" && cp -R "$ROOT/api/lib" "$1/api/" && cp "$ROOT/api/test/unit/fakes.js" "$1/api/test/unit/" && cp -R "$ROOT/test/fixtures/." "$1/test/fixtures/" &&
   cp "$ROOT/test/unit/sync-rules.test.js" "$ROOT/test/unit/sync-merge-chat.test.js" "$ROOT/test/unit/sync-merge3.test.js" "$ROOT/test/unit/sync-p1.test.js" "$1/test/unit/" &&
   cp -R "$HERE/a" "$HERE/c" "$HERE/server" "$HERE/probes" "$HERE/p1" "$1/test/unit/sync-sim/"
 }
