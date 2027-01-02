@@ -29,6 +29,10 @@ const message = (role, text) => ({ role, content: [{ type: 'text', text }] });
 // againstHere reads it, so that a chat imported then is still the same conversation: the same file again adds nothing,
 // and a newer one adds what was said since. Kept beside the message, never in it (nothing of it is stored or sent).
 const BEFORE = new WeakMap();
+// What the import of IMPROVE4 made of an answer with an update of a Claude.ai artifact that named no title of its own: it
+// called it Artifact, where it now takes the title of the artifact it changes (artifactOf). A chat imported then is still
+// the same conversation (againstHere), as with BEFORE.
+const UNTITLED = new WeakMap();
 // The last line of a message with attached files: their names, else how many pictures it held (when it held nothing else).
 const attached = (names, pictures) => names.length ? 'Attached: ' + names.join(', ') : pictures ? `Attached: ${pictures === 1 ? 'a picture' : pictures + ' pictures'}` : '';
 // The line a conversation starts with when its first question could not be read (a kind of message that is not imported):
@@ -138,25 +142,34 @@ function fromChatGPT(conv, seen) {
 // it) or a part of it (new_str, to update it), as its title and a code block in the language it names, else the one of
 // its type. '' for any other block: the calls of other tools (a search, the analysis tool) and their results.
 const ARTIFACT_LANG = { 'text/html': 'html', 'image/svg+xml': 'svg', 'application/vnd.ant.react': 'jsx', 'application/vnd.ant.mermaid': 'mermaid', 'text/markdown': 'markdown', 'application/vnd.ant.code': '' };
-function artifactOf(b) {
+// An update that names no title of its own takes the title of the last artifact of its id created or rewritten before it
+// in the conversation (titles: id -> title, filled here as the conversation is read, in its order; one that named none
+// leaves the title it had), else Artifact. titles null: as the import of IMPROVE4 named it (Artifact), for UNTITLED.
+function artifactOf(b, titles) {
   if (!isObj(b) || b.type !== 'tool_use' || b.name !== 'artifacts' || !isObj(b.input)) return '';
-  const i = b.input, update = i.command === 'update', text = update ? i.new_str : i.content;
+  const i = b.input, update = i.command === 'update', text = update ? i.new_str : i.content, id = isText(i.id) ? i.id : '';
+  if (titles && !update && id && oneLine(i.title)) titles.set(id, oneLine(i.title));
   if (!isText(text) || !text.trim()) return '';
   const lang = langOf(i.language) || (isText(i.type) && own(ARTIFACT_LANG, i.type) ? ARTIFACT_LANG[i.type] : '');
-  return codeBlock(`**${oneLine(i.title) || 'Artifact'}**${update ? ' (changed part)' : ''}`, text, lang);
+  const title = oneLine(i.title) || (update && titles && id && titles.get(id)) || 'Artifact';
+  return codeBlock(`**${title}**${update ? ' (changed part)' : ''}`, text, lang);
 }
 // A message of the conversation: its text blocks and artifacts in their order, joined with an empty line (the message's
 // text when it has none), and the names of the files attached to it as its last line. null when it cannot be read.
-function claudeMessage(m, seen) {
+function claudeMessage(m, seen, titles) {
   if (!isObj(m) || (m.sender !== 'human' && m.sender !== 'assistant')) return null;
-  const blocks = Array.isArray(m.content) ? m.content.map(b => (isObj(b) && b.type === 'text' && isText(b.text) && b.text.trim() ? b.text : artifactOf(b))).filter(Boolean) : [];
-  const text = blocks.length ? blocks.join('\n\n') : isText(m.text) ? m.text : '';
   const files = [...(Array.isArray(m.attachments) ? m.attachments : []), ...(Array.isArray(m.files) ? m.files : [])].filter(f => isObj(f) && isText(f.file_name) && f.file_name.trim());
   seen.pictures += files.filter(f => f.file_kind === 'image').length;
   const names = [...new Set(files.map(f => f.file_name.trim()))];
-  const all = [text.trim() ? text : '', attached(names, 0)].filter(Boolean).join('\n\n');
+  const textWith = named => {
+    const blocks = Array.isArray(m.content) ? m.content.map(b => (isObj(b) && b.type === 'text' && isText(b.text) && b.text.trim() ? b.text : artifactOf(b, named))).filter(Boolean) : [];
+    const text = blocks.length ? blocks.join('\n\n') : isText(m.text) ? m.text : '';
+    return [text.trim() ? text : '', attached(names, 0)].filter(Boolean).join('\n\n');
+  };
+  const all = textWith(titles), untitled = textWith(null);
   if (!all) return '';
   const got = message(m.sender === 'human' ? 'user' : 'assistant', all);
+  if (untitled !== all) UNTITLED.set(got, untitled);
   // As an import made it before artifacts came in: of the text blocks alone (BEFORE).
   const plain = Array.isArray(m.content) ? m.content.filter(b => isObj(b) && b.type === 'text' && isText(b.text) && b.text.trim()).map(b => b.text) : [];
   const was0 = plain.length ? plain.join('\n\n') : isText(m.text) ? m.text : '';
@@ -168,7 +181,8 @@ function fromClaude(conv, seen) {
   if (!isObj(conv) || !Array.isArray(conv.chat_messages)) return null;
   const messages = [];
   let unread = 0;
-  for (const m of conv.chat_messages) { const got = claudeMessage(m, seen); if (got === null) unread++; else if (got) messages.push(got); }
+  const titles = new Map();           // the titles of the artifacts of this conversation, by their id (artifactOf)
+  for (const m of conv.chat_messages) { const got = claudeMessage(m, seen, titles); if (got === null) unread++; else if (got) messages.push(got); }
   const raw = isText(conv.uuid) && conv.uuid ? conv.uuid : JSON.stringify([conv.name ?? null, conv.created_at ?? null, conv.updated_at ?? null]);
   return { raw, title: conv.name, created: fromIso(conv.created_at), updated: fromIso(conv.updated_at), messages, unread };
 }
@@ -216,8 +230,9 @@ export function readOtherExport(json) {
 // one, or a chat gone on here after all the file has), and { kind: 'changed', more: [] } when both hold messages the
 // other lacks: changed here since its import (an edit, a question of its own), so it is left as it is. Messages are
 // compared by their role and the text of their text blocks. A chat imported before artifacts and canvases came in is
-// compared as that import made it (BEFORE): a message of the file is the same as one here when it is what that import
-// made of it, and one it left out is passed over where the chat here goes on without it. One it left out at the end
+// compared as that import made it (BEFORE), and one imported while an update of an artifact was called Artifact as that
+// import made it (UNTITLED): a message of the file is the same as one here when it is what that import made of it, and
+// one it left out is passed over where the chat here goes on without it. One it left out at the end
 // of the file comes in with what follows it, as it cannot be told from one said since.
 const textOf = m => !isObj(m) ? '' : isText(m.content) ? m.content
   : Array.isArray(m.content) ? m.content.filter(b => isObj(b) && b.type === 'text' && isText(b.text)).map(b => b.text).join('\n') : '';
@@ -225,7 +240,7 @@ const sameMessage = (a, b) => isObj(a) && isObj(b) && a.role === b.role && textO
 export function againstHere(here, there) {
   const mine = isObj(here) && Array.isArray(here.messages) ? here.messages : null, theirs = isObj(there) && Array.isArray(there.messages) ? there.messages : [];
   if (!mine) return { kind: 'changed', more: [] };
-  const asBefore = (a, b) => BEFORE.has(b) && isObj(a) && a.role === b.role && textOf(a) === BEFORE.get(b);
+  const asBefore = (a, b) => isObj(a) && a.role === b.role && ((BEFORE.has(b) && textOf(a) === BEFORE.get(b)) || (UNTITLED.has(b) && textOf(a) === UNTITLED.get(b)));
   let j = 0;
   for (const m of mine) {
     while (j < theirs.length && BEFORE.get(theirs[j]) === '' && !sameMessage(m, theirs[j])) j++;

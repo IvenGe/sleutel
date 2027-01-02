@@ -317,3 +317,42 @@ test('againstHere: a chat imported before artifacts and canvases came in is the 
   assert.deepStrictEqual(againstHere({ messages: now.messages.slice() }, gptNewer), { kind: 'more', more: gptNewer.messages.slice(6) });
   assert.deepStrictEqual(againstHere({ messages: now.messages.slice() }, readOtherExport(gpt(6)).chats[0]), { kind: 'same', more: [] });
 });
+
+// IMPROVE5 n4 (note 27): an update of a Claude.ai artifact often names no title of its own, and then came in as
+// '**Artifact** (changed part)' (seen by the check of the person of IMPROVE4 step 2). It now takes the title of the last
+// artifact of the same id created or rewritten before it in that conversation, else Artifact as before. A chat imported
+// with the old name is still the same conversation: the same file adds nothing and a newer one what came after.
+test('an update of a Claude.ai artifact takes the title of the artifact it changes; a chat imported with Artifact still takes what came after', async () => {
+  const { readOtherExport, againstHere } = await load();
+  const use = input => ({ type: 'tool_use', name: 'artifacts', input });
+  const ask = text => ({ sender: 'human', text, content: [{ type: 'text', text }] });
+  const conv = (uuid, msgs) => ({ uuid, name: 'Adder', created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:05:00Z', chat_messages: msgs });
+  const MSGS = [ask('Write an add function'),
+    { sender: 'assistant', text: 'x', content: [use({ id: 'add', type: 'application/vnd.ant.code', language: 'python', title: 'add.py', command: 'create', content: 'def add(a, b):\n    return a + b' })] },
+    ask('Make it safer'),
+    { sender: 'assistant', text: 'x', content: [{ type: 'text', text: 'Changed.' }, use({ id: 'add', command: 'update', old_str: 'a + b', new_str: 'int(a) + int(b)' })] },
+    ask('And a page'),
+    { sender: 'assistant', text: 'x', content: [use({ id: 'ghost', command: 'update', old_str: 'x', new_str: '<p>Hi</p>' })] }];
+  const got = readOtherExport([conv('conv-titles', MSGS)]).chats[0];
+  assert.deepStrictEqual(said(got).slice(3).map(([, t]) => t), [
+    `Changed.\n\n**add.py** (changed part)\n\n${FENCE}\nint(a) + int(b)\n${FENCE}`, 'And a page',
+    `**Artifact** (changed part)\n\n${FENCE}\n<p>Hi</p>\n${FENCE}`], 'the title of the artifact it changes; Artifact for an id never created');
+  // The last one created or rewritten before it counts (a rewrite that names no title leaves the one it had); an update's
+  // own title is kept; another conversation has titles of its own.
+  const two = readOtherExport([conv('conv-rewrite', [ask('Go'), { sender: 'assistant', text: 'x', content: [
+    use({ id: 'add', command: 'create', title: 'add.py', content: 'a' }), use({ id: 'add', command: 'rewrite', title: 'sum.py', content: 'b' }),
+    use({ id: 'add', command: 'update', new_str: 'c' }), use({ id: 'add', command: 'update', title: 'plus.py', new_str: 'd' }),
+    use({ id: 'add', command: 'rewrite', content: 'f' }), use({ id: 'add', command: 'update', new_str: 'g' })] }]),
+  conv('conv-other', [ask('Go on'), { sender: 'assistant', text: 'x', content: [use({ id: 'add', command: 'update', new_str: 'e' })] }])]).chats;
+  assert.deepStrictEqual(said(two[0])[1][1].split('\n\n').filter(l => l.startsWith('**')),
+    ['**add.py**', '**sum.py**', '**sum.py** (changed part)', '**plus.py** (changed part)', '**Artifact**', '**sum.py** (changed part)']);
+  assert.deepStrictEqual(said(two[1])[1][1].split('\n\n')[0], '**Artifact** (changed part)');
+  // As the import of IMPROVE4 made it: every update named Artifact.
+  const then = { messages: got.messages.map(x => ({ role: x.role, content: [{ type: 'text', text: x.content[0].text.replace('**add.py** (changed part)', '**Artifact** (changed part)') }] })) };
+  assert.notDeepStrictEqual(then.messages[3], got.messages[3]);
+  assert.deepStrictEqual(againstHere(then, readOtherExport([conv('conv-titles', MSGS)]).chats[0]), { kind: 'same', more: [] }, 'the same file again');
+  const newer = readOtherExport([conv('conv-titles', [...MSGS, ask('Thanks'), { sender: 'assistant', text: 'x', content: [{ type: 'text', text: 'Glad to help.' }] }])]).chats[0];
+  assert.deepStrictEqual(againstHere(then, newer), { kind: 'more', more: newer.messages.slice(6) }, 'a newer file adds what came after');
+  const edited = { messages: then.messages.slice() }; edited.messages[3] = { role: 'assistant', content: [{ type: 'text', text: 'Changed here.' }] };
+  assert.deepStrictEqual(againstHere(edited, newer).kind, 'changed', 'an answer changed here is still a change');
+});
