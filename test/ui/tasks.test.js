@@ -1210,6 +1210,10 @@ test('a save of the list the server has no room for says so, and the editor keep
     await page.click('#edCancel');                                          // what was typed: it asks first
     assert.equal((await question()).title, 'Discard your changes?'); await page.click('#cfYes'); await closed();
     await menu('task-full', 'Pause'); await toast(new RegExp('^' + NO_ROOM.replace(/[.]/g, '\\.') + '$'));
+    // The Delete says the same words, while those of the Pause still show (for 5.2 s): they go first, so that the test
+    // waits for the answer of the Delete itself. Otherwise its list could reach the server once the 507 is gone, and
+    // delete the tasks the next test put there.
+    await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
     await menu('task-full', 'Delete'); await question(); await page.click('#cfYes');
     await toast(new RegExp('^' + NO_ROOM.replace(/[.]/g, '\\.') + '$'));
   } finally { await page.unroute(TASKS, full); }
