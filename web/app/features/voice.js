@@ -184,7 +184,8 @@ function letGo(rec = held) {
 // a 400 whose error names the model) gives way to the next, so a recording goes once unless a model is not there. Any
 // other answer ends it with OpenAI's own words (notTurned). The text that comes goes at the end of the message box.
 const MODELS = ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'];
-const notThere = e => e.status === 404 || (e.status === 400 && (modelGone(e) || e.param === 'model' || /\bInvalid model\b/i.test(e.message || '')));
+// A project that may not use a model gets a 403 whose code is model_not_found: that model is not there for it either.
+const notThere = e => e.status === 404 || e.code === 'model_not_found' || (e.status === 400 && (modelGone(e) || e.param === 'model' || /\bInvalid model\b/i.test(e.message || '')));
 async function transcribe(rec) {
   const inp = $('input');
   const fd = new FormData(); fd.append('file', rec.blob, 'speech.webm'); if (rec.lang) fd.append('language', rec.lang);
@@ -202,20 +203,15 @@ async function transcribe(rec) {
 }
 // A transcription that failed says why, without the Retry of a reply, and offers Try again with the recording kept. A
 // recording OpenAI refused for its length says what to do instead, and is let go: sending it again cannot help. Another
-// 400 about the recording itself (a file it cannot read) says OpenAI's own words: explain() speaks of a message and its
-// attachments, which a recording is not. A 400 of the key keeps the words explain() gives it.
+// 400 about the recording itself (a file it cannot read) says OpenAI's own words, with nothing about a message or an
+// attachment, which a recording is not (explain() of a 'recording'); a 400 of the key, or one about the account, keeps
+// the words explain() gives it.
 const TOO_LONG = 'Your recording could not be turned into text: it is too long for OpenAI (at most 25 MB). Record it in shorter parts.';
 const TOO_SHORT = 'Your recording was too short to turn into text. Tap the microphone and speak a little longer.';
-const saidOf = e => { const t = String(e.message || '').trim(); return !t || /^Request failed \(\d+\)$/.test(t) ? '' : t; };
-function turnedWhy(e) {
-  const said = saidOf(e);
-  if (e && e.status === 400 && !/api.?key/i.test(said)) return `OpenAI refused it (error 400)${said ? `: ${said}${/[.!?]$/.test(said) ? '' : '.'}` : '.'}`;
-  return withoutRetry(explain(e, 'openai'));
-}
 function notTurned(rec, e) {
   const short = !!e && e.status === 400 && (e.code === 'audio_too_short' || /\btoo short\b/i.test(e.message || ''));
   if (e && (e.status === 413 || short)) { letGo(rec); toast(short ? TOO_SHORT : TOO_LONG); return; }
-  const why = 'Your recording could not be turned into text. ' + turnedWhy(e || {});
+  const why = 'Your recording could not be turned into text. ' + withoutRetry(explain(e || {}, 'openai', 'recording'));
   if (rec.gone) { toast(why); return; }
   if (!rec.timer) rec.timer = setTimeout(() => letGo(rec), KEEP_MS);
   rec.note = toastAction(why + ' Choose Try again while this message shows: the recording is kept until then.', 'Try again',

@@ -1273,6 +1273,17 @@ test('a dictation OpenAI refused for the recording itself says why in one reques
     const next = await dictate(err(404, { message: 'The model `gpt-4o-transcribe` does not exist or you do not have access to it.', code: 'model_not_found' }),
       err(400, { message: 'This model is not available for audio transcription.', param: 'model' }), { status: 200, body: { text: 'hello there' } });
     assert.deepEqual([next.models, next.box], [['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'], 'hello there']);
+    // The fix round of note (11) (the checkers' findings): a project that may not use a model, which OpenAI answers with a
+    // 403 model_not_found, gives way to the next model too; seen failing before the cure: only gpt-4o-transcribe was asked,
+    // and the toast ran OpenAI's words into the next sentence ('… model `gpt-4o-transcribe` Choose Try again …').
+    const denied = await dictate(err(403, { message: 'Project `proj_test` does not have access to model `gpt-4o-transcribe`', code: 'model_not_found' }),
+      { status: 200, body: { text: 'hello from the next model' } });
+    assert.deepEqual([denied.models, denied.box], [['gpt-4o-transcribe', 'gpt-4o-mini-transcribe'], 'hello from the next model']);
+    // A refusal about the account (its billing limit) says to check the account, never a message, with Try again.
+    const bill = await dictate(err(400, { message: 'Billing hard limit has been reached', param: null, code: 'billing_hard_limit_reached' }));
+    assert.deepEqual(bill, { text: 'Your recording could not be turned into text. OpenAI refused this for your account (error 400): Billing hard limit has been reached. Check your OpenAI account.' + KEPT,
+      tryAgain: true, models: ['gpt-4o-transcribe'], box: '' });
+    await page.evaluate(() => { const x = document.querySelector('#toast .toast-x'); if (x) x.click(); });
     // None of the three there: only then no model is available.
     const none = await dictate(err(404, { message: 'The model `gpt-4o-transcribe` does not exist or you do not have access to it.', code: 'model_not_found' }),
       err(400, { message: 'This model is not available for audio transcription.', param: 'model' }), err(400, { message: 'Invalid model whisper-1.', param: null }));

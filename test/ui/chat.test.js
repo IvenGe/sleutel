@@ -493,4 +493,35 @@ test('a 400 of a service says which service refused the message and what to chan
   } finally { app.model.script(null); await ui.use('anthropic', 'claude-haiku-5-5'); await page.click('#newChat'); }
 });
 
+// IMPROVE5 step 3, the fix round of note (13) (errors-3 of the review of 1b71d6a, as the person checker found it): a 400 of
+// a service about the account, not the message (Gemini that does not serve the place the person is in, OpenAI's billing
+// hard limit), says to check that account, with the service's words, never to change the message or remove an
+// attachment; Retry is all there is. Seen failing before the cure: 'Gemini refused this message (error 400): User
+// location is not supported for the API use. Change the message or remove an attachment, then choose Retry.' and the
+// same for OpenAI's billing limit (the probe own-c of the person checker saw the same).
+test('a 400 about the account says to check the account, never to change the message', async () => {
+  const page = ui.page;
+  const note = async () => {
+    const box = page.locator('.msg-assistant').last();
+    const buttons = (await box.getByRole('button').allInnerTexts()).map(t => t.trim()).filter(t => /^(Retry|Check the key|Choose a model|Add your own key)$/.test(t));
+    return [await box.locator('.msg-error').innerText(), buttons];
+  };
+  const CASES = [
+    ['gemini', 'gemini-3.8-flash', { status: 400, type: 'FAILED_PRECONDITION', message: 'User location is not supported for the API use.' },
+      'Gemini refused this for your account (error 400): User location is not supported for the API use. Check your Gemini account, then choose Retry.'],
+    ['openai', 'gpt-6-sol', { status: 400, type: 'invalid_request_error', code: 'billing_hard_limit_reached', message: 'Billing hard limit has been reached' },
+      'OpenAI refused this for your account (error 400): Billing hard limit has been reached. Check your OpenAI account, then choose Retry.'],
+  ];
+  try {
+    for (const [p, model, error, want] of CASES) {
+      await ui.use(p, model);
+      app.model.script(req => req.stream ? { error } : null);
+      await page.click('#newChat');
+      await ui.say('Hello there.');
+      await ui.reply();
+      assert.deepEqual(await note(), [want, ['Retry']], p);
+    }
+  } finally { app.model.script(null); await ui.use('anthropic', 'claude-haiku-5-5'); await page.click('#newChat'); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource|ERR_CONNECTION_REFUSED/.test(e)), []); });
