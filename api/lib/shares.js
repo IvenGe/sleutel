@@ -85,6 +85,8 @@ const cleanOf = (c, before) => {
 };
 // What the answer of a new or updated link adds when the copy left messages out: how many (cut), so that the page says so.
 const cutOf = clean => (clean.left ? { cut: clean.left } : {});
+// The mark of a link of one reply (the body of POST /share, a copy), as its copy and its line keep it: only part: true.
+const partOf = x => (x && x.part === true ? { part: true } : {});
 
 // dir: the folder that holds the copies, one file per link. log(...): where a failure is written down that the
 // visitor only sees as a link that is not there. dirs(): the folders of the users, and at(dir): the account in one
@@ -199,7 +201,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       if (!copy || typeof copy !== 'object' || copy.owner !== owner || !c || typeof c !== 'object') continue;
       const chatId = isId(copy.chatId) ? copy.chatId : '';
       list.push({ id: m[1], title: String(c.title || '').slice(0, 120), chatId, at: Number.isFinite(copy.at) ? copy.at : now(),
-        ...(Object.hasOwn(copy, 'endsAt') ? { endsAt: copy.endsAt } : {}), ...(Number.isFinite(copy.updatedAt) ? { updatedAt: copy.updatedAt } : {}) });
+        ...(Object.hasOwn(copy, 'endsAt') ? { endsAt: copy.endsAt } : {}), ...(Number.isFinite(copy.updatedAt) ? { updatedAt: copy.updatedAt } : {}), ...partOf(copy) });
     }
     return { list: list.sort((x, y) => x.at - y.at), mended: true };
   }
@@ -303,6 +305,10 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
 
   // A device that has not heard of the delete yet would make (or bring up to date) a link that nothing takes back any more.
   const DELETED = 'This chat was deleted, so it cannot be shared.';
+  // A link of one reply and the question before it (Share this reply, web/app/features/shares.js): its copy and its line
+  // say part: true (only that value counts), so that the list says so and no Update link puts the whole chat under an
+  // address that was given out for one reply.
+  const PART = 'This link shares one reply; make a new link for it instead.';
   const routes = [
     // Only the links that still work, as they are stored, and when each was last opened where it was: one that ended
     // is no longer anyone's to copy or stop.
@@ -319,11 +325,11 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       // until stopped keeps no end at all, as the links of before. The copy names its owner and its chat, so that its line
       // can be made again from it (listToAdd).
       const list = listToAdd(a), id = crypto.randomBytes(15).toString('base64url'), at = now(), ends = endOf(at, b.ttl, b.tz), end = ends === null ? {} : { endsAt: ends };
-      const chatId = isId(c.id) ? c.id : '', copy = { at, ...end, owner: path.basename(a.dir), chatId, chat: clean };
+      const chatId = isId(c.id) ? c.id : '', part = partOf(b), copy = { at, ...end, owner: path.basename(a.dir), chatId, ...part, chat: clean };
       if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify(copy)), minFree)) return reply(507, { error: 'disk' });      // the disk is down to the floor of sync
       files.writeJson(copyFile(id), copy);
       // A copy whose line could not be written (a full disk, EIO) could never be taken back: it goes, and the error goes on.
-      try { saveList(a, [...list, { id, title: clean.title, chatId, at, ...end }]); }
+      try { saveList(a, [...list, { id, title: clean.title, chatId, at, ...end, ...part }]); }
       catch (e) { removeLink(id); throw e; }
       return reply(200, { id, url: '/share/' + id, ...end, ...cutOf(clean) });
     }],
@@ -333,13 +339,15 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       const b = await body(), c = b.chat || {}, refused = refusalOf(c);
       if (refused) return reply(400, { error: refused });
       // The moment the body is there counts: a link that ended while it came is not brought up to date.
-      const id = match[1], list = listToChange(a), line = list.find(x => x.id === id), t = now();
+      const id = match[1], list = listToChange(a), line = list.find(x => x.id === id), t = now(), kept = files.readJson(copyFile(id), null);
       // An ended link says so also once the sweep took its line: its address says so to anyone (servePublic). The copy is
       // what the address shows, so a copy that says it ended is never brought back by a line that lost its end.
-      if ((line && ended(line, t)) || endedAt(id, files.readJson(copyFile(id), null), t)) return reply(410, { error: 'This link has ended.' });
+      if ((line && ended(line, t)) || endedAt(id, kept, t)) return reply(410, { error: 'This link has ended.' });
       // A delete of the chat on another device takes its links along (dropChat): the page has to hear that the chat is
       // gone, and fetch that news, not that someone stopped the link.
       if (!line) return deleted(a, c.id) ? reply(409, { error: DELETED }) : reply(404, { error: 'Not found' });
+      // A link of one reply, by its line or by its copy (what the address shows, also when the line lost its mark).
+      if (line.part === true || (kept && typeof kept === 'object' && kept.part === true)) return reply(409, { error: PART });
       if (!line.chatId) return reply(409, { error: 'This link belongs to no chat, so it cannot be updated.' });
       if (c.id !== line.chatId) return reply(409, { error: 'This link is of another chat.' });
       if (deleted(a, c.id)) return reply(409, { error: DELETED });

@@ -253,3 +253,14 @@ test('one view of the largest copy of escaped two-byte text fits in a heap of 96
   assert.match(r.stdout, /^drawn \d+$/);
   assert.ok(+r.stdout.split(' ')[1] > 48e6, 'the whole page was drawn: ' + r.stdout);
 });
+
+// IMPROVE5 note 7: a copy of one reply and the question before it (Share this reply: part) says so where the page says
+// what it shows, above the messages; its title is the chat's, as any copy's. A copy of a chat says nothing of it.
+test('the page of a copy of one reply says it is one reply from a chat, with the title of the chat', async () => {
+  const sh = { at: Date.UTC(2026, 0, 15), part: true, chat: { title: 'Trip to Rome', messages: [{ role: 'user', text: 'Where to eat?', files: [] }, { role: 'assistant', text: 'Try Da Enzo.', model: 'claude-x' }] } };
+  for (const html of [sharePage(sh), (await sharePageSoon(sh)).toString()]) {
+    assert.ok(html.includes('<title>Trip to Rome · Sleutel</title>'), html.slice(0, 400));
+    assert.ok(html.includes('<main><p class="left">One reply from a chat.</p><div class="u">'), html.slice(html.indexOf('<main>'), html.indexOf('<main>') + 200));
+  }
+  for (const other of [{ ...sh, part: undefined }, { ...sh, part: 'yes' }]) assert.equal(sharePage(other).includes('One reply from a chat'), false);
+});

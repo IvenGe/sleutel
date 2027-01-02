@@ -810,3 +810,86 @@ test('coming back online while an ask of the list is still failing asks once mor
     assert.equal(asked, 3);
   } finally { if (slow) slow(); await page.unroute('**/api/shares', gate); }
 });
+
+// IMPROVE5 note 7 (ideas-3): Share this reply, under a reply, makes a link to that reply and the question nearest before
+// it, and to nothing else of the chat. Before it, the only way to share was the whole chat (Share link in the chat's
+// menu): the buttons under a reply had no share (the review's PROBE-C: Copy reply, Read aloud, Open in canvas, Download
+// reply, Branch from here, Retry, Delete reply), and the only dialog said 'a copy of this chat' (PROBE-G). The copy, its
+// line in the list and the POST say part: true; Settings › Data controls › Shared links names the row 'One reply · ' with
+// Copy link and Stop sharing and no Update link; Stop sharing from the chat's menu stops it with the chat's other links.
+const twoTurns = (id, title) => ({ ...chat(id, title), messages: [
+  { role: 'user', content: [{ type: 'text', text: 'What grows in shade?' }] },
+  { role: 'assistant', content: [{ type: 'text', text: 'Ferns and hostas grow in shade.' }], provider: 'anthropic', model: 'claude-sonnet-5' },
+  { role: 'user', content: [{ type: 'text', text: 'And my neighbour, second question?' }] },
+  { role: 'assistant', content: [{ type: 'text', text: 'private answer two' }], provider: 'anthropic', model: 'claude-sonnet-5' }] });
+const shareReplyOf = (k, p = page) => p.locator('#thread .msg-assistant').nth(k).locator('button[aria-label="Share this reply"]');
+const ABOUT_REPLY = 'Anyone with the link can read your question and this reply, nothing else of the chat (file names, no file contents). You can stop sharing at any time.';
+test('Share this reply shares the question and that reply, nothing else of the chat, and its link is listed as one reply', async () => {
+  await put(twoTurns('c-shade', 'Shade garden'));
+  await ui.sl(id => window.__sl.openChat(id), 'c-shade');
+  await seen('the two replies', () => document.querySelectorAll('#thread .msg-assistant').length === 2);
+  for (const k of [0, 1]) {
+    const b = shareReplyOf(k);
+    assert.equal(await b.count(), 1, `reply ${k + 1} has Share this reply`);
+    assert.equal(await b.getAttribute('title'), 'Share this reply: a link to your question and this reply only');
+  }
+  // In the row, after Download reply.
+  const row = await page.locator('#thread .msg-assistant').first().locator('.msg-actions button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label') || b.textContent.trim()));
+  assert.equal(row[row.indexOf('Download reply') + 1], 'Share this reply', row.join(', '));
+  await shareReplyOf(0).click(); await page.waitForSelector('#editor[open]');
+  assert.deepEqual(await question(), { title: 'Share this reply?', text: ABOUT_REPLY, label: 'Link works for', ttl: TTL, picked: 'A week', yes: 'Create link' });
+  let body = null;
+  const seeBody = r => { if (r.request().method() === 'POST') body = r.request().postDataJSON(); return r.fallback(); };
+  await page.route('**/api/share', seeBody);
+  let made;
+  try { made = await (await createLink()).json(); await toast(/^Link copied\. Anyone with it can read this question and its reply\.$/); } finally { await page.unroute('**/api/share', seeBody); }
+  assert.deepEqual(body.chat.messages.map(m => [m.role, m.text]), [['user', 'What grows in shade?'], ['assistant', 'Ferns and hostas grow in shade.']]);
+  assert.deepEqual([body.chat.id, body.chat.title, body.before, body.part, body.ttl], ['c-shade', 'Shade garden', 0, true, 'week']);
+  assert.equal(/private answer two|second question/.test(JSON.stringify(body)), false, 'nothing else of the chat goes to the server');
+  // The server keeps the mark, on the copy and the line; the page of the link says it is one reply, and shows no more.
+  assert.equal(JSON.parse(fs.readFileSync(copyFile(made.id), 'utf8')).part, true);
+  assert.deepEqual((await links()).filter(x => x.chatId === 'c-shade').map(x => [x.id, x.part]), [[made.id, true]]);
+  const html = await (await fetch(app.url + 'share/' + made.id)).text();
+  assert.ok(html.includes('One reply from a chat.') && html.includes('Ferns and hostas grow in shade.'), html.slice(0, 300));
+  assert.equal(/private answer two|second question/.test(html), false);
+  // Settings › Data controls › Shared links: the chat's title, 'One reply · ' before the detail of today, Copy link and
+  // Stop sharing, and no Update link (no ⋯).
+  assert.match(await lineOf('Shade garden'), new RegExp(`^One reply · shared on ${await today()} · ends .+ at \\d\\d:\\d\\d · last opened .+ at \\d\\d:\\d\\d · https?:\\/\\/.+\\/share\\/${made.id}$`));
+  const r = named('Shade garden');
+  assert.deepEqual(await r.locator('button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label') || b.textContent.trim())), ['Copy link to Shade garden', 'Stop sharing Shade garden']);
+  assert.equal(await page.locator('#setShares [aria-label="Options for Shade garden"]').count(), 0, 'no Update link');
+  await closeSettings();
+  // The chat's menu counts it, and its Stop sharing stops it.
+  assert.deepEqual(await sharing('c-shade'), { menu: ['Share link', 'Stop sharing'], note: 'Its shared link stops working too.' });
+  await menu('Shade garden', 'Stop sharing'); await page.waitForSelector('#confirm[open]');
+  assert.equal((await asked()).text, 'The link stops working. The chat stays.');
+  await page.click('#cfYes'); await toast(/^Sharing stopped\./);
+  assert.deepEqual((await links()).filter(x => x.chatId === 'c-shade'), []);
+  assert.equal((await fetch(app.url + 'share/' + made.id)).status, 404);
+});
+
+// A private chat never shows the button (nothing of it goes to the server), nor does a page without a Sleutel server: the
+// chat's menu says so there, and the button is not there to press.
+test('a private chat, and a page without a server, have no Share this reply', async () => {
+  await ui.sl(() => { const sl = window.__sl, c = { id: 'c-hidden', title: 'Hidden', private: true, pinned: false, createdAt: Date.now(), updatedAt: Date.now(),
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Only here?' }] }, { role: 'assistant', content: [{ type: 'text', text: 'Only here.' }], provider: 'anthropic', model: 'claude-sonnet-5' }] };
+  sl.app.chats.unshift(c); sl.openChat(c.id); });
+  await seen('the private reply', () => /Only here\./.test((document.querySelector('#thread .msg-assistant') || {}).textContent || ''));
+  assert.equal(await page.locator('#thread .msg-actions').count() > 0, true);
+  assert.equal(await shareReplyOf(0).count(), 0, 'no Share this reply in a private chat');
+  await ui.sl(async () => { const sl = window.__sl; sl.app.chats = sl.app.chats.filter(c => c.id !== 'c-hidden'); sl.app.currentId = null; sl.renderAll(); });
+  await put(twoTurns('c-sun', 'Sun garden'));
+  await ui.sl(id => window.__sl.openChat(id), 'c-sun');
+  await seen('the two replies', () => document.querySelectorAll('#thread .msg-assistant').length === 2);
+  try {
+    // A page without a server (as one opened from a file, or whose account never signed in). The conversation is drawn
+    // anew from scratch (renderAll keeps a message that did not change).
+    await ui.sl(async () => { const { SYNC } = await import('/app/core/sync.js'); SYNC.wasOn = SYNC.on; SYNC.on = () => false; (await import('/app/ui/thread.js')).renderThread(); });
+    assert.equal(await shareReplyOf(0).filter({ visible: true }).count(), 0, 'no Share this reply without a server');
+  } finally {
+    // Sync comes on after the conversation was drawn, as at every load (core/sync.js init asks /api/me first): the reply
+    // drawn before keeps its place (renderThread({ keep: true })), and its Share this reply shows once sync says so.
+    await ui.sl(async () => { const { SYNC } = await import('/app/core/sync.js'), { emit } = await import('/app/core/events.js'); SYNC.on = SYNC.wasOn; delete SYNC.wasOn; emit('sync-state-changed', 'ok', Date.now()); });
+  }
+  assert.equal(await shareReplyOf(0).filter({ visible: true }).count(), 1, 'with the server there, it shows');
+});

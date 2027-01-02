@@ -43,6 +43,9 @@ const leftOut = sh => {
   if (!Number.isSafeInteger(n) || n < 1) return '';
   return `<p class="left">${n === 1 ? 'The first message of this chat is not in this copy.' : `The first ${n} messages of this chat are not in this copy.`}</p>`;
 };
+// A copy of one reply and the question before it (Share this reply: shares.js keeps part: true) says so, above the
+// messages, where a copy that left messages out says how many.
+const onePart = sh => (sh.part === true ? '<p class="left">One reply from a chat.</p>' : '');
 // One message of the chat, as the page shows it.
 const msgHtml = m => (m.role === 'user'
   ? `<div class="u">${(m.files || []).map(f => `<span class="file">${esc(f)}</span>`).join('')}<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div></div>`
@@ -87,7 +90,7 @@ pre{margin:0;padding:12px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,monospa
 a{color:var(--ac)}blockquote{border-left:3px solid var(--ln);margin:10px 0;padding-left:12px;color:var(--mu)}footer{color:var(--mu);font:13px system-ui,sans-serif;text-align:center;padding:20px}
 .left{color:var(--mu);font:13px system-ui,sans-serif;text-align:center;margin:0 0 8px;padding-bottom:16px;border-bottom:1px solid var(--ln)}
 </style></head><body><header>${esc(sh.chat.title || 'Shared chat')}<span>Shared with Sleutel · ${esc(dayUtc(sh.at))}</span></header>
-<main>${leftOut(sh)}${msgs}</main><footer>A read-only copy of a chat with AI. Answers can contain mistakes.${until(sh)}</footer></body></html>`;
+<main>${onePart(sh)}${leftOut(sh)}${msgs}</main><footer>A read-only copy of a chat with AI. Answers can contain mistakes.${until(sh)}</footer></body></html>`;
 }
 // The page of a link whose end has come (shares.js answers it with 410): it says so, and nothing of the chat.
 const endedPage = () => '<!doctype html><meta charset="utf-8"><title>Link ended</title><p style="font-family:system-ui;padding:40px">This link has ended. The person who shared the chat can share it again.</p>';

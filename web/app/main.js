@@ -247,7 +247,7 @@ import { archiveEntry, deleteEntry, downloadEntries, labelsEntry, pinEntry, rena
 import { findEntry } from './ui/findbar.js';
 import { questionsEntry } from './ui/questions.js';
 import { moveEntry, projectsPart } from './features/projects.js';
-import { linksNote, shareEntries } from './features/shares.js';
+import { linksNote, shareEntries, shareReplyButton } from './features/shares.js';
 setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
 setCommandMore(sandboxStepMore);                // under a command whose hosts the network list refused: Allow <host>
 setBlockDrawers([imageBlock]);                  // the blocks of a reply that are shown as something else than a block
@@ -256,7 +256,7 @@ setQuestionClasses([planStepClass, continueClass]);            // what marks a q
 setQuestionFiles(questionFiles);                // the files sent with a question: a picture opens whole, another file downloads
 setMessageActions({                             // the row under a message, left to right
   user: [copyMessage, unlessPlanStep(editQuestion), promptButton, branchBefore, deleteMessage, versionSwitch],
-  assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, deleteMessage, usageNote],
+  assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, shareReplyButton, branchFrom, retryReply, askCloud, deleteMessage, usageNote],
 });
 setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, continuePart, sandboxFilesPart, refusalNote]);       // under the text of a reply, top to bottom
 setReplyAfter([comparePart]);                   // after the row of buttons under a reply: the answers of other models, with buttons of their own

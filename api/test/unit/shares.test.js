@@ -1207,3 +1207,59 @@ test('Update link keeps to the same rules and counts the page\'s before', async 
   const v = await update(shares, account, r.id, { chat: numbered(30), before: 'many' });
   assert.deepEqual(v.body, { id: r.id, url: r.url, endsAt: AT + WEEK, updatedAt: AT + DAY });
 });
+
+/* ---- a link of one reply (IMPROVE5 note 7) ---- */
+
+// Share this reply (web/app/features/shares.js shareReplyButton) sends the question and the reply alone, with part: true.
+// The copy and its line in the list say so (part: true), GET /shares gives it, so that Settings says 'One reply' and offers
+// no Update link, and an update of such a link is refused with 409: Update link would put the whole chat under an address
+// that was given out for one reply. Only part === true counts; a link without it is made as before.
+const PART = 'This link shares one reply; make a new link for it instead.';
+const onePart = () => chat({ messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'] }, { role: 'assistant', text: 'Try Da Enzo.', model: 'claude-x' }] });
+test('a link of one reply keeps part on its copy and its line, GET /shares gives it, and it cannot be updated', async () => {
+  const { shares, files, account } = setup();
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: onePart(), before: 0, part: true, ttl: 'week' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { id: r.body.id, url: '/share/' + r.body.id, endsAt: AT + WEEK });
+  assert.deepEqual(files.disk.get(`/data/shares/${r.body.id}.json`), { at: AT, endsAt: AT + WEEK, owner: 'ann', chatId: 'chat-1', part: true, chat: { title: 'Trip to Rome',
+    messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'], model: '' }, { role: 'assistant', text: 'Try Da Enzo.', files: [], model: 'claude-x' }] } });
+  const line = { id: r.body.id, title: 'Trip to Rome', chatId: 'chat-1', at: AT, endsAt: AT + WEEK, part: true };
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list, [line]);
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares, [line]);
+  // Update link of it: refused, and nothing on the disk changes.
+  const before = everything(files);
+  const u = await update(shares, account, r.body.id, { chat: later() });
+  assert.equal(u.status, 409); assert.deepEqual(u.body, { error: PART }); assert.equal(everything(files), before);
+  // Stop sharing and the delete of its chat take it back as any link.
+  assert.equal(shares.dropChat(account(), 'chat-1'), 1);
+  assert.equal(files.disk.has(`/data/shares/${r.body.id}.json`), false); assert.deepEqual(files.disk.get('/users/ann/shares.json').list, []);
+});
+
+test('only part: true makes a link of one reply; a link without it is made as before', async () => {
+  const { shares, files, account } = setup();
+  for (const part of [undefined, false, 'true', 1, {}, [true]]) {
+    const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat(), ...(part === undefined ? {} : { part }) } });
+    assert.equal(r.status, 200, JSON.stringify(part));
+    assert.equal(Object.hasOwn(files.disk.get(`/data/shares/${r.body.id}.json`), 'part'), false, JSON.stringify(part));
+    assert.equal(Object.hasOwn(files.disk.get('/users/ann/shares.json').list.at(-1), 'part'), false, JSON.stringify(part));
+    assert.equal((await update(shares, account, r.body.id, { chat: later() })).status, 200, 'an ordinary link is updated as before');
+  }
+});
+
+test('a link of one reply is refused an update also when only its copy says part, and its line made again from the copy keeps part', async () => {
+  const { shares, files, account } = setup();
+  const LIST = '/users/ann/shares.json';
+  const r = (await call(shares, 'POST', '/share', { account: account(), body: { chat: onePart(), part: true } })).body;
+  // The line lost its mark (written by hand, or by an older server restored over it): the copy is what the address shows.
+  const { list } = files.disk.get(LIST); delete list[0].part; files.disk.set(LIST, { list });
+  let before = everything(files);
+  let u = await update(shares, account, r.id, { chat: later() });
+  assert.equal(u.status, 409); assert.deepEqual(u.body, { error: PART }); assert.equal(everything(files), before);
+  // A list cut off by a crash is made again from the copies: the line of the link of one reply says part again.
+  files.disk.set(LIST, 'cut off'); const read = files.readText; files.readText = f => (f === LIST ? '{"list":[{"id":"' : read(f));
+  const lines = (await call(shares, 'GET', '/shares', { account: account() })).body.shares;
+  assert.deepEqual(lines, [{ id: r.id, title: 'Trip to Rome', chatId: 'chat-1', at: AT, endsAt: AT + WEEK, part: true }]);
+  files.readText = read; before = everything(files);
+  u = await update(shares, account, r.id, { chat: later() });
+  assert.equal(u.status, 409); assert.deepEqual(u.body, { error: PART }); assert.equal(everything(files), before);
+});
