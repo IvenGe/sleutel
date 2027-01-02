@@ -93,8 +93,10 @@ const partOf = x => (x && x.part === true ? { part: true } : {});
 // (accounts.dirs, accounts.at), for the sweep; without at the sweep goes through no folder.
 // queueFrom: from how many bytes a copy is long enough that its visit waits its turn (servePublic). free(dir), minFree:
 // the free space of the data disk (file-store.js free) and FILES_MIN_FREE_MB: a new copy and an update keep the floor of
-// sync (file-rules.js noRoom), as chats and settings do; without free nothing is refused for room.
-module.exports = function createShares({ dir: sharesDir, files, now, log = () => {}, dirs = () => [], at = null, queueFrom = 1 << 20, free = null, minFree = 0 }) {
+// sync (file-rules.js noRoom), as chats and settings do; without free nothing is refused for room. keptPages, keptPage:
+// how many bytes of drawn pages are kept in memory in all (64 MB), and the largest page that is kept (16 MB; serveNow).
+module.exports = function createShares({ dir: sharesDir, files, now, log = () => {}, dirs = () => [], at = null, queueFrom = 1 << 20, free = null, minFree = 0,
+  keptPages = 64 << 20, keptPage = 16 << 20 }) {
   const SHARE_ID = /^[A-Za-z0-9_-]{16,32}$/;
   const copyFile = id => path.join(sharesDir, id + '.json'), tombFile = id => path.join(sharesDir, id + '.ended.json');
   // The note of when a link was last opened: { at } and nothing else, nothing about who opened it.
@@ -117,19 +119,64 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
   // that fails fails alone: the one after it still has its turn. Only the visit of a long copy waits its turn: one whose
   // copy is short (under queueFrom bytes) or not there (a link that does not exist, or that ended and was swept) draws a
   // short page or none, so it is answered at once and never waits behind the long pages of others.
+  // A visit whose page is kept for the version of its copy on the disk draws nothing either (serveNow), so it never waits.
   let turns = Promise.resolve();
   function servePublic(res, pathname) {
     const m = /^\/share\/([A-Za-z0-9_-]+)\/?$/.exec(pathname), id = m && SHARE_ID.test(m[1]) ? m[1] : null;
-    if (!id || files.size(copyFile(id)) < queueFrom) return serveNow(res, pathname);
+    if (!id) return serveNow(res, pathname);
+    const v = versionOf(id);
+    if (v.size < queueFrom || keptFor(id, v)) return serveNow(res, pathname);
     const mine = turns.then(() => (res.destroyed ? undefined : serveNow(res, pathname)));
     turns = mine.catch(() => {});
     return mine;
   }
+  // The page drawn of a copy is kept in memory by its link, for the version of its copy file on the disk (its size and
+  // time of change), with the end of the copy: a visit of that version is answered from it, once the link is checked not
+  // to have ended (by that end and the clock), and the check of the version says that its copy is still there (a link
+  // stopped, of a deleted chat or swept has none: it is answered as before, 404 or 410, and its page is dropped). At most
+  // keptPages bytes in all: the page shown least recently goes first (a Map keeps the order in which its keys were set,
+  // and a page shown is set again); a page over keptPage is never kept. Stop sharing, Update link, the delete of a chat
+  // and the sweep drop the page of their link at once (changed), and every such change counts (changes), so that a page
+  // drawn while a link changed is not kept for a version it may not show. Nothing of it is written to the disk.
+  const kept = new Map(); let keptBytes = 0, changes = 0;
+  const versionOf = id => ({ size: files.size(copyFile(id)), time: files.modified(copyFile(id)) });
+  const tagOf = v => `"${v.size}-${v.time}"`;
+  const keptFor = (id, v) => { const k = kept.get(id); return k && v.size > 0 && k.size === v.size && k.time === v.time ? k : null; };
+  function unkeep(id) { const k = kept.get(id); if (k) { kept.delete(id); keptBytes -= k.html.length; } }
+  function changed(id) { unkeep(id); changes++; }
+  function keepPage(id, v, sh, html) {
+    if (!Buffer.isBuffer(html) || html.length > keptPage || html.length > keptPages) return;
+    unkeep(id);
+    while (kept.size && keptBytes + html.length > keptPages) { const [oldest] = kept.keys(); unkeep(oldest); }
+    kept.set(id, { size: v.size, time: v.time, end: Object.hasOwn(sh, 'endsAt') ? { endsAt: sh.endsAt } : {}, html });
+    keptBytes += html.length;
+  }
+  // Does the visit name the version it has (If-None-Match, as a browser or a proxy sends it back)? '*' names any.
+  const named = (res, etag) => {
+    const h = res.req && res.req.headers ? res.req.headers['if-none-match'] : undefined;
+    return typeof h === 'string' && h.split(',').some(t => { const x = t.trim().replace(/^W\//, ''); return x === '*' || x === etag; });
+  };
+  // The answer of a link that shows: 304 and no body to a visit that has this version, else the page; both with the
+  // version (ETag) and the headers of the page, and both an open.
+  function show(res, id, etag, html) {
+    opened(id);
+    if (named(res, etag)) { const { 'content-type': _type, ...rest } = head; res.writeHead(304, { ...rest, etag }); return res.end(); }
+    res.writeHead(200, { ...head, etag }); res.end(html);
+  }
   async function serveNow(res, pathname) {
     const m = /^\/share\/([A-Za-z0-9_-]+)\/?$/.exec(pathname), id = m && SHARE_ID.test(m[1]) ? m[1] : null;
-    const sh = id ? files.readJson(copyFile(id), null) : null;
+    const v = id ? versionOf(id) : null, k = id ? keptFor(id, v) : null;
+    if (k) {
+      if (ended(k.end, now())) { unkeep(id); res.writeHead(410, head); return res.end(endedPage()); }
+      kept.delete(id); kept.set(id, k);                // shown now: the last to go
+      return show(res, id, tagOf(v), k.html);
+    }
+    if (id) unkeep(id);                                // another version, or no copy any more
+    const sh = id ? files.readJson(copyFile(id), null) : null, drew = changes;
     // An ended link says so, with nothing of the chat, and with the headers of a link that is not there.
     if (id && endedAt(id, sh, now())) { res.writeHead(410, head); return res.end(endedPage()); }
+    // A visit that has the version it asks for needs no page: it is not drawn.
+    if (sh && sh.chat && typeof sh.chat === 'object' && Array.isArray(sh.chat.messages) && named(res, tagOf(v))) return show(res, id, tagOf(v), null);
     // The page is made before the answer begins, so a copy that cannot be shown (a damaged file) never leaves half
     // an answer behind: for the visitor it is a link that is not there.
     let html = null;
@@ -144,8 +191,11 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       if (!still) html = null;
     }
     if (html === null) { res.writeHead(404, head); return res.end('<!doctype html><meta charset="utf-8"><title>Not found</title><p style="font-family:system-ui;padding:40px">This shared chat does not exist (anymore).</p>'); }
-    opened(id);
-    res.writeHead(200, head); res.end(html);
+    // Kept for the next visit only when nothing of any link changed while it was drawn, and its copy is still the version
+    // that was read (the visit itself gets the page it drew, as before).
+    const now2 = versionOf(id);
+    if (changes === drew && now2.size === v.size && now2.time === v.time) keepPage(id, v, sh, html);
+    show(res, id, tagOf(v), html);
   }
   // Notes that the link id was opened now, so that its owner sees when it was last read; every open counts, the owner's
   // and a link preview's too. Only the time is written: the request (its address, browser, sign-in) never comes here. The
@@ -165,8 +215,8 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     const note = files.readJson(openedFile(x.id), null);
     return note && typeof note === 'object' && Number.isFinite(note.at) ? note.at : undefined;
   };
-  // A link taken back or swept: its copy goes, and the note of when it was opened with it.
-  const removeLink = id => { files.remove(copyFile(id)); files.remove(openedFile(id)); };
+  // A link taken back or swept: its copy goes, and the note of when it was opened with it, and the page kept of it.
+  const removeLink = id => { files.remove(copyFile(id)); files.remove(openedFile(id)); changed(id); };
 
   // The list a user has of their own links. A file that is not there, or that holds something else than a list of
   // links, counts as an empty list: a damaged file must not keep someone from sharing, or from taking a link back. A
@@ -354,8 +404,9 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       const clean = cleanOf(c, b.before), end = Object.hasOwn(line, 'endsAt') ? { endsAt: line.endsAt } : {};
       const copy = { at: line.at, updatedAt: t, ...end, owner: path.basename(a.dir), chatId: line.chatId, chat: clean };
       if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify(copy)), minFree)) return reply(507, { error: 'disk' });      // as POST
-      // As POST: the copy first, then its line, which says when it was brought up to date.
-      files.writeJson(copyFile(id), copy);
+      // As POST: the copy first, then its line, which says when it was brought up to date. The page kept of the copy before
+      // goes at once.
+      files.writeJson(copyFile(id), copy); changed(id);
       saveList(a, list.map(x => (x === line ? { ...x, title: clean.title, updatedAt: t } : x)));
       return reply(200, { id, url: '/share/' + id, ...end, updatedAt: t, ...cutOf(clean) });
     }],

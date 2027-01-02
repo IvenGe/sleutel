@@ -2299,21 +2299,29 @@ test('the API answers everyone else while one visitor opens a long shared chat',
 // page of 26 MB ran an API with the 384 MB install.sh gives it out of memory. One at a time, the ten grow it by about one
 // and a half times what one visitor does (115 to 130 MB, also while the other suites run). The memory is read from /proc
 // (test/helpers/api-proc.js).
+// Changed on purpose by IMPROVE5 (note 8): a page drawn is kept for the version of its copy, so ten visitors of one link
+// after the first draw nothing at all. The ten visitors here open ten links of the same long chat, each drawn once, which
+// is what the queue is for; the pages kept (at most 64 MB) count in what the ten grow the API by.
 test('visitors who open a long shared chat at the same moment have their pages drawn one at a time', async t => {
   const app = await api({ DEV_EMAIL: 'owner@example.test' });
   try {
     const p = who(app), lines = '| a\n'.repeat(49000), pid = app.child.pid, measure = canMeasure(pid), K = 10;
-    const made = await share(p, { title: 'Long', messages: Array.from({ length: 10 }, (_, k) => ({ role: 'assistant', text: lines + 'end ' + k })) });
-    const views = k => { const t0 = Date.now(); return Promise.all(Array.from({ length: k }, () => fetch(app.url + made.url, { signal: AbortSignal.timeout(60000) }).then(async r => ({ status: r.status, text: await r.text(), at: Date.now() - t0 })))); };
+    const long = { title: 'Long', messages: Array.from({ length: 10 }, (_, k) => ({ role: 'assistant', text: lines + 'end ' + k })) };
+    const made = [];
+    for (let k = 0; k <= K; k++) made.push(await share(p, long));
+    const views = links => { const t0 = Date.now(); return Promise.all(links.map(l => fetch(app.url + l.url, { signal: AbortSignal.timeout(60000) }).then(async r => ({ status: r.status, text: await r.text(), at: Date.now() - t0 })))); };
     const base = measure ? memoryOf(pid).rss : 0;
-    const one = measure ? await peakDuring({ pid }, () => views(1)) : { result: await views(1) };
-    const many = measure ? await peakDuring({ pid }, () => views(K)) : { result: await views(K) };
+    const one = measure ? await peakDuring({ pid }, () => views(made.slice(0, 1))) : { result: await views(made.slice(0, 1)) };
+    const many = measure ? await peakDuring({ pid }, () => views(made.slice(1))) : { result: await views(made.slice(1)) };
     for (const v of [...one.result, ...many.result]) { assert.equal(v.status, 200); assert.ok(inMain(v.text).endsWith('<p>| a</p>\n<p>| a<br>end 9</p></div></main>'), inMain(v.text).slice(-200)); }
     const at = many.result.map(v => v.at).sort((a, b) => a - b);
     assert.ok(at[0] < at[K - 1] / 2, `the ${K} pages came after ${at.join(', ')} ms: the first one did not come before the others were drawn`);
     if (!measure) return t.skip('this machine does not let a test read the memory of a process');
-    const MB = 1048576, grewOne = one.peak - base, grewMany = many.peak - base;
-    assert.ok(grewMany < 2.5 * grewOne, `${K} visitors at once grew the API by ${Math.round(grewMany / MB)} MB, one visitor by ${Math.round(grewOne / MB)} MB`);
+    // The pages the ten left kept (their bytes, at most 64 MB in all) are memory the API keeps on purpose: they are not
+    // counted as what drawing them took.
+    const MB = 1048576, grewOne = one.peak - base, kept = many.result.reduce((n, v) => n + Buffer.byteLength(v.text), 0), grewMany = many.peak - base - kept;
+    console.log(`# ${K} visitors at once grew the API by ${Math.round(grewMany / MB)} MB besides the ${Math.round(kept / MB)} MB of pages kept, one visitor by ${Math.round(grewOne / MB)} MB; the pages came after ${at.join(', ')} ms`);
+    assert.ok(grewMany < 2.5 * grewOne, `${K} visitors at once grew the API by ${Math.round(grewMany / MB)} MB besides the pages kept, one visitor by ${Math.round(grewOne / MB)} MB`);
   } finally { app.child.kill('SIGKILL'); await new Promise(done => (app.child.exitCode !== null || app.child.signalCode ? done() : app.child.once('exit', done))); }
 });
 
@@ -2447,4 +2455,54 @@ test('GET /kb lists 50 project files of 4 MB from their heads, in under 150 ms, 
   assert.ok(best < 150, `GET /kb took ${best.toFixed(1)} ms`);
   for (const d of docs) { assert.equal(d.bytes, fs.statSync(path.join(dir, d.id + '.json')).size); assert.ok(Math.abs(d.at - fs.statSync(path.join(dir, d.id + '.json')).mtimeMs) < 1); }
   assert.equal(r.json.quota, 2048 * 1024 * 1024); assert.equal(r.json.most, 1000);
+});
+
+// IMPROVE5 note 8 (s5 of the review of 0cd4726): a visit of a shared chat drew its whole page anew every time, and
+// nothing limits how often a public link is opened: on that base one view of the largest copy the rules allow (40 replies
+// of 199,000 characters, a page of 14 MB) took the API about 250 ms of CPU and 20 views at once 4,400 ms. The page drawn
+// is kept per version of its copy now: the 20 views take less than three times what one takes, a visit that names the
+// version it has (If-None-Match of the ETag) gets 304 and no body, Stop sharing makes the next visit 404 at once, Update
+// link makes it show the new copy, and a link that ended answers 410 also from the page kept. The CPU time of the API is
+// read from /proc (utime and stime, in clock ticks of 10 ms).
+test('a long shared chat is drawn once per version: 20 views cost less than three times one, the ETag gets 304, and a stop, an update and the end show at once', async () => {
+  const file = path.join(tmp, 'clock-kept-pages'), set = clockIn(file), start = set(Date.now());
+  const app = await api({ DEV_EMAIL: 'owner@example.test', SLEUTEL_TEST_CLOCK: file }, { args: ['--require', clockScript] });
+  try {
+    const p = who(app), pid = app.child.pid;
+    const cpuOf = () => { const f = fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' '); return (+f[11] + +f[12]) * 10; };
+    const line = n => `- item ${n} with \`code\` and **bold** and a [link](https://example.test/${n}) and *slanted* words`;
+    const lines = []; for (let n = 0, s = 0; s < 199000; n++) { const x = line(n); lines.push(x); s += x.length + 1; }
+    const reply = lines.join('\n'), messages = Array.from({ length: 40 }, () => ({ role: 'assistant', text: reply }));
+    const made = await ok(p.post('/share', { chat: { id: 'chat-kept-1', title: 'Long', messages }, ttl: 'day' }));
+    const c0 = cpuOf(), one = await call(app, 'GET', made.url), cpu1 = cpuOf() - c0;
+    assert.equal(one.status, 200); assert.ok(one.buf.length > 10 * MB, `a page of ${one.buf.length} bytes`);
+    const c1 = cpuOf();
+    const views = await Promise.all(Array.from({ length: 20 }, () => fetch(app.url + made.url).then(async r => ({ status: r.status, bytes: (await r.arrayBuffer()).byteLength }))));
+    const cpu20 = cpuOf() - c1;
+    console.log(`# one view of the largest copy: API CPU ${cpu1} ms; 20 views at once: ${cpu20} ms`);
+    assert.deepEqual(views, Array.from({ length: 20 }, () => ({ status: 200, bytes: one.buf.length })));
+    assert.ok(cpu20 < 3 * Math.max(cpu1, 100), `20 views took the API ${cpu20} ms of CPU, one view ${cpu1} ms`);
+    // The version it has: 304, no body, the same ETag.
+    const etag = one.headers.etag;
+    assert.match(String(etag), /^"\d+-[\d.]+"$/);
+    const same = await call(app, 'GET', made.url, undefined, { headers: { 'if-none-match': etag } });
+    assert.deepEqual([same.status, same.buf.length, same.headers.etag], [304, 0, etag]);
+    // Update link: the next visit shows the new copy, under another version.
+    await ok(p.put('/share/' + made.id, { chat: { id: 'chat-kept-1', title: 'Long', messages: [{ role: 'assistant', text: 'Only this is left.' }] } }));
+    const updated = await call(app, 'GET', made.url, undefined, { headers: { 'if-none-match': etag } });
+    assert.equal(updated.status, 200); assert.ok(inMain(updated.text).includes('Only this is left.') && !updated.text.includes('item 1 with'));
+    assert.notEqual(updated.headers.etag, etag);
+    assert.equal((await call(app, 'GET', made.url)).status, 200);
+    // Stop sharing: 404 at once, from a page that was kept.
+    assert.deepEqual(await ok(p.del('/share/' + made.id)), { ok: true });
+    assert.equal((await call(app, 'GET', made.url)).status, 404);
+    // A link that ends: 410 from the moment its end comes, also from the page kept.
+    const ends = await ok(p.post('/share', { chat: { id: 'chat-kept-2', title: 'Short', messages: [{ role: 'assistant', text: 'Here today.' }] }, ttl: 'day' }));
+    const shown = await call(app, 'GET', ends.url);
+    assert.equal(shown.status, 200); assert.equal((await call(app, 'GET', ends.url)).status, 200);
+    set(ends.endsAt);
+    const gone = await call(app, 'GET', ends.url, undefined, { headers: { 'if-none-match': shown.headers.etag } });
+    assert.equal(gone.status, 410); assert.match(gone.text, /This link has ended/);
+    assert.ok(start < ends.endsAt);
+  } finally { app.child.kill('SIGKILL'); await new Promise(done => (app.child.exitCode !== null || app.child.signalCode ? done() : app.child.once('exit', done))); }
 });

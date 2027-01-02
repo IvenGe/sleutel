@@ -8,15 +8,17 @@ const { endedPage } = require('../../lib/sharepage');
 const { fakeClock, fakeFiles, fakeAccount, fakeRes, call } = require('./fakes');
 
 // AT: the moment of the clock when a test starts. A link that was given no lifetime lives a week (WEEK).
-const AT = Date.UTC(2026, 0, 15, 12), DAY = 864e5, WEEK = 7 * DAY;
+const AT = Date.UTC(2026, 0, 15, 12), DAY = 864e5, WEEK = 7 * DAY, MINUTE = 60e3;
 // dirs: the folders of the users, which the sweep goes through (accounts.dirs); the account in each is made as
 // accounts.at makes it.
 // queueFrom: from how many bytes the copy of a visit waits its turn behind the visits before it (a megabyte when not said).
+// keptPages: how many bytes of drawn pages are kept (64 MB when not said; 0 keeps none).
 // free, minFree: the free space of the disk (file-store.js free) and FILES_MIN_FREE_MB, for the floor of sync; without
 // them nothing is refused for room.
-function setup({ dirs = ['/users/ann', '/users/bob'], queueFrom, free, minFree } = {}) {
+function setup({ dirs = ['/users/ann', '/users/bob'], queueFrom, free, minFree, keptPages } = {}) {
   const clock = fakeClock(AT), files = fakeFiles(), logged = [];
   return { clock, files, logged, shares: createShares({ dir: '/data/shares', files, now: clock.now, log: (...a) => logged.push(a.join(' ')), dirs: () => dirs, at: dir => fakeAccount(files, dir), ...(queueFrom === undefined ? {} : { queueFrom }),
+    ...(keptPages === undefined ? {} : { keptPages }),
     ...(free === undefined ? {} : { free }), ...(minFree === undefined ? {} : { minFree }) }), account: (dir = '/users/ann') => fakeAccount(files, dir) };
 }
 const chat = (more = {}) => ({ id: 'chat-1', title: 'Trip to Rome', messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'] }, { role: 'assistant', text: 'Try Da Enzo.', model: 'claude-x' }], ...more });
@@ -196,14 +198,16 @@ test('only the one who shared a chat can withdraw the link', async () => {
 });
 
 test('the public page is under /share/ and shows the copy, to anyone, with headers that lock the page down', async () => {
-  const { shares, account } = setup();
+  const { shares, files, account } = setup();
   assert.equal(shares.publicPage.under, '/share/');
   const id = (await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } })).body.id;
   for (const path of ['/share/' + id, '/share/' + id + '/']) {
     const res = await serve(shares, path);
     assert.equal(res.status, 200);
+    // Changed on purpose by IMPROVE5 (note 8): the page names the version of its copy (etag, the size and time of change
+    // of its copy file; the fake disk gives every file the time 0).
     assert.deepEqual(res.headers, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
-      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" });
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", etag: `"${files.size(`/data/shares/${id}.json`)}-0"` });
     assert.ok(res.text.includes('<title>Trip to Rome · Sleutel</title>')); assert.ok(res.text.includes('Try Da Enzo.'));
   }
 });
@@ -767,8 +771,9 @@ test('a link stopped, ended or swept while its page was drawn answers as it is t
 // API out of memory). The copy of a visit is read only once the page before it is answered; a visitor who left while
 // waiting is drawn nothing and its copy is not read; and a visit that fails does not hold up the ones after it.
 test('visits at the same moment are drawn one at a time, in the order they came, each copy read only once the page before is answered', async () => {
-  // Every copy waits its turn here, short as the copies of this test are.
-  const { shares, files, account } = setup({ queueFrom: 0 });
+  // Every copy waits its turn here, short as the copies of this test are. No page is kept (keptPages 0), so that every
+  // visit draws its page, as every visit did before IMPROVE5 (note 8): a page kept is answered without a turn.
+  const { shares, files, account } = setup({ queueFrom: 0, keptPages: 0 });
   const one = await make(shares, account, { c: long() }), two = await make(shares, account, { c: long() }), three = await make(shares, account, { c: long() });
   const name = f => [one, two, three].findIndex(r => f === `/data/shares/${r.id}.json`) + 1;
   const seen = [], read = files.readJson;
@@ -1262,4 +1267,112 @@ test('a link of one reply is refused an update also when only its copy says part
   files.readText = read; before = everything(files);
   u = await update(shares, account, r.id, { chat: later() });
   assert.equal(u.status, 409); assert.deepEqual(u.body, { error: PART }); assert.equal(everything(files), before);
+});
+
+/* ---- the drawn page of a copy is kept per version (IMPROVE5 note 8) ---- */
+
+// A visit of a long shared chat drew its whole page anew every time (the review of 0cd4726, s5: 20 views of a page of
+// 14 MB took the API 4.4 s of CPU, against 0.25 s for one), and nothing limits how often anyone opens a public link. The
+// page drawn is kept in memory by its link, with the size and the time of change of its copy file and its end: a visit of
+// the same version is answered from it, once the link is checked not to have ended (the kept end and the clock) and its
+// copy to be still there; the answer names the version (ETag "<size>-<time>"), and a visit that names it
+// (If-None-Match) gets 304 and no body. Stop sharing, Update link, the sweep and the delete of a chat drop the kept page
+// of their link at once. At most keptPages bytes (64 MB) are kept in all, the least recently shown first to go, and no
+// page over keptPage (16 MB). Whatever a visit notes (when it was opened) stays.
+// The fake disk gives every file a time of change of its own, which a write changes (as the real one does).
+function timed(files) {
+  let tick = 1; const write = files.writeJson;
+  files.writeJson = (f, v) => { write(f, v); files.times.set(f, tick++); };
+  return files;
+}
+const counting = files => { const seen = []; const read = files.readJson; files.readJson = (f, d) => { if (/\/data\/shares\/[^/]+(?<!opened|ended)\.json$/.test(f)) seen.push(f); return read(f, d); }; return seen; };
+const visitWith = async (shares, url, headers = {}) => { const res = fakeRes(); res.req = { headers }; await shares.publicPage.serve(res, url); return res; };
+test('a page is drawn once per version of its copy: a visit of the same version is answered from the page kept, with its ETag, and notes the open', async () => {
+  const { shares, files, clock, account } = setup(); timed(files);
+  const r = await make(shares, account, { c: long() }), reads = counting(files);
+  const first = await visitWith(shares, r.url);
+  assert.equal(first.status, 200); assert.ok(first.text.includes('<p>Line 39</p>'));
+  const size = files.size(`/data/shares/${r.id}.json`), time = files.modified(`/data/shares/${r.id}.json`);
+  assert.equal(first.headers.etag, `"${size}-${time}"`); assert.equal(reads.length, 1);
+  clock.tick(2 * MINUTE);
+  const again = await visitWith(shares, r.url + '/');
+  assert.deepEqual([again.status, again.text, again.headers.etag], [200, first.text, first.headers.etag]);
+  assert.equal(reads.length, 1, 'the copy was not read again'); assert.deepEqual(files.disk.get(OPENED(r.id)), { at: AT + 2 * MINUTE }, 'the open is noted');
+  // A visit that names the version it has gets 304 and no body, with the headers of the page; one that names another, the page.
+  clock.tick(2 * MINUTE);
+  const same = await visitWith(shares, r.url, { 'if-none-match': first.headers.etag });
+  assert.deepEqual([same.status, same.text], [304, '']); assert.equal(same.headers.etag, first.headers.etag);
+  assert.equal(same.headers['cache-control'], 'no-store'); assert.equal(Object.hasOwn(same.headers, 'content-type'), false);
+  assert.deepEqual(files.disk.get(OPENED(r.id)), { at: AT + 4 * MINUTE }, 'a 304 is an open too');
+  for (const inm of ['W/' + first.headers.etag, `"other", ${first.headers.etag}`, '*']) assert.equal((await visitWith(shares, r.url, { 'if-none-match': inm })).status, 304, inm);
+  for (const inm of ['"1-1"', first.headers.etag.slice(1, -1), '']) assert.equal((await visitWith(shares, r.url, { 'if-none-match': inm })).status, 200, inm);
+  assert.equal(reads.length, 1);
+});
+
+test('the first visit that finds nothing kept answers 304 to a version it has without drawing the page', async () => {
+  const { shares, files, account } = setup(); timed(files);
+  const r = await make(shares, account, { c: long() });
+  const etag = `"${files.size(`/data/shares/${r.id}.json`)}-${files.modified(`/data/shares/${r.id}.json`)}"`;
+  const res = await visitWith(shares, r.url, { 'if-none-match': etag });
+  assert.deepEqual([res.status, res.text, res.headers.etag], [304, '', etag]);
+});
+
+test('Stop sharing, Update link, the delete of a chat, the sweep and the end of a link show at the next visit, also once the page was kept', async () => {
+  const { shares, files, clock, account } = setup(); timed(files);
+  const stop = await make(shares, account, { c: long() }), upd = await make(shares, account, { c: long() }), gone = await make(shares, account, { c: long(), ...{} });
+  const del = await make(shares, account, { c: chat({ id: 'chat-2', messages: long().messages }) }), ends = await make(shares, account, { ttl: 'day', c: chat({ id: 'chat-3', messages: long().messages }) });
+  const swept = await make(shares, account, { ttl: 'day', c: chat({ id: 'chat-4', messages: long().messages }) });
+  for (const r of [stop, upd, gone, del, ends, swept]) assert.equal((await serve(shares, r.url)).status, 200);
+  assert.equal((await call(shares, 'DELETE', '/share/' + stop.id, { account: account() })).status, 200);
+  assert.deepEqual([(await serve(shares, stop.url)).status, (await serve(shares, stop.url)).text], [404, NOT_THERE]);
+  assert.equal((await update(shares, account, upd.id, { chat: later() })).status, 200);
+  const shown = await serve(shares, upd.url);
+  assert.ok(shown.text.includes('Try Sorbillo.') && !shown.text.includes('Line 39'), 'Update link shows the new copy at once');
+  assert.equal(shares.dropChat(account(), 'chat-2'), 1);
+  assert.equal((await serve(shares, del.url)).status, 404);
+  // A copy that went from the disk some other way (restored by hand, a sweep of a copy no list names) is not shown either.
+  files.disk.delete(`/data/shares/${gone.id}.json`);
+  assert.equal((await serve(shares, gone.url)).status, 404);
+  // The end comes: 410 from the moment it comes, kept page or not, before the sweep and after it.
+  clock.set(ends.endsAt - 1); assert.equal((await serve(shares, ends.url)).status, 200);
+  clock.set(ends.endsAt);
+  const e = await serve(shares, ends.url);
+  assert.deepEqual([e.status, e.text, e.headers], [410, endedPage(), HEAD]);
+  assert.equal((await visitWith(shares, ends.url, { 'if-none-match': '*' })).status, 410, 'an ended link never answers 304');
+  shares.sweep();
+  assert.equal((await serve(shares, swept.url)).status, 410);
+  assert.equal((await serve(shares, upd.url)).status, 200, 'a link that works still does');
+});
+
+test('a copy changed on the disk another way is drawn anew, and a page being drawn while its link changes is not kept', async () => {
+  const { shares, files, account } = setup(); timed(files);
+  const r = await make(shares, account, { c: long() }), reads = counting(files);
+  assert.equal((await serve(shares, r.url)).status, 200);
+  // The same size, another time of change (written again as it was): drawn anew.
+  const copy = files.disk.get(`/data/shares/${r.id}.json`); files.writeJson(`/data/shares/${r.id}.json`, copy);
+  assert.equal((await serve(shares, r.url)).status, 200); assert.equal(reads.length, 2);
+  assert.equal((await serve(shares, r.url)).status, 200); assert.equal(reads.length, 2, 'that version is kept in its turn');
+  // An update while the page of the version before is drawn: that visit gets the page it drew, as before, and it is not
+  // kept for the next one, which shows the update.
+  const v = await make(shares, account, { c: long() }), res = fakeRes(), visit = shares.publicPage.serve(res, v.url);
+  await turns(5);
+  assert.equal((await update(shares, account, v.id, { chat: later() })).status, 200);
+  await visit;
+  assert.equal(res.status, 200); assert.ok(res.text.includes('Line 39'));
+  assert.ok((await serve(shares, v.url)).text.includes('Try Sorbillo.'));
+});
+
+test('at most keptPages bytes of pages are kept, the least recently shown going first, and no page over keptPage', async () => {
+  const clock = fakeClock(AT), files = timed(fakeFiles());
+  const shares = createShares({ dir: '/data/shares', files, now: clock.now, dirs: () => ['/users/ann'], at: dir => fakeAccount(files, dir), keptPages: 3 * 9000, keptPage: 20000 });
+  const account = () => fakeAccount(files, '/users/ann'), reads = counting(files);
+  const sized = n => chat({ messages: [{ role: 'assistant', text: 'x'.repeat(n) }] });
+  const a = await make(shares, account, { c: sized(5000) }), b = await make(shares, account, { c: sized(5000) }), c = await make(shares, account, { c: sized(5000) });
+  const d = await make(shares, account, { c: sized(5000) }), big = await make(shares, account, { c: sized(30000) });
+  const visit = async r => { const before = reads.length; assert.equal((await serve(shares, r.url)).status, 200); return reads.length > before ? 'drawn' : 'kept'; };
+  assert.ok((await serve(shares, a.url)).text.length > 5000 && (await serve(shares, a.url)).text.length < 9000, 'a page of some 5 KB');
+  assert.deepEqual([await visit(b), await visit(c), await visit(a)], ['drawn', 'drawn', 'kept']);
+  assert.equal(await visit(d), 'drawn');                      // the fourth page takes the place of the one shown least recently: b
+  assert.deepEqual([await visit(a), await visit(c), await visit(d), await visit(b)], ['kept', 'kept', 'kept', 'drawn']);
+  assert.deepEqual([await visit(big), await visit(big)], ['drawn', 'drawn'], 'a page over keptPage is never kept');
 });
