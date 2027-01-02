@@ -489,10 +489,11 @@ function cutAll(cut, list, prev) {
 // TASK_KEEP - 1 messages (the server cuts down to 400, or 399 as it takes a run's question and answer together), what
 // theirs lacks are plain messages of that task (no versions, not edited here: those hold words of the person) that it
 // holds nowhere (a copy that holds them further on is older than mine, as after the server went back to last night's
-// copy: nothing of mine goes then), and the oldest of it here (before them, only a question kept for its answer asked
-// again, which the server keeps too). A message without a task is never left out. null for any other copy (one the
-// server went back to from a backup lacks newer runs, not the oldest), and when theirs lacks none of mine (a run added
-// after this device's messages, in mergeChat).
+// copy: nothing of mine goes then), and the oldest of it here (before them, only what the server keeps too: a run that
+// holds words of the person, whole, that is a message of the task with versions or edited, and the other message of its
+// run, or a question whose answer has no task mark, asked again or edited). A message without a task is never left out.
+// null for any other copy (one the server went back to from a backup lacks newer runs, not the oldest), and when theirs
+// lacks none of mine (a run added after this device's messages, in mergeChat).
 const TASK_KEEP = 400;
 function withoutCutRuns(M, mt, T, tt, held = T.length) {
   if (held < TASK_KEEP - 1) return null;
@@ -505,12 +506,16 @@ function withoutCutRuns(M, mt, T, tt, held = T.length) {
   if (!cut.size || !id || !added.every(x => isObj(x) && x.task === id)) return null;
   const inTheirs = new Set(tt);
   for (const k of cut) if (inTheirs.has(mt[k])) return null;   // theirs holds it further on: no cut of the server
-  const last = Math.max(...cut);
+  const plain = m => isObj(m) && m.task === id && m.versions === undefined && m.edited === undefined, last = Math.max(...cut);
   for (let k = 0; k <= last; k++) {
-    const m = M[k], ofTask = isObj(m) && m.task === id;
-    if (cut.has(k)) { if (!ofTask || m.versions !== undefined || m.edited !== undefined) return null; continue; }
-    const next = M[k + 1], keptForAnswer = ofTask && m.role === 'user' && isObj(next) && next.role === 'assistant' && next.task !== id;
-    if (ofTask && !keptForAnswer) return null;          // an older run of the task stayed: no cut of the oldest ones
+    const m = M[k];
+    if (cut.has(k)) { if (!plain(m)) return null; continue; }
+    // The person's message, another task's, or one of the task that holds words of the person: the server keeps it.
+    if (!plain(m)) continue;
+    const next = M[k + 1], prev = M[k - 1];
+    const withAnswer = m.role === 'user' && isObj(next) && next.role === 'assistant' && !plain(next);
+    const withQuestion = m.role === 'assistant' && isObj(prev) && prev.role === 'user' && prev.task === id && !plain(prev);
+    if (!withAnswer && !withQuestion) return null;       // an older run of the task stayed: no cut of the oldest ones
   }
   const here = new Set(mt), fresh = added.filter((x, k) => !here.has(tt[j + k]));
   return [...M.filter((x, k) => !cut.has(k)), ...fresh];

@@ -342,6 +342,191 @@ test('drawing a long chat of short questions does not read every earlier message
   assert.ok(many < few * 8, `the roles of the messages were read ${few} times for 100 questions and ${many} times for 400`);
 });
 
+/* ================= IMPROVE5 step 4: the buttons under a question that holds a pasted text, and its fold ================= */
+
+// IMPROVE5 note 15 (recent-1): the row under a question that holds a pasted text takes the text the person wrote, the
+// typed text and the pasted texts (core/message.js ownText): a question that is only a pasted text has Copy message, and
+// Copy message copies both, an empty line apart. Edit message keeps the pasted text as it is and says so (ui/versions.js,
+// .edit-note): Send of the box left empty sends the question again with its blocks (chat/versions.js editedQuestion adds
+// no empty text block), so the model gets what it got the first time. Branch from here puts the pasted texts back as the
+// chips a paste makes, with the typed text in the box. Seen failing on the base (the probe recent/pasted-question-actions
+// of the review of 1b71d6a): the row had no Copy message, the Edit box was empty and its Send did nothing (the box stayed,
+// 2 messages), Copy copied 'Why did the build fail?' only, and the branch's box was empty without a chip.
+// The last question of the last request to the model, without the cache markers (where they stand depends on the turn;
+// requests.test.js pins them).
+const lastUser = () => JSON.parse(JSON.stringify(chats().pop().body.messages.filter(m => m.role === 'user').pop().content, (k, v) => k === 'cache_control' ? undefined : v));
+const rowOf = q => q.locator(':scope > .msg-actions button[aria-label]').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label')));
+const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+test('a question that is only a pasted text has Copy message, and Edit message sends it again as it is', async () => {
+  await page.click('#newChat');
+  await paste(LOG);
+  await until('the chip of the pasted text', async () => (await page.locator('#chips .chip').count()) === 1);
+  await page.click('#send');
+  await ui.reply();
+  const first = lastUser();
+  const q = page.locator('#thread > .msg-user').first();
+  assert.ok((await rowOf(q)).includes('Copy message'), JSON.stringify(await rowOf(q)));
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await q.locator('button[aria-label="Copy message"]').click();
+  await until('the pasted text on the clipboard', async () => (await clipboard()) === LOG);
+  // Edit message: the box is empty (nothing was typed), and the line above it says what Send does with the pasted text.
+  await q.locator('button[aria-label="Edit message"]').click();
+  const box = page.locator('#thread > .edit-box');
+  await box.locator('textarea').waitFor();
+  assert.equal(await box.locator('textarea').inputValue(), '');
+  assert.equal(await box.locator('.edit-note').textContent(), 'The pasted text stays as it is. Type what to add, or choose Send to send it again as it is.');
+  assert.equal(await box.locator('textarea').getAttribute('aria-describedby'), await box.locator('.edit-note').getAttribute('id'));
+  const asked = chats().length;
+  await box.getByRole('button', { name: 'Send' }).click();
+  await until('the question sent again', async () => chats().length === asked + 1);
+  await ui.reply();
+  assert.equal(await page.locator('#thread > .edit-box').count(), 0, 'the box closed');
+  // What went to the model is what went the first time: the pasted text as a file part of its own, and no empty text.
+  assert.deepEqual(lastUser(), first);
+  const c = await ui.sl(() => { const c = window.__sl.current(); return { n: c.messages.length, versions: (c.messages[0].versions || []).length, content: c.messages[0].content.map(b => [b.type, b.fileName || '', b.text.length]) }; });
+  assert.deepEqual(c, { n: 2, versions: 2, content: [['text', 'Pasted text.txt', wrap('Pasted text.txt', LOG).length]] });
+  assert.equal(await page.locator('#thread > .msg-user').first().locator('.ver span').textContent(), '2/2');
+});
+
+test('Copy message of a typed line and a paste copies both, an empty line apart', async () => {
+  await page.click('#newChat');
+  await page.fill('#input', 'What broke?');
+  await paste(LOG);
+  await until('the chip of the pasted text', async () => (await page.locator('#chips .chip').count()) === 1);
+  await page.click('#send');
+  await ui.reply();
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await page.locator('#thread > .msg-user').first().locator('button[aria-label="Copy message"]').click();
+  await until('both on the clipboard', async () => (await clipboard()) === 'What broke?\n\n' + LOG);
+  // Edit message holds the typed line, with the line about the pasted text; a question without one has no such line.
+  await page.locator('#thread > .msg-user').first().locator('button[aria-label="Edit message"]').click();
+  const box = page.locator('#thread > .edit-box');
+  assert.equal(await box.locator('textarea').inputValue(), 'What broke?');
+  assert.equal(await box.locator('.edit-note').count(), 1);
+  await box.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await page.locator('#thread > .edit-box').count(), 0);
+});
+
+test('Branch from here puts the pasted text back as its chip, with the typed line in the box', async () => {
+  await page.click('#newChat');
+  await ui.say('say: hello there');
+  await ui.reply(/hello there/);
+  await page.fill('#input', 'What broke?');
+  await paste(LOG);
+  await until('the chip of the pasted text', async () => (await page.locator('#chips .chip').count()) === 1);
+  await page.click('#send');
+  await ui.reply();
+  const from = await ui.sl(() => window.__sl.app.currentId);
+  await page.locator('#thread > .msg-user').nth(1).locator('button[aria-label="Branch from here"]').click();
+  await until('the branch open', () => ui.sl(from => window.__sl.app.currentId !== from, from));
+  await until('the chip of the pasted text in the branch', async () => (await page.locator('#chips .chip').count()) === 1);
+  assert.equal(await page.inputValue('#input'), 'What broke?');
+  assert.match((await page.locator('#chips .chip').allInnerTexts())[0], /^Pasted text · 600 lines/);
+  assert.equal(await page.locator('#toast').innerText(), 'Branched. Edit your message and send it');
+  assert.deepEqual(await ui.sl(() => window.__sl.current().messages.map(m => m.role)), ['user', 'assistant']);
+  // Put it in the box works on it, as on any pasted text.
+  await page.locator('#chips .chip').getByRole('button', { name: 'Put the pasted text back in the message box' }).click();
+  await until('the text in the box', async () => (await page.locator('#chips .chip').count()) === 0);
+  const inBox = await page.inputValue('#input');
+  assert.ok(inBox.startsWith('What broke?') && inBox.includes(LINE) && inBox.endsWith('line 600: all quiet on the build server, nothing to report here'), inBox.slice(0, 80));
+  await page.fill('#input', '');
+});
+
+test('Send of an empty edit box of a question without a pasted text sends nothing, and says why; a file alone has no Copy message', async () => {
+  await page.click('#newChat');
+  await ui.say('say: plain words');
+  await ui.reply(/plain words/);
+  await page.locator('#thread > .msg-user').first().locator('button[aria-label="Edit message"]').click();
+  const box = page.locator('#thread > .edit-box');
+  assert.equal(await box.locator('.edit-note:not(:empty)').count(), 0, 'no note about a pasted text');
+  await box.locator('textarea').fill('');
+  const asked = chats().length;
+  await box.getByRole('button', { name: 'Send' }).click();
+  await until('the words of the box', async () => (await box.locator('.edit-note').textContent().catch(() => '')) === 'Type a message, or choose Cancel.');
+  await sleep(300);
+  assert.equal(chats().length, asked, 'nothing was sent');
+  assert.equal(await page.locator('#thread > .edit-box').count(), 1, 'the box stays');
+  await box.getByRole('button', { name: 'Cancel' }).click();
+  // A question of an attached file alone has nothing of its own to copy, as before.
+  const title = 'File alone ' + Date.now().toString(36);
+  await put(title, [{ type: 'text', fileName: 'notes.txt', text: wrap('notes.txt', 'the recipe of the okapiberry') }]);
+  assert.ok(!(await rowOf(page.locator('#thread > .msg-user').first())).includes('Copy message'));
+});
+
+// IMPROVE5 note 16 (n8, n6): the file of a pasted text is not a chip above the question any more (the fold stands for it):
+// the open fold has Download, above the text, which downloads it as the chip did. The open text is at most as high as the
+// chat that shows less 3em (ui/message.js sets --chat-h from #scroll when a fold opens and when the window changes size;
+// index.html .pasted-text). Seen failing on the base: the chip 'Download Pasted text.txt' stood above the question and the
+// fold had no button; and the open text was taller than the chat that shows with a taller message box (the nit of the
+// recheck of IMPROVE4 step 4: 286 px where 265 px of the chat showed on a touch phone of 390x520 with three typed lines).
+test('the pasted text downloads from its open fold, and has no chip above the question', async () => {
+  assert.ok(pastedChat, 'the chat of the first test');
+  await ui.sl(title => window.__sl.openChat(window.__sl.chats.find(c => c.title === title).id), pastedChat);
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());
+  const q = page.locator('#thread > .msg-user').first();
+  assert.equal(await q.locator('.msg-files').count(), 0, 'no chip of the pasted file above the question');
+  await q.locator('details.pasted-fold > summary').click();
+  const dl = q.locator('details.pasted-fold button[aria-label="Download Pasted text.txt"]');
+  assert.equal(await dl.textContent(), 'Download');
+  assert.equal(await dl.getAttribute('class'), 'btn btn-small');
+  assert.ok(await dl.isVisible());
+  assert.ok(await dl.evaluate(b => b.compareDocumentPosition(b.closest('details').querySelector('pre.pasted-text')) & Node.DOCUMENT_POSITION_FOLLOWING), 'Download stands above the text');
+  const got = await download(() => dl.click());
+  assert.deepEqual([got.name, got.bytes.toString('utf8')], ['Pasted text.txt', LOG]);
+  await q.locator('details.pasted-fold > summary').click();
+  // An attached file still has its chip, which downloads it.
+  const title = 'Notes chip ' + Date.now().toString(36);
+  await put(title, [{ type: 'text', fileName: 'notes.txt', text: wrap('notes.txt', 'a short note') }, { type: 'text', text: 'Read my notes.' }]);
+  assert.deepEqual(await page.locator('#thread > .msg-user .msg-files button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label'))), ['Download notes.txt']);
+});
+
+// The open text against the chat that shows (#scroll's clientHeight), with a taller message box or larger text.
+async function openRoom(p) {
+  return p.evaluate(async () => {
+    const d = document.querySelector('#thread > .msg-user details.pasted-fold');
+    d.querySelector('summary').click();
+    await new Promise(r => setTimeout(r, 150));
+    d.querySelector('pre.pasted-text').scrollIntoView({ block: 'center' });
+    const pre = d.querySelector('pre.pasted-text'), em = parseFloat(getComputedStyle(pre).fontSize);
+    return { high: Math.round(pre.getBoundingClientRect().height), view: document.getElementById('scroll').clientHeight, em };
+  });
+}
+const PHONE = { isMobile: true, hasTouch: true };
+const SETUPS = [
+  { name: 'a touch phone of 390x844 with three typed lines and a chip in the box', viewport: { width: 390, height: 844 }, context: PHONE, lines: 3, chip: true },
+  { name: 'a touch phone of 390x520 with three typed lines and a chip in the box', viewport: { width: 390, height: 520 }, context: PHONE, lines: 3, chip: true },
+  { name: 'a computer of 1280x800 with Extra large text and a chip in the box', viewport: { width: 1280, height: 800 }, context: {}, xl: true, lines: 3, chip: true },
+  { name: 'a computer of 1280x560 with Extra large text and a chip in the box', viewport: { width: 1280, height: 560 }, context: {}, xl: true, lines: 3, chip: true },
+];
+test('an open pasted text is lower than the chat that shows, also with a taller message box or larger text', async () => {
+  const seen = [];
+  for (const s of SETUPS) {
+    const u = await open(app, { viewport: s.viewport, context: s.context });
+    try {
+      await u.use('anthropic', 'claude-sonnet-5');
+      if (s.xl) await u.sl(async () => { const S = window.__sl.S; S.look = { ...(S.look || {}), size: 'xl' }; window.__sl.saveSettings(); (await import('/app/ui/appearance.js')).applyLook(); });
+      await u.sl(() => {
+        const sl = window.__sl, at = Date.now(), id = 'rm' + at.toString(36), t = Array.from({ length: 300 }, (_, i) => `row ${i}`).join('\n');
+        sl.chats.push({ id, title: 'Room ' + id, titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', fileName: 'Pasted text.txt', pasted: true, text: `<file name="Pasted text.txt">\n${t}\n</file>` }, { type: 'text', text: 'What is in it?' }] }, { role: 'assistant', content: [{ type: 'text', text: 'Rows.' }], provider: 'anthropic', model: 'claude-sonnet-5' }] });
+        sl.saveChats(); sl.openChat(id);
+      });
+      await u.page.locator('#thread > .msg-user details.pasted-fold').waitFor();
+      await u.page.fill('#input', Array.from({ length: s.lines }, (_, i) => `typed line ${i + 1}`).join('\n'));
+      if (s.chip) {
+        await u.page.evaluate(t => { const dt = new DataTransfer(); dt.setData('text/plain', t); document.getElementById('input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); }, LOG);
+        await until('the chip in the box', async () => (await u.page.locator('#chips .chip').count()) === 1);
+      }
+      const r = await openRoom(u.page);
+      seen.push({ ...r, name: s.name });
+      assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally { await u.close(); }
+  }
+  for (const r of seen) {
+    assert.ok(r.high > 40, `${r.name}: the open text is only ${r.high} px high`);
+    assert.ok(r.high <= r.view - 3 * r.em + 1, `${r.name}: the open text is ${r.high} px high where ${r.view} px of the chat show (${JSON.stringify(seen)})`);
+  }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

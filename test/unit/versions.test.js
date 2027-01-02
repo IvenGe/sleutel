@@ -17,8 +17,9 @@ test('the module needs no page: it imports nothing', async () => {
   const src = require('fs').readFileSync(path.join(__dirname, '..', '..', 'web', 'app', 'chat', 'versions.js'), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\b(document|window|localStorage)\b/);
+  // Changed on purpose by IMPROVE5 (note 18): editedReply is new.
   assert.deepStrictEqual(Object.keys(await load()).sort(),
-    ['branchAt', 'branchOf', 'editedQuestion', 'setBranchFields', 'setTail', 'stepVersion', 'stripV', 'tailFrom', 'versionsOf']);
+    ['branchAt', 'branchOf', 'editedQuestion', 'editedReply', 'setBranchFields', 'setTail', 'stepVersion', 'stripV', 'tailFrom', 'versionsOf']);
 });
 
 test('stripV takes the versions off a message and leaves the message itself alone', async () => {
@@ -196,4 +197,58 @@ test('a branch marks its copied messages with the fields it was given, and only 
   setBranchFields({ keep: [], drop: [] });
   assert.deepStrictEqual(branchOf(chat, 0, 'n', 1).messages, [user('q')], 'nothing is marked unless it was named');
   setBranchFields(MAIN_FIELDS);
+});
+
+// IMPROVE5 note 15: a question of a pasted text (or of a file) edited with an empty box is sent again with its blocks
+// alone: no empty text block goes to the model. Seen failing on the base: the edited question held { type: 'text', text: '' }.
+test('an edited question with no text keeps its attachments and pasted texts, without an empty text block', async () => {
+  const { editedQuestion } = await load();
+  const pasted = { type: 'text', fileName: 'Pasted text.txt', pasted: true, text: '<file name="Pasted text.txt">\nrow 1\nrow 2\n</file>' };
+  const file = { type: 'text', fileName: 'notes.txt', text: '<file name="notes.txt">\nnote\n</file>' };
+  assert.deepStrictEqual(editedQuestion({ role: 'user', content: [pasted] }, ''), { role: 'user', content: [pasted] });
+  assert.deepStrictEqual(editedQuestion({ role: 'user', content: [file, pasted, { type: 'text', text: 'old' }] }, ''), { role: 'user', content: [file, pasted] });
+  assert.deepStrictEqual(editedQuestion({ role: 'user', content: [pasted, { type: 'text', text: 'old' }] }, 'new'), { role: 'user', content: [pasted, { type: 'text', text: 'new' }] });
+});
+
+// IMPROVE5 note 18 (ideas-5): the last reply edited by the person (ui/versions.js editReply). It holds one text block of
+// the new text and says when it was edited; what belonged to how it was written goes (the answers of other models,
+// an error, a Stop, a cut-off, the marks of a reply in the making, what the mask read of it), its steps, sources,
+// service, model and tokens stay. It was paid for with its original version (copied: core/prices.js counts that one
+// only), and the privacy mask reads it for names as the person's own text (masked: false). branchAt keeps the original
+// as version 1. Seen failing on the base: versions.js had no editedReply.
+test('an edited reply holds the new text and its mark, keeps its steps and tokens, and drops what was of its writing', async () => {
+  const { editedReply, branchAt } = await load();
+  const steps = [{ t: 'search', text: 'capitals' }], sources = [{ url: 'https://example.test/', title: 'Atlas' }], usage = { in: 12, out: 7 };
+  const m = reply('The capital is **Lyon**.', { provider: 'anthropic', model: 'claude-sonnet-5', steps, sources, usage, reasoning: 'Think.',
+    compare: [{ text: 'other' }], error: 'x', stopped: true, stopReason: 'max_tokens', unfinished: true, pending: true, masked: true, namesRead: 'abc',
+    versions: [[reply('old')]], vi: 0 });
+  const e = editedReply(m, 'The capital is **Paris**.', 42);
+  assert.deepStrictEqual(e, { role: 'assistant', content: [{ type: 'text', text: 'The capital is **Paris**.' }], provider: 'anthropic', model: 'claude-sonnet-5',
+    steps, sources, usage, reasoning: 'Think.', edited: 42, copied: true, masked: false });
+  assert.strictEqual(m.content[0].text, 'The capital is **Lyon**.', 'the original is left as it was');
+  assert.strictEqual(typeof editedReply(reply('a'), 'b').edited, 'number', 'when, by the clock, without a time given');
+  const chat = { messages: [user('Capital?'), reply('The capital is Lyon.')] };
+  branchAt(chat, 1, [editedReply(chat.messages[1], 'The capital is Paris.', 42)]);
+  assert.deepStrictEqual(texts(chat), ['Capital?', 'The capital is Paris.']);
+  assert.deepStrictEqual([chat.messages[1].vi, chat.messages[1].versions.map(v => v[0].content[0].text)], [1, ['The capital is Lyon.', 'The capital is Paris.']]);
+});
+
+// IMPROVE5 step 4 fix round (check-server-and-privacy, should): the edited reply of a run of a scheduled task kept the
+// task's mark, so the server's cut of old runs (api/lib/tasks.js withoutOldRuns) took it out with its question once the
+// chat passed 400 messages, the original in its versions too, and the person's words were gone everywhere. It drops the
+// mark as a reply asked again with Retry has none, so the server keeps it and its question. What the mark told stays:
+// it read the web unless the task searched nothing (web: true, which features/memory.js and paired/run.js read), and
+// its tokens, which the server counted and the page never priced, do not become a price under it. Seen failing on the
+// branch: editedReply kept task 'task-1' and the usage.
+test('an edited reply of a scheduled task loses the task mark and its tokens, and keeps what it read of the web', async () => {
+  const { editedReply } = await load();
+  const run = extra => reply('Today: sunny.', { provider: 'anthropic', model: 'claude-sonnet-5', task: 'task-1', at: 5, usage: { in: 900, out: 40 }, ...extra });
+  const searched = editedReply(run({ web: true }), 'Today: rain later.', 42);
+  assert.deepStrictEqual(searched, { role: 'assistant', content: [{ type: 'text', text: 'Today: rain later.' }], provider: 'anthropic', model: 'claude-sonnet-5', at: 5,
+    web: true, edited: 42, copied: true, masked: false });
+  assert.strictEqual(editedReply(run({}), 'x', 42).web, true, 'a reply of a task from before the mark counts as one that searched');
+  assert.strictEqual(editedReply(run({ web: false }), 'x', 42).web, false, 'a task with web search off searched nothing');
+  // A reply of the person's own chat keeps its tokens, as before, and gets no web mark.
+  const own = editedReply(reply('a', { usage: { in: 1, out: 2 } }), 'b', 42);
+  assert.deepStrictEqual([own.usage, 'web' in own, 'task' in own], [{ in: 1, out: 2 }, false, false]);
 });

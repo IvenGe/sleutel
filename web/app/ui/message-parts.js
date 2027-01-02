@@ -6,6 +6,8 @@ import { I } from '../core/icons.js';
 import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { EFFORTS, PROVIDERS } from '../core/providers.js';
+import { answerOf, plainText } from '../core/chats.js';
+import { pastedText } from '../core/message.js';
 import { priceText, replyCost, roughCost } from '../core/prices.js';
 import { S } from '../core/settings.js';
 import { b64ToBytes, blockKind, fileBody, isStored, kindOf, saveName, thumbOf } from '../core/stored-rules.js';
@@ -24,7 +26,7 @@ import { copyRich, copyText, mdToPage, saveAll, saveAs, saveFile, slug } from '.
 import { proseHtml } from './markdown.js';
 import { actButton } from './message.js';
 import { branchChat } from './thread.js';
-import { editMessage, versionSwitchEl } from './versions.js';
+import { editMessage, editReply, versionSwitchEl } from './versions.js';
 import { openModelMenu } from './modelmenu.js';
 import { openKeyFor, openSettingsAt } from './settings.js';
 
@@ -36,10 +38,12 @@ import { openKeyFor, openSettingsAt } from './settings.js';
 // its name only, as before.
 // Each button has an id of its own, the chat, the place of the question and of the file in it: when the conversation is
 // drawn anew while the panel of a picture is open, the focus comes back to the button drawn in its place (ui/dialog.js).
+// A text pasted into the question has no chip here: it shows as a fold under the bubble, whose Download saves it
+// (ui/message.js pastedEl).
 export function questionFiles({ chat, m, i }) {
-  const files = m.content.filter(b => b && b.fileName); if (!files.length) return null;
+  const files = m.content.filter(b => b && b.fileName), shown = files.filter(b => pastedText(b) === null); if (!shown.length) return null;
   const fw = el('div', 'msg-files');
-  files.forEach((b, k) => { const x = fileEl(b); if (x.tagName === 'BUTTON') x.id = `file-${chat.id}-${i}-${k}`; fw.appendChild(x); });
+  files.forEach((b, k) => { if (pastedText(b) !== null) return; const x = fileEl(b); if (x.tagName === 'BUTTON') x.id = `file-${chat.id}-${i}-${k}`; fw.appendChild(x); });
   return fw;
 }
 const inlineSrc = b => b.source && typeof b.source.data === 'string' ? `data:${b.source.media_type};base64,${b.source.data}` : '';
@@ -113,11 +117,15 @@ function openPicture(b, opener) {
 }
 
 /* ---- the row under a question ---- */
+// The text of the row is what the person wrote (ui/message.js: the typed text and the texts they pasted, an empty line
+// apart): a question that is only a pasted text can be copied too. Branch from here puts the typed text in the box of
+// the new chat and the pasted texts back as the chips a paste makes (ui/thread.js branchChat).
 export const copyMessage = ({ text }) => text && actButton({ icon: I.copy, title: 'Copy message', label: 'Copy message', run: b => copyText(text, b) });
 export const editQuestion = ({ chat, i, box }) => actButton({ icon: I.pen, title: 'Edit and send again', label: 'Edit message',
   run: () => editMessage(chat, i, box) });
-export const branchBefore = ({ chat, i, text }) => i > 0 && actButton({ icon: I.branch, label: 'Branch from here',
-  title: 'Branch: new chat with everything before this message, ready to edit', run: () => branchChat(chat, i - 1, text) });
+const pastedOf = m => (Array.isArray(m.content) ? m.content : []).filter(b => pastedText(b) !== null).map(b => ({ name: b.fileName, text: pastedText(b) }));
+export const branchBefore = ({ chat, m, i }) => i > 0 && actButton({ icon: I.branch, label: 'Branch from here',
+  title: 'Branch: new chat with everything before this message, ready to edit', run: () => branchChat(chat, i - 1, plainText(m), pastedOf(m)) });
 
 /* ---- the row under a reply ---- */
 // The reply as written (its Markdown) and as it is drawn (HTML, which a mail or a document pastes formatted): files/save.js
@@ -161,6 +169,20 @@ const ranCommand = st => !!st && ((st.t === 'cmd' && ((typeof st.output === 'str
 const RETRY_AGAIN = 'Retry: write this reply again from the start; its commands run again';
 export const retryReply = ({ chat, m, isLast }) => isLast && actButton({ icon: I.retry, text: 'Retry', run: () => retry(chat),
   ...((m.steps || []).some(ranCommand) ? { title: RETRY_AGAIN, label: RETRY_AGAIN } : {}) });
+// Edit reply (ideas-5), under the last reply of a chat: the person puts their own version of it in its place
+// (ui/versions.js editReply), and the next message sends that one. None under a reply that is being written, nor while a
+// reply is written in any chat (the box would stand in the way of it), nor under a reply without text, or in a chat that
+// is still being fetched from the server. (main.js leaves it out under the reply to a step of a work plan: the plan reads
+// that reply to settle the step.)
+export const editReplyButton = ({ chat, m, i, isLast, box }) => isLast && !m.pending && !app.streaming && !chat._slim
+  && !!answerOf(m).trim()
+  && actButton({ icon: I.pen, title: 'Edit this reply: the next message sends your version', label: 'Edit reply', run: () => editReply(chat, i, box) });
+// 'Edited by you' under a reply the person edited (chat/versions.js editedReply), before the note of what it took.
+export function editedNote({ m }) {
+  if (!Number.isFinite(m.edited)) return null;
+  const n = el('span', 'edited-note'); n.textContent = 'Edited by you';
+  return n;
+}
 // What core/providers.js knows of the service that wrote reply m; a reply that does not say which one is Anthropic's.
 const serviceOf = m => PROVIDERS[m.provider || 'anthropic'] || {};
 // Which model answered, and what it took. A model on the user's own computer is free, so its note is shown even when

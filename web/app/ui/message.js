@@ -2,20 +2,24 @@
 // what belongs under it. Which buttons and which extra parts a message has, and what marks a question as one of a
 // kind, is handed over by main.js as lists, so that this module knows no feature.
 import { I } from '../core/icons.js';
-import { el, uid } from '../core/dom.js';
+import { $, el, uid } from '../core/dom.js';
 import { on } from '../core/events.js';
-import { answerOf, plainText } from '../core/chats.js';
-import { pastedText } from '../core/message.js';
+import { answerOf, current, plainText } from '../core/chats.js';
+import { ownText, pastedText } from '../core/message.js';
+import { saveName } from '../core/stored-rules.js';
 import { stepsEl } from './steps.js';
 import { linesOf } from './composer.js';
 import { renderProse } from './markdown.js';
+import { toast } from './toast.js';
+import { saveFile } from '../files/save.js';
 
 // What main.js hands over: the row under a message, left to right ({ user: [...], assistant: [...] }), what stands
 // under the text of a finished reply, top to bottom, and what stands after its row of buttons (the answers of other
 // models, which come with buttons of their own). Every entry of these lists is a function of the message,
 //   ({ chat, m, i, text, files, box, isLast }) => an element, or nothing
-// m is the message, i its place in the chat, text what it says, files the files in a reply, box the message on screen,
-// isLast whether it is the last of the chat.
+// m is the message, i its place in the chat, text what it says (of a question, what the person wrote: the typed text and
+// the texts they pasted, core/message.js ownText), files the files in a reply, box the message on screen, isLast
+// whether it is the last of the chat.
 let actions = { user: [], assistant: [] };
 export function setMessageActions(lists) { actions = lists; }
 let replyParts = [], replyAfter = [];
@@ -97,16 +101,28 @@ function foldEl(b, m) {    // m: the key of the question (foldKey)
 }
 // A text pasted into a question (core/message.js pastedText: an attachment of its own since IMPROVE3) shows under the
 // bubble, in its place when nothing was typed: a fold of its own, closed, whose line names it as its chip did ('Pasted
-// text · 600 lines'), with the whole text in it (index.html .pasted-fold: at most 24em high, scrolling within). What was
-// opened is kept in this page only, by the key of the question and a hash of the text, as the bubble's Show more is.
-// The chip of its file above the bubble (ui/message-parts.js) still downloads it.
+// text · 600 lines'), with the whole text in it. What was opened is kept in this page only, by the key of the question
+// and a hash of the text, as the bubble's Show more is. The fold stands for its file: no chip of it stands above the
+// bubble (ui/message-parts.js questionFiles), and Download, above the text in the open fold, saves it as the chip did
+// (the text of its block, under the name it was pasted as). The open text is at most as high as the part of the chat
+// that shows less 3em (index.html .pasted-text reads --chat-h): #thread gets the height of #scroll when a fold opens
+// and when the window changes size, so that a taller message box or a larger text leaves a strip of the chat to scroll by.
+const chatHeight = () => {
+  const s = $('scroll'), th = $('thread'); if (!s || !th) return;
+  const h = s.clientHeight + 'px'; if (th.style.getPropertyValue('--chat-h') !== h) th.style.setProperty('--chat-h', h);
+};
+addEventListener('resize', chatHeight);
 function pastedEl(b, text, key) {
   const d = el('details', 'pasted-fold'), s = el('summary'), pre = el('pre', 'pasted-text'), n = linesOf(text);
   s.textContent = `${b.fileName.replace(/\.txt$/, '')} · ${n.toLocaleString('en-US')} ${n === 1 ? 'line' : 'lines'}`;
   pre.textContent = text;
-  d.append(s, pre);
+  const bar = el('div', 'pasted-bar'), dl = el('button', 'btn btn-small');
+  dl.type = 'button'; dl.textContent = 'Download'; dl.setAttribute('aria-label', `Download ${b.fileName}`);
+  dl.addEventListener('click', () => { const name = saveName(b); saveFile(name, text); toast(`${name} downloaded`); });
+  bar.appendChild(dl);
+  d.append(s, bar, pre);
   d.open = opened.has(key);
-  d.addEventListener('toggle', () => { if (d.open) opened.add(key); else opened.delete(key); });
+  d.addEventListener('toggle', () => { if (d.open) { opened.add(key); chatHeight(); } else opened.delete(key); });
   return d;
 }
 // Opens the fold that holds this node, when it is folded (Find in the chat shows a match in it, ui/findbar.js toView): a
@@ -136,7 +152,7 @@ function questionEl(chat, m, i) {
   }
   (Array.isArray(m.content) ? m.content : []).forEach((b, k) => { const p = pastedText(b); if (p !== null) box.appendChild(pastedEl(b, p, `${keyOf()}:p${k}:${hashOf(p)}`)); });
   box._tailFrom = box.children.length; box._files = [];
-  box.appendChild(actionsEl(actions.user, { chat, m, i, text, files: [], box, isLast: i === chat.messages.length - 1 }));
+  box.appendChild(actionsEl(actions.user, { chat, m, i, text: ownText(m), files: [], box, isLast: i === chat.messages.length - 1 }));
   return box;
 }
 // Fills the text of a reply and gives the files found in it. The blocks of the reply are told which chat and
@@ -171,7 +187,21 @@ export function messageEl(chat, m, i) { return m.role === 'user' ? questionEl(ch
 export function refreshTail(box, chat, m, i) {
   if (!box || typeof box._tailFrom !== 'number') return false;
   while (box.children.length > box._tailFrom) box.lastElementChild.remove();
-  const user = m.role === 'user', ctx = { chat, m, i, text: user ? plainText(m) : answerOf(m), files: user ? [] : box._files || [], box, isLast: i === chat.messages.length - 1 };
+  const user = m.role === 'user', ctx = { chat, m, i, text: user ? ownText(m) : answerOf(m), files: user ? [] : box._files || [], box, isLast: i === chat.messages.length - 1 };
   if (user) box.appendChild(actionsEl(actions.user, ctx)); else replyTail(box, ctx);
   return true;
 }
+// What the row under the last reply offers waits for the replies that are being written, also in another chat (Edit reply,
+// ui/message-parts.js editReplyButton): once such a reply ended elsewhere, the row of the last reply of the chat shown is
+// made anew. The thread keeps that reply as it is (nothing of it changed), so it is not made anew by the drawing itself.
+// A button of that row that had the focus has it again.
+on('reply-done', id => {
+  const c = current(), th = $('thread');
+  if (!c || c.id === id || !th || th.dataset.chat !== c.id) return;
+  const i = c.messages.length - 1, m = c.messages[i], box = th.children[i];
+  if (!m || m.role !== 'assistant' || m.pending || !box || !box.classList.contains('msg-assistant')) return;
+  const a = document.activeElement, label = a && box.contains(a) && a.closest('.msg-actions') ? a.getAttribute('aria-label') : null;
+  if (!refreshTail(box, c, m, i) || !label) return;
+  const again = [...box.querySelectorAll('.msg-actions button')].find(b => b.getAttribute('aria-label') === label);
+  if (again) again.focus({ preventScroll: true });
+});
