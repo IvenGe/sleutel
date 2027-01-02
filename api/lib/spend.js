@@ -15,8 +15,12 @@ module.exports = function createSpend({ files, keepDays = 400 }) {
   const fileOf = dir => path.join(dir, 'spend.json');
   // The ledger of a user: days is what was paid with a key of their own, siteDays what the key of the site paid
   // for them. Both hold, per day, per "service::model": { in, out, n }. The page keeps its own count in that form.
+  // A ledger that is not there, or is damaged (no JSON), is an empty one. A read the disk refuses for a moment (EMFILE,
+  // EIO) throws: add writes nothing (the days counted before are never written over with the one answer added to
+  // nothing), and GET /spend fails (500) rather than showing no costs.
   function read(dir) {
-    const kept = files.readJson(fileOf(dir), null);
+    let kept = null;
+    try { kept = files.readJsonIfThere(fileOf(dir)); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
     return { days: isObject(kept) && isObject(kept.days) ? kept.days : {}, siteDays: isObject(kept) && isObject(kept.siteDays) ? kept.siteDays : {} };
   }
   function forgetOld(days) { const all = Object.keys(days).sort(); for (const day of all.slice(0, Math.max(0, all.length - keepDays))) delete days[day]; }

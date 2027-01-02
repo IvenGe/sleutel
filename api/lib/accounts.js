@@ -271,10 +271,13 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
     return step(dir, fn);
   }
   // That note is bookkeeping for the scheduler. A disk that refuses it (full, or broken) must not keep anyone from
-  // their chats: the failure is logged, and the request goes on. It is tried again the next day.
+  // their chats: the failure is logged, and the request goes on. It is tried again the next day. A note that is not
+  // there is made, and one that is damaged (no JSON) is made again; a read the disk refuses is such a failure, and
+  // writes nothing: a note made again would say the account was made today.
   function noteVisit(dir, email, today) {
     try {
-      const meta = files.readJson(metaFile(dir), null);
+      let meta = null;
+      try { meta = files.readJsonIfThere(metaFile(dir)); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
       if (!meta) files.writeJson(metaFile(dir), { email, createdAt: new Date(now()).toISOString(), seenAt: today });
       else if (meta.seenAt !== today) files.writeJson(metaFile(dir), { ...meta, seenAt: today });
     } catch (e) { log('the day of a visit could not be written down in', metaFile(dir) + ':', e.message); }

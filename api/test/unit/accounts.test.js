@@ -67,6 +67,31 @@ test('a first visit is let in as well when the disk refuses the note of who it i
   assert.equal(files.disk.size, 0);
 });
 
+// IMPROVE5 (server-2): a read of meta.json that the disk refuses for a moment (EIO, EMFILE under load) is no folder
+// without a note: the note would be made again, with today as the day the account was made. The failure is logged in the
+// words of a note that could not be written, nothing is written, and the note is kept next day; a note that is not
+// there is made, and a damaged one (no JSON) is made again, as before.
+test('a read of the note of who and since when that the disk refuses writes nothing: the day the account was made stays, and the failure is logged', () => {
+  const logged = [], { accounts, files, clock, writes } = setup({ log: (...a) => logged.push(a.join(' ')) }), dir = folderOf('old@example.com'), f = dir + '/meta.json';
+  files.disk.set(f, { email: 'old@example.com', createdAt: '2022-11-14T10:00:00.000Z', seenAt: '2023-11-01' });
+  const { readJson, readJsonIfThere } = files;
+  let left = 1;
+  const refused = g => g === f && left-- > 0;
+  files.readJson = (g, d) => (refused(g) ? d : readJson(g, d));      // the lenient read gives what it was told to give, as files.js does
+  files.readJsonIfThere = g => { if (refused(g)) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); return readJsonIfThere(g); };
+  const a = accounts.open('old@example.com');
+  assert.equal(a.dir, dir, 'let in all the same');
+  assert.deepEqual(files.disk.get(f), { email: 'old@example.com', createdAt: '2022-11-14T10:00:00.000Z', seenAt: '2023-11-01' }, 'the note as it was: since last year');
+  assert.equal(writes.n, 0, 'nothing written');
+  assert.equal(logged.length, 1); assert.match(logged[0], /^the day of a visit could not be written down in .*meta\.json: EIO/);
+  clock.tick(86400e3); accounts.open('old@example.com');
+  assert.deepEqual(files.disk.get(f), { email: 'old@example.com', createdAt: '2022-11-14T10:00:00.000Z', seenAt: '2023-11-15' }, 'the next day the day is kept');
+  files.readJsonIfThere = g => { if (g === f) throw new SyntaxError('Unexpected end of JSON input'); return readJsonIfThere(g); };
+  files.readJson = (g, d) => (g === f ? d : readJson(g, d));
+  clock.tick(86400e3); accounts.open('old@example.com');
+  assert.deepEqual(files.disk.get(f), { email: 'old@example.com', createdAt: '2023-11-16T22:13:20.000Z', seenAt: '2023-11-16' }, 'a damaged note is made again, as before');
+});
+
 test('a folder from before the day was kept is read as it is: who and since when stay, the day comes with the next visit', () => {
   const { accounts, files } = setup(), dir = folderOf('old@example.com');
   files.disk.set(dir + '/meta.json', { email: 'old@example.com', createdAt: '2022-01-01T00:00:00.000Z' });

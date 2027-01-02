@@ -1303,3 +1303,92 @@ test('under the floor of sync a task can still be paused or deleted, and then no
   assert.equal((await put([task({ enabled: false, prompt: 'What happened today, in more words?' })])).status, 507, 'a longer prompt');
   assert.equal(JSON.stringify(s.stored()), before, 'none of it written');
 });
+
+// IMPROVE5 (server-2): a read of the list of tasks that the disk refuses for a moment (EMFILE under load, EIO) is no
+// empty list: PUT /tasks would write the list the page sent over the one on disk, without the history, the last run and
+// the result of each task (the page never sends those), Run now would answer 'Not found' and the end of a run would be
+// lost. Now the request fails (500, the router's answer to a route that throws) and writes nothing, the end of a run and
+// the round of that account are logged and tried again, and a list that is not there or is damaged is still empty.
+// refuseList: the next `times` reads of the list fail as files.js fails them: its lenient readJson gives what it was told
+// to give, its strict readJsonIfThere throws; error: what the strict read throws (a SyntaxError for a damaged file).
+const refuseList = (files, { times = 1, skip = 0, error = () => Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }) } = {}) => {
+  let reads = 0;
+  const refused = f => { if (!String(f).endsWith('/tasks.json')) return false; const n = reads++; return n >= skip && n < skip + times; };
+  const { readJson, readJsonIfThere } = files;
+  files.readJson = (f, d) => (refused(f) ? d : readJson(f, d));
+  files.readJsonIfThere = f => { if (refused(f)) throw error(); return readJsonIfThere(f); };
+};
+const HOUR = 3600e3, ranBefore = () => task({ chatId: 'tasktask-1', lastRun: NOON - HOUR, lastResult: 'ok', nextRun: NOON + 20 * HOUR, runs: [{ at: NOON - HOUR, took: 1000, in: 10, out: 20 }] });
+test('a read of the list of tasks that the disk refuses fails PUT /tasks, Run now and GET /tasks (500) and writes nothing: the history of each task stays', async () => {
+  const { tasks, files, store, stored, account, asked } = setup();
+  store([ranBefore()]);
+  const before = JSON.stringify(files.disk.get(ANN + '/tasks.json'));
+  const renamed = { tasks: [{ ...task({ title: 'Morning news (renamed)' }), chatId: 'tasktask-1' }] };
+  refuseList(files);
+  await assert.rejects(call(tasks, 'PUT', '/tasks', { account: account(), body: renamed }), { code: 'EIO' }, 'not 200 with the history gone');
+  assert.equal(JSON.stringify(files.disk.get(ANN + '/tasks.json')), before, 'the list on disk, as it was');
+  refuseList(files);
+  await assert.rejects(call(tasks, 'POST', '/tasks/task-1/run', { account: account() }), { code: 'EIO' }, 'not "Not found": the task is there');
+  await settled();
+  assert.equal(asked.length, 0); assert.equal(JSON.stringify(files.disk.get(ANN + '/tasks.json')), before);
+  refuseList(files);
+  await assert.rejects(call(tasks, 'GET', '/tasks', { account: account() }), { code: 'EIO' }, 'not an empty list');
+  const saved = await call(tasks, 'PUT', '/tasks', { account: account(), body: renamed });
+  assert.equal(saved.status, 200, 'once the disk answers again');
+  assert.deepEqual(stored().map(t => [t.title, t.lastResult, t.runs.length]), [['Morning news (renamed)', 'ok', 1]], 'the history is kept');
+});
+
+test('a round whose read of the list the disk refuses writes nothing for that account and logs it; the others go on, and the next round runs the task', async () => {
+  const { tasks, files, store, stored, dirs, asked, logged, clock } = setup();
+  store([task({ nextRun: NOON })]); store([task({ nextRun: NOON })], '/users/bob'); dirs.push('/users/bob');
+  const before = JSON.stringify(files.disk.get(ANN + '/tasks.json'));
+  refuseList(files);      // the first read of a list in the round is Ann's
+  await tasks.tick(); await settled();
+  assert.equal(JSON.stringify(files.disk.get(ANN + '/tasks.json')), before, 'nothing written for Ann');
+  assert.deepEqual(logged.map(([what, e]) => [what, e && e.code]), [['tasks', 'EIO']], 'logged');
+  assert.equal(asked.length, 1, "Bob's task ran all the same"); assert.equal(stored('/users/bob')[0].lastResult, 'ok');
+  clock.tick(30e3); await tasks.tick(); await settled();
+  assert.equal(asked.length, 2, "the next round runs Ann's"); assert.equal(stored()[0].lastResult, 'ok');
+});
+
+test('the end of a run whose read of the list the disk refuses is logged and not written over the list; the next round settles it from the chat', async () => {
+  const { tasks, files, store, stored, asked, logged, clock } = setup();
+  store([task({ nextRun: NOON })]);
+  refuseList(files, { skip: 1 });      // the round reads the list, then the end of the run does
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 1);
+  assert.deepEqual(logged.map(([what, e]) => [what, e && e.code]), [['task', 'EIO']], 'logged, not lost without a word');
+  assert.equal(stored()[0].running.at, NOON, 'the list is as the round wrote it: the run is going on');
+  assert.equal(chatAt(files).messages.length, 2, 'the answer is in the chat');
+  clock.tick(30e3); await tasks.tick(); await settled();
+  assert.equal(asked.length, 1, 'not asked again: its answer is in the chat');
+  assert.deepEqual(stored().map(t => [t.lastResult, Object.hasOwn(t, 'running'), t.runs.length]), [['ok', false, 1]]);
+});
+
+test('a list of tasks whose file is damaged (no JSON) still counts as empty, and the next save writes the list the page sent', async () => {
+  const { tasks, files, store, stored, account } = setup();
+  store([ranBefore()]);
+  refuseList(files, { times: 2, error: () => new SyntaxError('Unexpected end of JSON input') });
+  assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks, []);
+  assert.equal((await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [task()] } })).status, 200);
+  assert.deepEqual(stored().map(t => [t.id, t.lastResult]), [['task-1', undefined]]);
+});
+
+test('on the disk one refused read of tasks.json fails PUT /tasks and leaves the file byte for byte as it was', async t => {
+  const fs = require('fs'), os = require('os'), path = require('path'), createFiles = require('../../lib/files');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-tasks-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'ann'), file = path.join(dir, 'tasks.json'), files = createFiles({ now: Date.now, pid: process.pid });
+  files.writeJson(file, { tasks: [ranBefore()] });
+  const before = fs.readFileSync(file);
+  const tasks = createTasks({ files, userDirs: () => [dir], accountAt: () => ({}), settingsOf: () => ({}), ask: async () => ({}), services: ['anthropic'], now: () => NOON, log: () => {} });
+  const readFileSync = fs.readFileSync;
+  let left = 1;
+  fs.readFileSync = function (f, ...a) { if (left > 0 && path.resolve(String(f)) === file) { left--; throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); } return readFileSync.call(this, f, ...a); };
+  t.after(() => { fs.readFileSync = readFileSync; });
+  await assert.rejects(call(tasks, 'PUT', '/tasks', { account: { dir }, body: { tasks: [{ ...task({ title: 'Renamed' }), chatId: 'tasktask-1' }] } }), { code: 'EIO' });
+  fs.readFileSync = readFileSync;
+  assert.ok(fs.readFileSync(file).equals(before), 'byte for byte');
+  assert.equal((await call(tasks, 'PUT', '/tasks', { account: { dir }, body: { tasks: [{ ...task({ title: 'Renamed' }), chatId: 'tasktask-1' }] } })).status, 200);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).tasks.map(x => [x.title, x.runs.length]), [['Renamed', 1]]);
+});

@@ -175,8 +175,16 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
       });
     } finally { runningTasks.delete(tag); }
   }
-  // The tasks of a user. A file that is not there, cannot be read or holds something else than a list of tasks counts as empty.
-  function tasksOf(dir) { const kept = files.readJson(path.join(dir, 'tasks.json'), null), list = kept && kept.tasks; return Array.isArray(list) ? list.filter(t => t && typeof t === 'object') : []; }
+  // The tasks of a user. A file that is not there, is damaged (no JSON) or holds something else than a list of tasks
+  // counts as empty. A read the disk refuses for a moment (EMFILE, EIO) throws, and nothing is written from a list taken
+  // for empty: PUT /tasks, Run now and GET /tasks fail (500), the end of a run is logged (start), and the round of that
+  // user is logged and tried again at the next one (tick).
+  function tasksOf(dir) {
+    let kept = null;
+    try { kept = files.readJsonIfThere(path.join(dir, 'tasks.json')); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+    const list = kept && kept.tasks;
+    return Array.isArray(list) ? list.filter(t => t && typeof t === 'object') : [];
+  }
   function saveTasks(dir, tasks) { files.writeJson(path.join(dir, 'tasks.json'), { tasks }); }
   // Adds a run to the history of task x, which keeps the last KEEP_RUNS. A run asked a second time (tries: 2) takes the
   // place of its first try, the entry with the same at, and keeps whether it was by hand: one run, one line.

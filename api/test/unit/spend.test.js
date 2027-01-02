@@ -88,3 +88,35 @@ test('DELETE /spend starts the count again, and is fine when there is none', asy
   spend.add(ANN, answer());
   assert.equal(spend.read(ANN).days['2026-03-27']['anthropic::claude-sonnet-5'].n, 1);
 });
+
+// IMPROVE5 (server-2): on the disk, a read of the ledger that the disk refuses for a moment (EMFILE under load, EIO) is
+// no empty ledger: the next answer of a task would be written over every day counted before. The add throws (tasks.js
+// catches it and logs 'task spend') and writes nothing, and GET /spend fails (500); a ledger that is not there, or
+// damaged, is still an empty one.
+test('on the disk a read of the ledger that the disk refuses writes nothing and fails: every day counted before stays', async t => {
+  const fs = require('fs'), os = require('os'), path = require('path'), createFiles = require('../../lib/files');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-spend-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const spend = createSpend({ files: createFiles({ now: Date.now, pid: process.pid }) }), dir = path.join(root, 'ann'), file = path.join(dir, 'spend.json');
+  for (const day of ['2026-11-01', '2026-11-02', '2026-11-03']) spend.add(dir, answer({ day, usage: { in: 1000, out: 500 } }));
+  const before = fs.readFileSync(file);
+  const readFileSync = fs.readFileSync;
+  let left = 0;
+  fs.readFileSync = function (f, ...a) { if (left > 0 && path.resolve(String(f)) === file) { left--; throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); } return readFileSync.call(this, f, ...a); };
+  t.after(() => { fs.readFileSync = readFileSync; });
+  left = 1;
+  assert.throws(() => spend.add(dir, answer({ day: '2026-11-04', usage: { in: 10, out: 5 } })), { code: 'EIO' });
+  assert.ok(readFileSync(file).equals(before), 'the three days, byte for byte');
+  left = 1;
+  await assert.rejects(call(spend, 'GET', '/spend', { account: { dir } }), { code: 'EIO' }, 'not an empty ledger');
+  fs.readFileSync = readFileSync;
+  assert.deepEqual(Object.keys((await call(spend, 'GET', '/spend', { account: { dir } })).body.days), ['2026-11-01', '2026-11-02', '2026-11-03']);
+  spend.add(dir, answer({ day: '2026-11-04', usage: { in: 10, out: 5 } }));
+  assert.deepEqual(Object.keys(spend.read(dir).days), ['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-04'], 'once the disk answers again');
+  fs.writeFileSync(file, '{"days":{"2026-11-0');      // damaged: cut off where it was written
+  assert.deepEqual(spend.read(dir), { days: {}, siteDays: {} });
+  spend.add(dir, answer({ day: '2026-11-05' }));
+  assert.deepEqual(Object.keys(spend.read(dir).days), ['2026-11-05'], 'a damaged ledger is an empty one, as before');
+  fs.rmSync(file);
+  assert.deepEqual((await call(spend, 'GET', '/spend', { account: { dir } })).body, { days: {}, siteDays: {} }, 'none at all');
+});
