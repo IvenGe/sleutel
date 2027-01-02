@@ -453,6 +453,80 @@ test('Send of an empty edit box of a question without a pasted text sends nothin
   assert.ok(!(await rowOf(page.locator('#thread > .msg-user').first())).includes('Copy message'));
 });
 
+// IMPROVE5 note 16 (n8, n6): the file of a pasted text is not a chip above the question any more (the fold stands for it):
+// the open fold has Download, above the text, which downloads it as the chip did. The open text is at most as high as the
+// chat that shows less 3em (ui/message.js sets --chat-h from #scroll when a fold opens and when the window changes size;
+// index.html .pasted-text). Seen failing on the base: the chip 'Download Pasted text.txt' stood above the question and the
+// fold had no button; and the open text was taller than the chat that shows with a taller message box (the nit of the
+// recheck of IMPROVE4 step 4: 286 px where 265 px of the chat showed on a touch phone of 390x520 with three typed lines).
+test('the pasted text downloads from its open fold, and has no chip above the question', async () => {
+  assert.ok(pastedChat, 'the chat of the first test');
+  await ui.sl(title => window.__sl.openChat(window.__sl.chats.find(c => c.title === title).id), pastedChat);
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());
+  const q = page.locator('#thread > .msg-user').first();
+  assert.equal(await q.locator('.msg-files').count(), 0, 'no chip of the pasted file above the question');
+  await q.locator('details.pasted-fold > summary').click();
+  const dl = q.locator('details.pasted-fold button[aria-label="Download Pasted text.txt"]');
+  assert.equal(await dl.textContent(), 'Download');
+  assert.equal(await dl.getAttribute('class'), 'btn btn-small');
+  assert.ok(await dl.isVisible());
+  assert.ok(await dl.evaluate(b => b.compareDocumentPosition(b.closest('details').querySelector('pre.pasted-text')) & Node.DOCUMENT_POSITION_FOLLOWING), 'Download stands above the text');
+  const got = await download(() => dl.click());
+  assert.deepEqual([got.name, got.bytes.toString('utf8')], ['Pasted text.txt', LOG]);
+  await q.locator('details.pasted-fold > summary').click();
+  // An attached file still has its chip, which downloads it.
+  const title = 'Notes chip ' + Date.now().toString(36);
+  await put(title, [{ type: 'text', fileName: 'notes.txt', text: wrap('notes.txt', 'a short note') }, { type: 'text', text: 'Read my notes.' }]);
+  assert.deepEqual(await page.locator('#thread > .msg-user .msg-files button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label'))), ['Download notes.txt']);
+});
+
+// The open text against the chat that shows (#scroll's clientHeight), with a taller message box or larger text.
+async function openRoom(p) {
+  return p.evaluate(async () => {
+    const d = document.querySelector('#thread > .msg-user details.pasted-fold');
+    d.querySelector('summary').click();
+    await new Promise(r => setTimeout(r, 150));
+    d.querySelector('pre.pasted-text').scrollIntoView({ block: 'center' });
+    const pre = d.querySelector('pre.pasted-text'), em = parseFloat(getComputedStyle(pre).fontSize);
+    return { high: Math.round(pre.getBoundingClientRect().height), view: document.getElementById('scroll').clientHeight, em };
+  });
+}
+const PHONE = { isMobile: true, hasTouch: true };
+const SETUPS = [
+  { name: 'a touch phone of 390x844 with three typed lines and a chip in the box', viewport: { width: 390, height: 844 }, context: PHONE, lines: 3, chip: true },
+  { name: 'a touch phone of 390x520 with three typed lines and a chip in the box', viewport: { width: 390, height: 520 }, context: PHONE, lines: 3, chip: true },
+  { name: 'a computer of 1280x800 with Extra large text and a chip in the box', viewport: { width: 1280, height: 800 }, context: {}, xl: true, lines: 3, chip: true },
+  { name: 'a computer of 1280x560 with Extra large text and a chip in the box', viewport: { width: 1280, height: 560 }, context: {}, xl: true, lines: 3, chip: true },
+];
+test('an open pasted text is lower than the chat that shows, also with a taller message box or larger text', async () => {
+  const seen = [];
+  for (const s of SETUPS) {
+    const u = await open(app, { viewport: s.viewport, context: s.context });
+    try {
+      await u.use('anthropic', 'claude-sonnet-5');
+      if (s.xl) await u.sl(async () => { const S = window.__sl.S; S.look = { ...(S.look || {}), size: 'xl' }; window.__sl.saveSettings(); (await import('/app/ui/appearance.js')).applyLook(); });
+      await u.sl(() => {
+        const sl = window.__sl, at = Date.now(), id = 'rm' + at.toString(36), t = Array.from({ length: 300 }, (_, i) => `row ${i}`).join('\n');
+        sl.chats.push({ id, title: 'Room ' + id, titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', fileName: 'Pasted text.txt', pasted: true, text: `<file name="Pasted text.txt">\n${t}\n</file>` }, { type: 'text', text: 'What is in it?' }] }, { role: 'assistant', content: [{ type: 'text', text: 'Rows.' }], provider: 'anthropic', model: 'claude-sonnet-5' }] });
+        sl.saveChats(); sl.openChat(id);
+      });
+      await u.page.locator('#thread > .msg-user details.pasted-fold').waitFor();
+      await u.page.fill('#input', Array.from({ length: s.lines }, (_, i) => `typed line ${i + 1}`).join('\n'));
+      if (s.chip) {
+        await u.page.evaluate(t => { const dt = new DataTransfer(); dt.setData('text/plain', t); document.getElementById('input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); }, LOG);
+        await until('the chip in the box', async () => (await u.page.locator('#chips .chip').count()) === 1);
+      }
+      const r = await openRoom(u.page);
+      seen.push({ ...r, name: s.name });
+      assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally { await u.close(); }
+  }
+  for (const r of seen) {
+    assert.ok(r.high > 40, `${r.name}: the open text is only ${r.high} px high`);
+    assert.ok(r.high <= r.view - 3 * r.em + 1, `${r.name}: the open text is ${r.high} px high where ${r.view} px of the chat show (${JSON.stringify(seen)})`);
+  }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

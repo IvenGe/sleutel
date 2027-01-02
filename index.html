@@ -1977,18 +1977,18 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .chat-item.proj-more .chat-link:hover{color:var(--text)}
 /* A text pasted into a question (ui/message.js pastedEl) is a fold of its own under the bubble, as wide as a bubble can
    be and at the right like it: closed, a line that names it as its chip did (40 px on touch); open, the text as it was
-   pasted, at most 24em high with its own scroll, and at most 55 % of the window's height (45 % in a window no higher
-   than 500 px: a phone held sideways, the keyboard up, a large zoom), and there never more than the window less the
-   top bar and the message box (about 160 px) and a strip of 30 px of the chat, so that a swipe beside it still scrolls
-   the chat; at least 4em (three lines), where even that leaves no room. */
+   pasted, at most 24em high with its own scroll, and never more than the part of the chat that shows less 3em
+   (--chat-h, the height of #scroll that ui/message.js sets on the thread when a fold opens and when the window changes
+   size; 60 % of the window before it is known), so that a strip of the chat stays beside it to scroll by, also with a
+   taller message box, a larger text or a phone held sideways; at least 4em (three lines), where even that leaves no
+   room. */
 .pasted-fold{max-width:85%;min-width:0;margin-top:6px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 .pasted-fold > summary{padding:6px 14px;line-height:20px;font-size:13px;color:var(--muted);cursor:pointer;border-radius:12px}
 .pasted-fold > summary:hover{color:var(--text)}
 .pasted-fold > summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pasted-fold[open] > summary{border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
-.pasted-text{margin:0;padding:8px 14px 10px;max-height:min(24em,55dvh);overflow:auto;overscroll-behavior:contain;font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.pasted-text{margin:0;padding:8px 14px 10px;max-height:max(4em,min(24em,var(--chat-h,60dvh) - 3em));overflow:auto;overscroll-behavior:contain;font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 @media (pointer:coarse){.pasted-fold > summary{padding:10px 14px}}
-@media (max-height:500px){.pasted-text{max-height:max(4em,min(24em,45dvh,100dvh - 190px))}}
 @media (forced-colors:active){.pasted-fold > summary:focus-visible{outline-color:Highlight}}
 /* An empty Send (ui/composer.js syncSend) is marked aria-disabled and keeps the focus: it looks as the disabled Send
    looked (its colours at 30 % over the box; an opacity would fade its focus ring as well), and does not press in; in
@@ -2002,8 +2002,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .chips{max-height:calc(min(30dvh,168px) + 6px);overflow-y:auto;overscroll-behavior:contain;padding:3px;margin:-3px -3px 7px}
 @media (max-height:500px){.chips{max-height:calc(66px + 6px)}}
 /* ==== improve5-4 ==== */
-/* An edit box has a line above its text (ui/versions.js .edit-note): what happens to a pasted text, or why Send or Save
-   did nothing. */
+/* The open fold of a pasted text has Download above the text (ui/message.js pastedEl), at the right, where the chip of
+   its file stood. An edit box has a line above its text (ui/versions.js .edit-note): what happens to a pasted text, or
+   why Send or Save did nothing. */
+.pasted-bar{display:flex;justify-content:flex-end;padding:6px 10px 0}
 .edit-note{margin:0 0 6px;color:var(--muted);font-size:13px;line-height:1.45}
 </style>
 </head>

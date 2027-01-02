@@ -37,10 +37,12 @@ import { openKeyFor, openSettingsAt } from './settings.js';
 // its name only, as before.
 // Each button has an id of its own, the chat, the place of the question and of the file in it: when the conversation is
 // drawn anew while the panel of a picture is open, the focus comes back to the button drawn in its place (ui/dialog.js).
+// A text pasted into the question has no chip here: it shows as a fold under the bubble, whose Download saves it
+// (ui/message.js pastedEl).
 export function questionFiles({ chat, m, i }) {
-  const files = m.content.filter(b => b && b.fileName); if (!files.length) return null;
+  const files = m.content.filter(b => b && b.fileName), shown = files.filter(b => pastedText(b) === null); if (!shown.length) return null;
   const fw = el('div', 'msg-files');
-  files.forEach((b, k) => { const x = fileEl(b); if (x.tagName === 'BUTTON') x.id = `file-${chat.id}-${i}-${k}`; fw.appendChild(x); });
+  files.forEach((b, k) => { if (pastedText(b) !== null) return; const x = fileEl(b); if (x.tagName === 'BUTTON') x.id = `file-${chat.id}-${i}-${k}`; fw.appendChild(x); });
   return fw;
 }
 const inlineSrc = b => b.source && typeof b.source.data === 'string' ? `data:${b.source.media_type};base64,${b.source.data}` : '';

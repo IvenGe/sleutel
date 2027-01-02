@@ -2,13 +2,16 @@
 // what belongs under it. Which buttons and which extra parts a message has, and what marks a question as one of a
 // kind, is handed over by main.js as lists, so that this module knows no feature.
 import { I } from '../core/icons.js';
-import { el, uid } from '../core/dom.js';
+import { $, el, uid } from '../core/dom.js';
 import { on } from '../core/events.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { ownText, pastedText } from '../core/message.js';
+import { saveName } from '../core/stored-rules.js';
 import { stepsEl } from './steps.js';
 import { linesOf } from './composer.js';
 import { renderProse } from './markdown.js';
+import { toast } from './toast.js';
+import { saveFile } from '../files/save.js';
 
 // What main.js hands over: the row under a message, left to right ({ user: [...], assistant: [...] }), what stands
 // under the text of a finished reply, top to bottom, and what stands after its row of buttons (the answers of other
@@ -98,16 +101,28 @@ function foldEl(b, m) {    // m: the key of the question (foldKey)
 }
 // A text pasted into a question (core/message.js pastedText: an attachment of its own since IMPROVE3) shows under the
 // bubble, in its place when nothing was typed: a fold of its own, closed, whose line names it as its chip did ('Pasted
-// text · 600 lines'), with the whole text in it (index.html .pasted-fold: at most 24em high, scrolling within). What was
-// opened is kept in this page only, by the key of the question and a hash of the text, as the bubble's Show more is.
-// The chip of its file above the bubble (ui/message-parts.js) still downloads it.
+// text · 600 lines'), with the whole text in it. What was opened is kept in this page only, by the key of the question
+// and a hash of the text, as the bubble's Show more is. The fold stands for its file: no chip of it stands above the
+// bubble (ui/message-parts.js questionFiles), and Download, above the text in the open fold, saves it as the chip did
+// (the text of its block, under the name it was pasted as). The open text is at most as high as the part of the chat
+// that shows less 3em (index.html .pasted-text reads --chat-h): #thread gets the height of #scroll when a fold opens
+// and when the window changes size, so that a taller message box or a larger text leaves a strip of the chat to scroll by.
+const chatHeight = () => {
+  const s = $('scroll'), th = $('thread'); if (!s || !th) return;
+  const h = s.clientHeight + 'px'; if (th.style.getPropertyValue('--chat-h') !== h) th.style.setProperty('--chat-h', h);
+};
+addEventListener('resize', chatHeight);
 function pastedEl(b, text, key) {
   const d = el('details', 'pasted-fold'), s = el('summary'), pre = el('pre', 'pasted-text'), n = linesOf(text);
   s.textContent = `${b.fileName.replace(/\.txt$/, '')} · ${n.toLocaleString('en-US')} ${n === 1 ? 'line' : 'lines'}`;
   pre.textContent = text;
-  d.append(s, pre);
+  const bar = el('div', 'pasted-bar'), dl = el('button', 'btn btn-small');
+  dl.type = 'button'; dl.textContent = 'Download'; dl.setAttribute('aria-label', `Download ${b.fileName}`);
+  dl.addEventListener('click', () => { const name = saveName(b); saveFile(name, text); toast(`${name} downloaded`); });
+  bar.appendChild(dl);
+  d.append(s, bar, pre);
   d.open = opened.has(key);
-  d.addEventListener('toggle', () => { if (d.open) opened.add(key); else opened.delete(key); });
+  d.addEventListener('toggle', () => { if (d.open) { opened.add(key); chatHeight(); } else opened.delete(key); });
   return d;
 }
 // Opens the fold that holds this node, when it is folded (Find in the chat shows a match in it, ui/findbar.js toView): a
