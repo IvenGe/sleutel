@@ -9,7 +9,8 @@ import { setSide } from './theme.js';
 import { openPalette } from './palette.js';
 import { findHere, findOpen, findStep } from './findbar.js';
 import { editMessage } from './versions.js';
-import { copyText } from '../files/save.js';
+import { copyRich } from '../files/save.js';
+import { proseHtml } from './markdown.js';
 import { stepQuestion, toBottom } from './thread.js';
 import { newChat } from './navigation.js';
 import { openSettingsHome } from './settings.js';
@@ -105,8 +106,10 @@ function onKey(e) {
   else if (mod && !e.shiftKey && k === 'k') { e.preventDefault(); if (!dlg) { if (menuEl) closeMenu(); openPalette(); } }
   else if (mod && !e.shiftKey && !e.altKey && k === 'b' && !dlg) { e.preventDefault(); setSide(!$('app').classList.contains('side-closed')); }
   else if (mod && e.shiftKey && (e.key === ';' || e.key === ':' || e.code === 'Semicolon') && !dlg) {
+    // As Copy reply under it: the Markdown and, where the reply is drawn in the thread, its HTML (ui/markdown.js proseHtml).
     e.preventDefault(); const c = current(), m = c && [...c.messages].reverse().find(x => x.role === 'assistant' && !x.pending && answerOf(x));
-    if (m) copyText(answerOf(m)).then(() => toast('Last reply copied')); else toast('No reply to copy yet');
+    const th = $('thread'), box = m && th.dataset.chat === c.id ? th.children[c.messages.indexOf(m)] : null;
+    if (m) copyRich(answerOf(m), proseHtml(box && box._prose)).then(() => toast('Last reply copied')); else toast('No reply to copy yet');
   }
   else if (mod && e.shiftKey && k === 'e' && !dlg) {
     const c = current(); if (!c) return; let i = c.messages.length - 1; while (i >= 0 && (c.messages[i].role !== 'user' || c.messages[i].planStep)) i--;

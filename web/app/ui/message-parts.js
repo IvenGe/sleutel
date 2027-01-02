@@ -20,7 +20,8 @@ import { modelName } from '../chat/models.js';
 import { errorKindOf, withoutRetry } from '../chat/api.js';
 import { continueReply, retry } from '../chat/send.js';
 import { canContinue } from '../chat/cutoff.js';
-import { copyText, mdToPage, saveAll, saveAs, saveFile, slug } from '../files/save.js';
+import { copyRich, copyText, mdToPage, saveAll, saveAs, saveFile, slug } from '../files/save.js';
+import { proseHtml } from './markdown.js';
 import { actButton } from './message.js';
 import { branchChat } from './thread.js';
 import { editMessage, versionSwitchEl } from './versions.js';
@@ -119,7 +120,9 @@ export const branchBefore = ({ chat, i, text }) => i > 0 && actButton({ icon: I.
   title: 'Branch: new chat with everything before this message, ready to edit', run: () => branchChat(chat, i - 1, text) });
 
 /* ---- the row under a reply ---- */
-export const copyReply = ({ text }) => text && actButton({ icon: I.copy, title: 'Copy reply', label: 'Copy reply', run: b => copyText(text, b) });
+// The reply as written (its Markdown) and as it is drawn (HTML, which a mail or a document pastes formatted): files/save.js
+// copyRich, ui/markdown.js proseHtml. The text is read of the box as it is at the click.
+export const copyReply = ({ text, box }) => text && actButton({ icon: I.copy, title: 'Copy reply', label: 'Copy reply', run: b => copyRich(text, proseHtml(box && box._prose), b) });
 export const downloadFiles = ({ chat, text, files }) => text && files.length > 1 && actButton({ icon: I.down, text: `Download ${files.length} files`,
   title: 'Download all files in this reply as one zip', run: () => saveAll(files, `${slug(chat.title)}-files.zip`) });
 // The reply as a file, in the formats it can be saved as; a sheet only when the reply has a table.

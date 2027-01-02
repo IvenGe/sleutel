@@ -75,6 +75,22 @@ const named = new WeakMap();
 export async function copyText(text, btn, label) {
   try { await navigator.clipboard.writeText(text); }
   catch { const ta = el('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch {} ta.remove(); }
+  copied(btn, label);
+}
+// A copy in two forms (Copy reply, ui/message-parts.js, and Ctrl+Shift+;): text/plain, the text exactly (the Markdown of
+// a reply), and text/html, the reply as it is drawn (ui/markdown.js proseHtml), which a mail or a document pastes
+// formatted. A browser without ClipboardItem, or one that refuses the copy (a policy that allows text only), gets the
+// plain copy of copyText. The button shows Copied either way.
+export async function copyRich(text, html, btn, label) {
+  if (html && typeof ClipboardItem === 'function' && navigator.clipboard && typeof navigator.clipboard.write === 'function') {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]);
+      copied(btn, label); return;
+    } catch { /* the plain copy below */ }
+  }
+  return copyText(text, btn, label);
+}
+function copied(btn, label) {
   if (!btn) return;
   // The check mark is said too: a button named by aria-label is called Copied for as long as it shows the check mark.
   const span = btn.querySelector('span'), svgEl = btn.querySelector('svg'), aria = btn.getAttribute('aria-label');

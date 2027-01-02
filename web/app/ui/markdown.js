@@ -502,11 +502,35 @@ function selectionBox(sel) {
     if (a || b || [...scope.querySelectorAll('span.math[data-math]')].some(m => r.intersectsNode(m))) touched = true;
     box.appendChild(r.cloneContents());
   }
+  asCopied(box);
+  return { box, touched };
+}
+// What a copy holds of a reply: each formula as it was written, nothing that would load or run once the copy is put in a
+// page, and not the bar above a table: its words are the page's (Copy, Download as Excel), not the reply's.
+function asCopied(box) {
   box.querySelectorAll('span.math[data-math]').forEach(m => m.replaceWith(m.dataset.math));
   box.querySelectorAll(NOT_TEXT).forEach(x => x.remove());
-  // Nor the bar above a table: its words are the page's (Copy, Download as Excel), not the reply's.
   box.querySelectorAll('.table-bar').forEach(x => x.remove());
-  return { box, touched };
+}
+// The HTML of a drawn reply as Copy reply puts it on the clipboard beside its Markdown (files/save.js copyRich), for a
+// mail or a document to paste formatted: what a copy of a selection of the whole reply holds (selectionBox), and less
+// of the page. Without the head of a block of code (its name and its buttons: Run, Copy, Download, Wrap lines, Canvas),
+// the box of a Python run, the frame of a preview (its code stays, as a block of code), the note of a picture block and
+// any button the page put there. A picture becomes its words (its alt text), also one that waits for a click: a
+// program that pastes would fetch it from its address, which tells that site that the reply was read, and can carry
+// what the chat holds (why a picture waits for a click here). What the reply hid stays out, as on the page. prose: the
+// .prose of a reply (box._prose); '' without one.
+export function proseHtml(prose) {
+  if (!prose || !prose.childNodes) return '';
+  const box = document.createElement('div');
+  for (const n of prose.childNodes) box.appendChild(n.cloneNode(true));
+  const origin = [...prose.querySelectorAll('button.pic-load, a')], copies = [...box.querySelectorAll('button.pic-load, a')];
+  copies.forEach((c, i) => { if (pictureAlts.has(origin[i])) c.replaceWith(pictureAlts.get(origin[i])); });
+  box.querySelectorAll('img').forEach(x => x.replaceWith(x.getAttribute('alt') || ''));
+  asCopied(box);
+  box.querySelectorAll('.vis > .code[hidden]').forEach(x => { x.hidden = false; });
+  box.querySelectorAll('.code-head, .run-out, button, [hidden]').forEach(x => x.remove());
+  return box.innerHTML;
 }
 // innerText reads the box as it is laid out (a paragraph on lines of its own, the cells of a table apart), so it is on
 // the page for that moment, where nobody sees or reaches it.
@@ -614,6 +638,9 @@ function carried(url) {
   return text.replace(UNSEEN, c => { try { return encodeURIComponent(c); } catch { return 'U+' + c.codePointAt(0).toString(16).toUpperCase(); } });
 }
 const pictureButtons = new WeakMap();  // a button of askForPictures -> { url, start }
+// The words of a picture that waits for a click, or that could not be loaded (its link Open picture): what a copy of the
+// reply holds in its place (proseHtml).
+const pictureAlts = new WeakMap();
 function askForPictures(root) {
   root.querySelectorAll('img[data-remote]').forEach(img => {
     let url;
@@ -638,10 +665,11 @@ function askForPictures(root) {
         const had = document.activeElement === b;
         if (r.src) { img.src = r.src; b.replaceWith(img); if (had) { img.tabIndex = -1; img.focus(); } return; }
         const a = el('a'); a.href = url.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = 'Open picture'; a.title = url.href;
+        pictureAlts.set(a, img.alt || '');
         b.replaceWith(a); load.links.push(a); if (had) a.focus();
       });
     };
-    pictureButtons.set(b, { url: url.href, start });
+    pictureButtons.set(b, { url: url.href, start }); pictureAlts.set(b, img.alt || '');
     // A picture can stand in a link: the click is the button's, not the link's. The other buttons of the address on
     // the page load with it.
     b.addEventListener('click', e => {
