@@ -178,7 +178,9 @@ export async function runAssistant(chat, opts = {}) {
   chat.messages.push(msg); chat.updatedAt = Date.now(); keepSoFar(chat);
   const controller = new AbortController();
   let heard = '';                        // what the status line said before the last drawing of the reply (replyNews)
-  app.streaming = { controller, chatId: chat.id };
+  // at: when the last piece of the reply (its text, a step, a result) came; the screen stays on while it keeps coming,
+  // also in a chat that is not on screen (features/awake.js).
+  const live = app.streaming = { controller, chatId: chat.id, at: Date.now() };
   // The thread is busy while the reply is written; its end is said in the status line outside it (replyNews). Sending
   // scrolls to the new message, unless Settings › Appearance says to keep the place in the chat.
   $('thread').setAttribute('aria-busy', 'true');
@@ -210,7 +212,7 @@ export async function runAssistant(chat, opts = {}) {
     const left = lastEnd + 3 * lastTook - performance.now();
     if (left > 0) timer = setTimeout(() => { timer = 0; raf = requestAnimationFrame(paint); }, left); else paint();
   };
-  const more = () => { if (!timer && !raf) raf = requestAnimationFrame(tick); };
+  const more = () => { live.at = Date.now(); if (!timer && !raf) raf = requestAnimationFrame(tick); };
   const queue = () => { dirty = true; more(); };
   const step = st => { msg.steps.push(st); queue(); return st; };
   const addSource = c => { if (c && /^https?:/i.test(c.url || '') && !msg.sources.some(x => x.url === c.url)) msg.sources.push({ url: c.url, title: c.title || c.url }); };

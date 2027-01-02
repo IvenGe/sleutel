@@ -42,14 +42,16 @@ export async function makePlan(chat) {
   const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: S.provider, model: S.model, pending: true, steps: [shield || making] };
   // As with a reply (chat/send.js): the thread is busy while the plan is made, and sending scrolls down to it unless
   // Settings › Appearance says to keep the place in the chat.
-  chat.messages.push(msg); app.streaming = { controller, chatId: chat.id }; $('thread').setAttribute('aria-busy', 'true');
+  // app.streaming.at: when the plan last moved (a step of the mask, the answer), as for a reply (chat/send.js).
+  const live = { controller, chatId: chat.id, at: Date.now() };
+  chat.messages.push(msg); app.streaming = live; $('thread').setAttribute('aria-busy', 'true');
   renderAll(); if (S.look?.scrollOnSend !== false) toBottom();
   let plan = null, note = '';
   try {
     // Under the mask the local model reads the conversation, its files and your own instructions for names before the
     // plan is asked for on a service (features/mask.js readForNames). A PDF is read on this device first.
     if (masked) {
-      const say = t => { shield.reason = t; renderThread(); };
+      const say = t => { shield.reason = t; live.at = Date.now(); renderThread(); };
       await maskFiles(chat, chat, say);
       try { note = await readForNames(chat, controller.signal, { msgs: chat.messages, mine: [S.system], files: true, say }); }
       catch (e) { heldStep(shield, e); throw e; }
@@ -63,6 +65,7 @@ export async function makePlan(chat) {
     // them itself (maskFiles). One of the newest message that cannot be fetched gives no plan: the reply then says why.
     const planChat = masked ? chat : (await withBytes(chat, { signal: controller.signal })).chat;
     const raw = await askOnce(chat, planChat, S.provider, S.model, [S.system.trim(), PLAN_PROMPT].filter(Boolean).join('\n\n'), controller.signal);
+    live.at = Date.now();
     const m = raw.match(/\{[\s\S]*\}/); const j = m ? JSON.parse(m[0]) : null;
     // A plan that came back under the mask while all that went out was read holds no name the mask does not know: its
     // steps are not read for names again (runPlan); one the local model could not read for, or did not read for at all

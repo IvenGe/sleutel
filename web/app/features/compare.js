@@ -2,7 +2,7 @@
 import { I } from '../core/icons.js';
 import { $, el, isSmall, uid } from '../core/dom.js';
 import { ALL, keyOfModel, PROVIDERS } from '../core/providers.js';
-import { app, holdChat } from '../core/app.js';
+import { app, holdChat, holdWork } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { answerOf, current } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
@@ -64,6 +64,8 @@ function cardIn(chat, id) {
 // The other models get the same question as the chat model. Their answers come once the reply is done. Until the last
 // one is in, the chat is busy (core/app.js holdChat): a newer copy of it from another device waits. An answer goes into
 // the card of the chat as it is when it comes, found by its id, should another copy have taken its place all the same.
+// Each answer on its way is work of the page (core/app.js holdWork), from its request to its end: the screen of the
+// device stays on until the last one is in (features/awake.js).
 export function startCompare(chat, msg, sendChat, sys, prov, model, signal) {
   const list = usable(prov, model, chat).slice(0, 2);
   if (!list.length) return;
@@ -73,6 +75,7 @@ export function startCompare(chat, msg, sendChat, sys, prov, model, signal) {
   const release = holdChat(chat.id, 'compare');
   msg.compare.forEach(c => {
     live.add(c.id);
+    const letGo = holdWork('compare');
     const done = got => {
       try {
         live.delete(c.id);
@@ -87,7 +90,7 @@ export function startCompare(chat, msg, sendChat, sys, prov, model, signal) {
           const said = String(got.text || '').replace(/\s+/g, ' ').trim(), name = modelName(c.prov, c.model);
           tellNews(now.id, got.error ? `${name} could not answer: ${got.error}` : `${name} answered too: ${said.length > 300 ? said.slice(0, 300).trimEnd() + '…' : said}`);
         }
-      } finally { if (--left === 0) release(); }
+      } finally { letGo(); if (--left === 0) release(); }
     };
     // What the answer took is kept on its card (usage), for what the chat cost (core/prices.js chatCost).
     const tally = { n: 0, in: 0, out: 0 }, usage = () => tally.in || tally.out ? { usage: { in: tally.in, out: tally.out, ...(tally.cr ? { cr: tally.cr } : {}), ...(tally.cw ? { cw: tally.cw } : {}) } } : {};

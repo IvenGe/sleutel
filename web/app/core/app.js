@@ -13,10 +13,11 @@ export const app = {
   currentId: null,                         // the chat that is open; null for a new one
   pendingFiles: [],                        // the files attached to the message that is being written
   reading: [],                             // the files of the message box being read: { name, list, gone } (ui/attachments.js)
-  streaming: null,                         // { controller, chatId } while a reply comes in
+  streaming: null,                         // { controller, chatId, at } while a reply comes in; at: when its last piece came
   asking: 0,                               // the answers on their way of features/council.js askOnce (agents, Compare, canvas, plan)
   waiting: new Set(),                      // the ids of the chats whose command waits for Run or Skip (sandbox/tool.js)
   busy: new Set(),                         // what keeps a chat busy besides its reply (holdChat below): {id, why}, one per reason
+  work: new Set(),                         // what is being done besides a reply (holdWork below): a compared answer, a Python run
   labelFilter: undefined, showArchived: undefined, setTabNext: undefined,   // first set by the parts of the screen that use them
 };
 
@@ -39,4 +40,12 @@ export function holdChat(id, why) {
   const hold = { id, why };
   app.busy.add(hold);
   return () => { if (app.busy.delete(hold) && !chatBusy(id)) emit('chat-idle', id); };
+}
+// Holds the work of the page for one thing that goes on besides a reply (features/compare.js: an answer of another model,
+// features/python.js: a run in this browser), and gives the function that lets it go (once; again does nothing). Both tell
+// 'work-changed': the screen of the device stays on while there is work (features/awake.js).
+export function holdWork(what) {
+  const hold = { what };
+  app.work.add(hold); emit('work-changed');
+  return () => { if (app.work.delete(hold)) emit('work-changed'); };
 }

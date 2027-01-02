@@ -1,7 +1,7 @@
 // Running Python in the browser (Pyodide).
 import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
-import { app } from '../core/app.js';
+import { app, holdWork } from '../core/app.js';
 import { answerOf, current } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { toast } from '../ui/toast.js';
@@ -338,7 +338,14 @@ function sendRun(chat, r) {
   const files = (r.imgs || []).slice(0, 3).map((src, k) => ({ type: 'image', fileName: `chart-${k + 1}.png`, source: { type: 'base64', media_type: 'image/png', data: src.split(',')[1] } }));
   submit({ text, files });
 }
+// A run is work of the page (core/app.js holdWork) from its start to its end, also when it is stopped, passes its limit or
+// does not load: the screen of the device stays on meanwhile (features/awake.js).
 async function runPython(chat, m, key, code) {
+  if (RUNS.has(chat.id + ':' + key)) return;
+  const letGo = holdWork('python');
+  try { await runOnce(chat, m, key, code); } finally { letGo(); }
+}
+async function runOnce(chat, m, key, code) {
   const id = chat.id + ':' + key; if (RUNS.has(id)) return;
   const live = { status: 'Starting Python…', out: '', err: '' }; RUNS.set(id, live); paintRun(id, key, code);
   const repaint = () => paintSoon(id, key, code);

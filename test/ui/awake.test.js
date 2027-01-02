@@ -12,12 +12,14 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done, sleep } = require('./lib');
+const { fakePyodide } = require('./fake-pyodide');
 
 let app;
 before(async () => {
   app = await stack();
-  // A reply long enough to look at while it is written: 64 pieces, 80 ms apart.
-  app.model.script(req => req.stream && /^long run/m.test(req.said || '') && !(req.results || []).length ? { text: 'word '.repeat(600), pace: 80 } : undefined);
+  // A reply long enough to look at while it is written: 64 pieces, 80 ms apart; a longer one of 313 pieces (25 s).
+  app.model.script(req => req.stream && /^long run/m.test(req.said || '') && !(req.results || []).length ? { text: 'word '.repeat(600), pace: 80 }
+    : req.stream && /^longer run/m.test(req.said || '') ? { text: 'word '.repeat(3000), pace: 80 } : undefined);
 });
 after(async () => { if (app) await app.stop(); await done(); });
 
@@ -201,5 +203,95 @@ test('a browser without a wake lock cannot turn the switch on, and says so', asy
     await ui.say('long run seven');
     await busy(page); await idle(page);
     assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), [], 'no error without the wake lock');
+  } finally { await ui.close(); }
+});
+
+// IMPROVE5 note 20 (recent-2, n11, n12 of the review of 1b71d6a): the screen stays on while the work goes on, also what
+// goes on besides a reply (core/app.js app.work): the answers of other models to the same question (Compare), which come
+// after the reply, and a Python run in this browser. The ten quiet minutes count from the last change of the work itself,
+// also of a reply written in a chat that is not on screen (app.streaming.at), not only from a change of the thread on
+// screen. Seen failing at 018f304: the lock was let go as soon as the reply ended while the compared answer was still on
+// its way (the probe verify1/v-recent2 of the review: {"asked":1,"released":1,"cmpBusy":true}), a Python run asked for
+// nothing, and a reply written in another chat lost the lock ten minutes after that chat was left.
+const MODEL = url => /\/(messages|chat\/completions|responses)$/.test(url.pathname);
+test('the answer of another model that comes after the reply keeps the screen on until it is in', async () => {
+  const ui = await device(PHONE), page = ui.page, held = [];
+  let open = false;
+  // The compared answer (a request that is not streamed and names no chat) is held until the reply has ended.
+  const hold = r => { let b = null; try { b = r.request().postDataJSON(); } catch {} const t = JSON.stringify(b || {});
+    if (open || !b || b.stream || !/A or B/.test(t) || /You name conversations/.test(t)) return r.fallback(); held.push(r); };
+  await page.route(MODEL, hold);
+  try {
+    await ui.sl(() => { const sl = window.__sl; Object.assign(sl.S.compare, { on: true, models: ['anthropic::claude-sonnet-5'] }); sl.saveSettings(); sl.renderModes(); });
+    await ui.say('Which is better, A or B?');
+    await until(page, 'a request during the reply', () => window.__wake.asked.length === 1);
+    await idle(page);
+    await page.waitForFunction(() => /Writing/.test((document.querySelector('#thread .cmp') || {}).textContent || ''));
+    assert.equal(held.length, 1, 'the compared answer is on its way');
+    await sleep(1500);
+    assert.deepEqual(await wake(page), { asked: 1, released: 0 }, 'still held after the reply, while the other model answers');
+    open = true; for (const r of held.splice(0)) await r.fallback();
+    await page.waitForFunction(() => { const c = document.querySelector('#thread .cmp'); return !!c && !/Writing/.test(c.textContent); }, null, { timeout: 30000 });
+    await until(page, 'the release once the compared answer is in', () => window.__wake.released === 1);
+    assert.deepEqual(await wake(page), { asked: 1, released: 1 });
+  } finally {
+    open = true; for (const r of held.splice(0)) await r.fallback().catch(() => {});
+    await page.unroute(MODEL, hold);
+    await ui.sl(() => { const sl = window.__sl; Object.assign(sl.S.compare, { on: false, models: [] }); sl.saveSettings(); sl.renderModes(); }).catch(() => {});
+    await ui.close();
+  }
+});
+
+test('a Python run keeps the screen on until it ends, also when it is stopped', async () => {
+  const ui = await device(PHONE), page = ui.page;
+  try {
+    await fakePyodide(ui.ctx);
+    const F = '```', RUN = 'Run this Python code in your browser';
+    const put = code => ui.sl(([id, text]) => { const sl = window.__sl, at = Date.now();
+      sl.chats.push({ id, title: 'Python ' + id, titled: true, createdAt: at, updatedAt: at,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Work it out.' }] }, { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+      sl.saveChats(); sl.openChat(id); }, ['py' + Date.now().toString(36), 'Here it is.\n\n' + F + 'python\n' + code + '\n' + F]);
+    await put('print("begun")\n#sleep 3000\nprint("done")');
+    await page.waitForSelector(`#thread button[title="${RUN}"]`);
+    await page.locator(`#thread button[title="${RUN}"]`).click();
+    await until(page, 'a request while the code runs', () => window.__wake.asked.length === 1);
+    assert.equal(await page.evaluate(() => window.__wake.released), 0);
+    await page.waitForFunction(() => !!document.querySelector('#thread .run-out .run-meta'), null, { timeout: 30000 });
+    await until(page, 'the release once the run ended', () => window.__wake.released === 1);
+    // A run that is stopped lets go as well.
+    await put('print("begun")\n#sleep 20000');
+    await page.locator(`#thread button[title="${RUN}"]`).click();
+    await until(page, 'a second request', () => window.__wake.asked.length === 2);
+    await page.waitForFunction(() => /Running…/.test((document.querySelector('#thread .run-status') || {}).textContent || ''), null, { timeout: 30000 });
+    await page.locator('#thread .run-status button', { hasText: 'Stop' }).click();
+    await until(page, 'the release after Stop', () => window.__wake.released === 2);
+    assert.deepEqual(await wake(page), { asked: 2, released: 2 });
+  } finally { await ui.close(); }
+});
+
+test('a reply written in another chat keeps the screen on past ten minutes while its pieces come', async () => {
+  const ui = await open(app, PHONE), page = ui.page;
+  try {
+    await ui.ctx.addInitScript(stubWakeLock);
+    await page.clock.install();
+    await ui.reload();
+    await ui.say('say: the chat on screen');
+    await ui.reply(/the chat on screen/);
+    const other = await ui.sl(() => window.__sl.app.currentId);
+    await ui.sl(() => window.__sl.newChat());
+    await page.evaluate(() => { window.__wake.asked = []; window.__wake.released = 0; });
+    await ui.say('longer run nine');
+    await busy(page);
+    await until(page, 'one request', () => window.__wake.asked.length === 1);
+    await ui.sl(id => window.__sl.openChat(id), other);
+    await until(page, 'the other chat on screen', () => document.getElementById('thread').getAttribute('aria-busy') === 'false');
+    // Eleven minutes of the page's clock, a minute at a time, while the pieces of the reply keep coming in between:
+    // the thread on screen does not change, the work does.
+    for (let i = 0; i < 11; i++) { await page.clock.fastForward('01:00'); await sleep(400); }
+    const mid = await page.evaluate(() => ({ asked: window.__wake.asked.length, released: window.__wake.released, writing: !!window.__sl.app.streaming }));
+    assert.deepEqual(mid, { asked: 1, released: 0, writing: true }, 'still held after eleven minutes while the reply goes on');
+    await page.waitForFunction(() => !window.__sl.app.streaming, null, { timeout: 90000 });
+    await until(page, 'the release once that reply is done', () => window.__wake.released === 1);
+    assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await ui.close(); }
 });
