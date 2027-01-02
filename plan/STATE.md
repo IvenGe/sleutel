@@ -1760,3 +1760,5 @@ Thu Dec 31 13:35:00 UTC 2026
 - LANDED a33d835 (IMPROVE5 steps 4-6 + toast fix) on main and eloquent. Full check 2: lint 0e/4w, arch 10, unit 1177, api 1328/3s, runner 495, install 134, ui 2431/3 fail. The 3: topbar (passed on rerun), paired.test.js 14 (507 toast: stale 'Laptop is unpaired' toast) and tasks.test.js 38 (list drawn empty, toast 'Task deleted') - both ALSO FAIL ON MAIN 018f304 run at 06:2x UTC (Europe/Brussels 07:2x): time-dependent, pre-existing. Agent 'fix-time-flakes' on branch fix-time-flakes ($S/fix/time-flakes) finds the cause test-first.
 - Removed pkg/improve5-{4,5,6}, merge/i5b and branches.
 - NOW: IMPROVE6 review running (wf-review-improve6.js, BASE a33d835, OUT review-a33d).
+- LANDED e244293 (test-only): tasks.test.js 37 and paired.test.js 14 waited for a toast that an earlier step left showing (same/other text); they now clear the toast first. Not time-of-day: load/speed timing. tasks 44/0, paired 18/0 on 18795. Worktree fix/time-flakes removed.
+- IMPROVE6 review (wf_c8d4c0db-d37, task wyxzppv3t) reviews a33d835; the only later change is test-only.
