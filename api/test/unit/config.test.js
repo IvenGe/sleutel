@@ -107,6 +107,24 @@ test('a number that is not a number is taken as it is (and then means: no number
   assert.deepEqual(['0', '-5', '12', '12abc', '', undefined, 'forty', '1', '100'].map(body), [1, 1, 12, 12, 40, 40, 40, 1, 100]);
 });
 
+// IMPROVE5 fix round (both checkers): the README said 'a value that is no whole number means 40', while the API takes
+// the whole number a value begins with (12.5 is 12 MB, 1e3 is 1 MB, which refuses every upload over 1 MB). The line
+// now says what counts and gives examples; each example is what the API takes.
+test('the README says what a MAX_BODY_MB that is no plain whole number counts as, with examples the API takes so', () => {
+  const fs = require('fs'), path = require('path');
+  const readme = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'README.md'), 'utf8');
+  const item = readme.split(/\n(?=- |\S)/).find(p => p.startsWith('- `MAX_BODY_MB`'));
+  assert.ok(item, 'the README has a MAX_BODY_MB item');
+  const text = item.replace(/\s+/g, ' ');
+  assert.match(text, /A value that does not begin with a whole number means 40/);
+  assert.match(text, /the least is 1\b/);
+  assert.match(text, /A larger body is read to its end/, 'what is read to its end is the body, not the value');
+  const examples = [...text.matchAll(/\b(\d[\w.]*) is (\d+)\b/g)];
+  assert.ok(examples.length >= 2, 'the item gives examples: ' + text);
+  for (const [, value, mb] of examples) assert.equal(readConfig({ DEV_EMAIL: 'd@example.com', MAX_BODY_MB: value }).maxBody, +mb * MB, value);
+  assert.ok(examples.some(([, value]) => value === '1e3'), 'the item warns that 1e3 is no thousand');
+});
+
 // What each person may spend on the site's key a month (lib/ledger.js createMeter): dollars with at most two decimals, in
 // micro-dollars here; empty for no limit. Anything else is a mistake that would leave the key without the limit its owner
 // meant, so the server refuses to start, as it does for SYNC_OLD.

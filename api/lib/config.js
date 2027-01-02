@@ -73,8 +73,9 @@ module.exports = function readConfig(env) {
     runnerUrl: (env.RUNNER_URL || '').replace(/\/+$/, ''), runnerToken: env.RUNNER_TOKEN || '',
     // The most a request's body may hold (lib/http.js reads no more, and answers 413 once it ended): 40 MB, also for
     // the route to Claude and the knowledge files. A chat is at most MAX_CHAT_MB (sync below), so a batch of chats is
-    // cut at this size (SYNC-DESIGN 3.3 Limits). MAX_BODY_MB that is not set or no whole number means 40 (taken as it
-    // is, it left the API with no limit on bodies at all), and the least is 1 (0 refused every body with a byte in it).
+    // cut at this size (SYNC-DESIGN 3.3 Limits). MAX_BODY_MB that is not set or does not begin with a whole number means
+    // 40 (taken as it is, it left the API with no limit on bodies at all); of any other only the whole number it begins
+    // with counts (12.5 is 12, 1e3 is 1, as README says), and the least is 1 (0 refused every body with a byte in it).
     maxBody: whole(env.MAX_BODY_MB, 40, 1) * MB,
     // Where the model services are that scheduled tasks can use. One line here adds a service.
     bases: { anthropic: env.BASE_ANTHROPIC || 'https://api.anthropic.com/v1', openai: env.BASE_OPENAI || 'https://api.openai.com/v1', deepseek: env.BASE_DEEPSEEK || 'https://api.deepseek.com' },
