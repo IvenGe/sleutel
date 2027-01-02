@@ -474,6 +474,13 @@ test('a Restore the Sleutel server answered with an error says what the server d
   assert.equal(await restoreSays(itsBatch, NGINX), BAD, 'the batch answered with the 502 page of nginx');
   assert.equal(await restoreSays(itsBatch, FIREWALL), 'The chat could not be restored. The Sleutel server refused this (error 403).', 'the batch refused with a 403 page');
   assert.equal(await restoreSays(itsPlace, NGINX), BAD, 'its place among the chats answered with the 502 page of nginx');
+  // The fix round of note (10) (the person checker's finding): a page of 429 of a rate limit in front of the server says it
+  // refuses requests for a moment and to try again, in the words of the sync line, not that it refused for good. Seen
+  // failing before the cure: 'The chat could not be restored. The Sleutel server refused this (error 429).'
+  const PAGE429 = { status: 429, contentType: 'text/html', body: '<html><body><h1>429 Too Many Requests</h1></body></html>' };
+  const BUSY = 'The chat could not be restored. The Sleutel server is refusing requests for a moment (error 429). Try again in a moment.';
+  assert.equal(await restoreSays(itsBatch, PAGE429), BUSY, 'the batch answered with a page of 429');
+  assert.equal(await restoreSays(itsPlace, PAGE429), BUSY, 'its place among the chats answered with a page of 429');
   // No answer at all, as today.
   assert.equal(await restoreSays(itsBatch, null), 'The chat could not be restored. The Sleutel server could not be reached. Try again in a moment.', 'the batch got no answer');
   assert.equal(await holds(A, 'trash-refused'), false, 'nothing came back');

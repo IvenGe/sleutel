@@ -151,13 +151,14 @@ const OLD_PASS = 'This chat was encrypted with an earlier passphrase and cannot 
 // Why a restore did not go, by the result of core/sync.js restore: no answer of the server ('offline'), an answer of the
 // server that was an error ('server', with its status: a 502 page of nginx, a 403 of a firewall) and a sign-in to this
 // site that ran out ('expired') in the words of the rest of Settings (core/server.js serverWords), where a sign-in is
-// renewed in another tab, as the list says it; the others in words of their own.
+// renewed in another tab, as the list says it; the others in words of their own. A 429 (a rate limit in front of the
+// server) is a refusal for a moment, as the sync line says it (core/sync-status.js), with what to do.
 const NOT_RESTORED = 'The chat could not be restored. ';
 const WHY = {
   off: 'Restoring needs the Sleutel server.',
   locked: 'The chat could not be restored while Sleutel is locked or a question about encryption waits for an answer.',
   offline: () => NOT_RESTORED + serverWords({}),
-  server: r => NOT_RESTORED + serverWords({ status: r.status }),
+  server: r => NOT_RESTORED + (r.status === 429 ? 'The Sleutel server is refusing requests for a moment (error 429). Try again in a moment.' : serverWords({ status: r.status })),
   expired: () => NOT_RESTORED + serverWords({ auth: true }, { elsewhere: true }),
   'too-big': 'The chat could not be restored: it is larger than the Sleutel server takes.',
   lock: 'The chat could not be restored: the Sleutel server refused it for its encryption.',
