@@ -487,10 +487,11 @@ function cutAll(cut, list, prev) {
 // added (one here already is not added again): no versions. Taken for the server's cut only when it can be one: theirs
 // holds at least TASK_KEEP - 1 messages (the server cuts down to 400, or 399 as it takes a run's question and answer
 // together), what theirs lacks are plain messages of that task (no versions, not edited here: those hold words of the
-// person) and the oldest of it here (before them, only a question kept for its answer asked again, which the server
-// keeps too). A message without a task is never left out. null for any other copy (one the server went back to from a
-// backup lacks newer runs, not the oldest), and when theirs lacks none of mine (a run added after this device's
-// messages, in mergeChat).
+// person) that it holds nowhere (a copy that holds them further on is older than mine, as after the server went back to
+// last night's copy: nothing of mine goes then), and the oldest of it here (before them, only a question kept for its
+// answer asked again, which the server keeps too). A message without a task is never left out. null for any other copy
+// (one the server went back to from a backup lacks newer runs, not the oldest), and when theirs lacks none of mine (a
+// run added after this device's messages, in mergeChat).
 const TASK_KEEP = 400;
 function withoutCutRuns(M, mt, T, tt) {
   if (T.length < TASK_KEEP - 1) return null;
@@ -501,6 +502,8 @@ function withoutCutRuns(M, mt, T, tt) {
   }
   const added = T.slice(j), id = added.length && isObj(added[0]) ? added[0].task : undefined;
   if (!cut.size || !id || !added.every(x => isObj(x) && x.task === id)) return null;
+  const inTheirs = new Set(tt);
+  for (const k of cut) if (inTheirs.has(mt[k])) return null;   // theirs holds it further on: no cut of the server
   const last = Math.max(...cut);
   for (let k = 0; k <= last; k++) {
     const m = M[k], ofTask = isObj(m) && m.task === id;

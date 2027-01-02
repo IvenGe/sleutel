@@ -953,4 +953,31 @@ test('mergeChat messages: a copy that lacks a message of mine without a task, or
   keeps('edited', [...edited, ...mineNew], [...long.slice(0, 2), ...long.slice(4), ...newRun]);
   const withVersions = [...long.slice(0, 2), { ...long[2], versions: [[long[2]], [msg('user', 'a version of the person', { at: 3 })]], vi: 1 }, ...long.slice(3)];
   keeps('versions', [...withVersions, ...mineNew], [...long.slice(0, 2), ...long.slice(4), ...newRun]);
+  // IMPROVE5 fix round (check-server-and-privacy, must): a copy of theirs that is older than mine, as after the server
+  // went back to last night's copy (restore.js): it still holds the oldest runs this device no longer has, and lacks the
+  // newest. The runs of mine it holds further on are no cut of the server, and none of mine may go.
+  keeps('an older copy (the server went back)', [...long.slice(0, 2), ...long.slice(4), ...newRun, ...mineNew], long);
+  keeps('an older copy, nothing changed here', [...long.slice(0, 2), ...long.slice(4), ...newRun], long);
+});
+
+// A copy this device merged before (the server's cut and its run taken in after this device's new messages) that had
+// not reached the server when the task ran again: the server cut again and added one more run. The runs it took out
+// stay out, and the run both hold is there once (what the guard against an older copy must not refuse).
+test('mergeChat messages: the chat of a task merged before, cut again by the server before this copy reached it, does not fork and holds each run once', async () => {
+  const r = await rules();
+  const run = k => [msg('user', 'run ' + k, { task: 'task-1', at: 10 + k }), msg('assistant', 'result ' + k, { task: 'task-1', at: 10 + k })];
+  const runs = (a, b) => { const out = []; for (let k = a; k <= b; k++) out.push(...run(k)); return out; };
+  const own = [msg('user', 'own', { at: 1 }), msg('assistant', 'own answer', { at: 2 })];
+  const mineNew = [msg('user', 'asked here', { at: 5000 }), msg('assistant', 'answered here', { at: 5001 })];
+  const newRun1 = run(500), newRun2 = run(501);
+  const mine = frozen(chat([...own, ...runs(1, 198), ...mineNew, ...newRun1], { taskId: 'task-1' }));
+  const theirs = frozen(chat([...own, ...runs(2, 198), ...newRun1, ...newRun2], { taskId: 'task-1', updatedAt: 8e12 }));
+  is(theirs.messages.length, 400);
+  const texts = list => list.map(m => m.content[0].text);
+  for (const b of [frozen(r.baseOf(chat([...own, ...runs(1, 198), ...mineNew], { taskId: 'task-1' }))), r.UNKNOWN]) {
+    const out = r.mergeChat(b, mine, theirs, CTX);
+    is(out.chat.messages.some(m => m.versions), false, 'no versions');
+    same(out.notes, []);
+    same(texts(out.chat.messages), texts([...own, ...runs(2, 198), ...mineNew, ...newRun1, ...newRun2]), 'run 1 stays out, run 500 once, run 501 last');
+  }
 });
