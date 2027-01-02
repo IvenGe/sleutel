@@ -324,12 +324,16 @@ test('the site\'s key out of credit says so and offers a key of one\'s own; a ke
   const LOW = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
   assert.deepEqual(await said(402, 'billing_error', 'Your credit balance is too low to access the Anthropic API.'), [NO_CREDIT, 'limit']);
   assert.deepEqual(await said(400, 'invalid_request_error', LOW), [NO_CREDIT, 'limit']);
-  // Another 400 of Anthropic keeps its words.
-  assert.deepEqual(await said(400, 'invalid_request_error', 'messages: at least one message is required'), ['messages: at least one message is required', '']);
+  // Another 400 of Anthropic keeps its words. Changed on purpose by IMPROVE5 (note 13, errors-3): they were the whole note;
+  // they now follow who refused the message, with what to change.
+  assert.deepEqual(await said(400, 'invalid_request_error', 'messages: at least one message is required'),
+    ['Anthropic refused this message (error 400): messages: at least one message is required. Change the message or remove an attachment, then choose Retry.', '']);
   S.keys.anthropic = 'own-' + 'test-key';
   try {
     assert.deepEqual(await said(402, 'billing_error', 'Your credit balance is too low to access the Anthropic API.'), ['Your Anthropic account has no credit left. Add credit at Anthropic, then choose Retry.', '']);
-    assert.deepEqual(await said(400, 'invalid_request_error', LOW), [LOW, '']);
+    // Changed on purpose by IMPROVE5 (note 13, errors-3): a 400 about the credit balance of one's own key said Anthropic's
+    // words alone; it is said as the 402 of one's own key, never as a message to change.
+    assert.deepEqual(await said(400, 'invalid_request_error', LOW), ['Your Anthropic account has no credit left. Add credit at Anthropic, then choose Retry.', '']);
   } finally { delete S.keys.anthropic; }
 });
 

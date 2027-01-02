@@ -246,6 +246,17 @@ export function explain(e, p) {
   if (e.name === 'TypeError' && typeof navigator !== 'undefined' && navigator.onLine === false) return 'This device is offline. Choose Retry once it is back online.';
   if (e.name === 'TypeError' && p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site) return 'Could not reach this site. Check your internet connection, then choose Retry.';
   if (e.name === 'TypeError') return `Could not reach ${P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;
+  // Any other 400 (those of a key, of a model that is gone and of the site's key are said above): the service refused the
+  // message itself, a picture too large or a part it cannot read, and says so in its words; one whose words name an MCP
+  // server could not reach a connector, which the person can check or turn off. Retry is all there is (errorKindOf).
+  if (e.status === 400) {
+    const said = e.message && !/^Request failed \(\d+\)$/.test(e.message) ? String(e.message).trim() : '';
+    // A 400 about the credit balance (older Anthropic accounts answer so where others answer 402) is no fault of the
+    // message: it is said as the 402 of one's own key.
+    if (/credit balance/i.test(said)) return `Your ${P.name} account has no credit left. Add credit at ${P.name}, then choose Retry.`;
+    if (/\bMCP server\b/i.test(said)) return `${P.name} could not reach a connector. Check its address in Settings › Tools › Connectors, or turn it off, then choose Retry. (${said})`;
+    return `${P.name} refused this message (error 400)${said ? `: ${said}${/[.!?]$/.test(said) ? '' : '.'}` : '.'} Change the message or remove an attachment, then choose Retry.`;
+  }
   return e.message || 'Something went wrong. Choose Retry to send the message again.';
 }
 // What the person can do about an error that explain() wrote, read from its text: 'key' (the key of the service),

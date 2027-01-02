@@ -692,7 +692,9 @@ async function attach(name, text) { await page.setInputFiles('#file', { name, mi
 const routeSteps = r => r.steps.filter(st => st.t === 'route').map(st => [st.label, st.reason]);
 const counts = from => app.model.requests.slice(from).filter(r => r.format === 'count');
 const chatsFrom = from => app.model.requests.slice(from).filter(r => r.stream);
-const TOO_LONG = 'prompt is too long: 1500000 tokens > 1000000 maximum';
+// Changed on purpose by IMPROVE5 (note 13, errors-3): the refusal that stands was Anthropic's words alone, 'prompt is too
+// long: 1500000 tokens > 1000000 maximum'; a 400 now names the service and what to change.
+const TOO_LONG = 'Anthropic refused this message (error 400): prompt is too long: 1500000 tokens > 1000000 maximum. Change the message or remove an attachment, then choose Retry.';
 test('a message too long for the model goes again, made smaller, and the reply comes', async () => {
   for (const [model, kind] of [[ANTHROPIC, 'anthropic'], [OPENAI, 'chat']]) {
     await ui.use(...model); await set({}); await page.click('#newChat');
@@ -799,7 +801,9 @@ test('a 400 that is not about the length stands', async () => {
   app.model.script(r => r.stream ? { error: { status: 400, type: 'invalid_request_error', code: 'invalid_request_error', message: SAID } } : null);
   await ended(await go(OPENAI, {}, 'say: Hello.'));
   r = await lastReply();
-  assert.deepEqual([chatsFrom(from).length, counts(from).length, r.error, routeSteps(r)], [1, 0, SAID, []]);
+  // Changed on purpose by IMPROVE5 (note 13, errors-3): the error was the service's words alone (SAID); it names the
+  // service and what to change.
+  assert.deepEqual([chatsFrom(from).length, counts(from).length, r.error, routeSteps(r)], [1, 0, `OpenAI refused this message (error 400): ${SAID} Change the message or remove an attachment, then choose Retry.`, []]);
   assert.equal(await retryOf(), 1);
   app.model.script(null);
 });
