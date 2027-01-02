@@ -474,12 +474,43 @@ function cutAll(cut, list, prev) {
 //   asides  the asides this merge added to chat.asides (not those either copy had already)
 //   notes   {code: 'forked', at}: messages became versions from message at on;
 //           {code: 'kept-theirs', path}: a value of a map that both set differently, theirs kept
-// Messages: the longer when one holds all of the other, a scheduled task's results added after this device's messages,
-// else versions (fork). Every other field by its kind (fieldKind): numbers and flags by max, min and or, sets by
+// Messages: the longer when one holds all of the other, a scheduled task's results added after this device's messages
+// (also when the server took out the task's oldest runs meanwhile: withoutCutRuns), else versions (fork). Every other field by its kind (fieldKind): numbers and flags by max, min and or, sets by
 // mergeSet, maps key by key, asides by id; a text, a choice or an unknown key keeps theirs and puts mine aside (why:
 // 'both-changed', or 'no-base' when it cannot be known who changed it). envId follows the merged computers when some
 // are switched on (MULTI-COMPUTER 2.5), with no aside. A chat's updatedAt is the larger of the two, never the time of
 // the merge: switching a computer on or off does not move a chat up the list.
+// The chat of a scheduled task that this device changed while the server ran the task: the server keeps what the person
+// wrote and, past TASK_KEEP messages, takes out only the oldest runs of the task it runs (api/lib/tasks.js
+// withoutOldRuns: KEEP_MESSAGES), then adds the new run at the end. theirs then holds mine in order without the oldest
+// task messages of that task, and after that only that task's messages. Gives mine without those, then the ones theirs
+// added (one here already is not added again): no versions. Taken for the server's cut only when it can be one: theirs
+// holds at least TASK_KEEP - 1 messages (the server cuts down to 400, or 399 as it takes a run's question and answer
+// together), what theirs lacks are plain messages of that task (no versions, not edited here: those hold words of the
+// person) and the oldest of it here (before them, only a question kept for its answer asked again, which the server
+// keeps too). A message without a task is never left out. null for any other copy (one the server went back to from a
+// backup lacks newer runs, not the oldest), and when theirs lacks none of mine (a run added after this device's
+// messages, in mergeChat).
+const TASK_KEEP = 400;
+function withoutCutRuns(M, mt, T, tt) {
+  if (T.length < TASK_KEEP - 1) return null;
+  const cut = new Set();
+  let i = 0, j = 0;
+  while (i < M.length && j < T.length) {
+    if (mt[i] === tt[j]) { i++; j++; } else if (isObj(M[i]) && M[i].task) cut.add(i++); else break;
+  }
+  const added = T.slice(j), id = added.length && isObj(added[0]) ? added[0].task : undefined;
+  if (!cut.size || !id || !added.every(x => isObj(x) && x.task === id)) return null;
+  const last = Math.max(...cut);
+  for (let k = 0; k <= last; k++) {
+    const m = M[k], ofTask = isObj(m) && m.task === id;
+    if (cut.has(k)) { if (!ofTask || m.versions !== undefined || m.edited !== undefined) return null; continue; }
+    const next = M[k + 1], keptForAnswer = ofTask && m.role === 'user' && isObj(next) && next.role === 'assistant' && next.task !== id;
+    if (ofTask && !keptForAnswer) return null;          // an older run of the task stayed: no cut of the oldest ones
+  }
+  const here = new Set(mt), fresh = added.filter((x, k) => !here.has(tt[j + k]));
+  return [...M.filter((x, k) => !cut.has(k)), ...fresh];
+}
 export function mergeChat(base, mine, theirs, ctx) {
   const at = ctx && Number.isFinite(ctx.now) ? ctx.now : 0, dev = ctx && typeof ctx.dev === 'string' ? ctx.dev : '';
   const wm = wire(mine), wt = wire(theirs);
@@ -506,12 +537,13 @@ export function mergeChat(base, mine, theirs, ctx) {
   // the filter left reading like the base may still hold what it asked since (the very texts of a pair the other side
   // deleted, asked again), which the rules after it keep.
   const notes = [], B = f && own(f, 'messages') ? f.messages : undefined, p = lcpOf(mt, tt);
-  let messages;
+  let messages, runsCut;
   if (p === mt.length && p === tt.length) messages = T;
   else if (b && sig36(listText(gm)) === B) messages = T;              // only they changed the conversation
   else if (b && sig36(listText(gt)) === B) messages = M;              // only this device did
   else if (p === mt.length) messages = T;                             // theirs holds all of mine and more
   else if (p === tt.length) messages = M;
+  else if ((runsCut = withoutCutRuns(M, mt, T, tt))) messages = runsCut;
   else if (T.slice(p).every(x => isObj(x) && !!x.task)) {
     // The server added a scheduled task's question and result (api/lib/tasks.js) to the copy it had: they go after
     // this device's messages. One that is here already (this copy was merged before, without a base) is not added again.

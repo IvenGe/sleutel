@@ -892,3 +892,65 @@ test('texts that repeat, deleted on one device while the other asks on: nothing 
   same(bad.slice(0, 3), [], `${bad.length} failing merges`);
   assert.ok(limited < 150, `${limited} chats of the limit: the property still checks most chats whole`);
 });
+
+// IMPROVE5 (n1): the chat of a scheduled task keeps what the person wrote, and the server takes out only the oldest runs
+// of that task past 400 messages (api/lib/tasks.js withoutOldRuns). A device that wrote in that chat meanwhile got back a
+// copy without its oldest runs and with the new one, and the merge forked the whole conversation at its first message.
+// Now a copy of theirs that lacks only task messages of mine and adds only task messages at its end merges as mine
+// without those task messages, then the new ones: no versions, no note. The scenarios of the probe (improve4-1
+// recheck-2 task-merge.mjs): A own messages first, then 396 runs; B own messages in the middle; C own at the start and
+// in the middle. The server cut its 2 oldest runs and added one run (question and result).
+test('mergeChat messages: the chat of a task whose oldest runs the server took out does not fork; every own message stays, in order, and the new run comes after mine', async () => {
+  const r = await rules();
+  const runs = (n, from = 0) => Array.from({ length: n }, (x, k) => msg(k % 2 ? 'assistant' : 'user', 'run ' + (from + k), { task: 'task-1', at: 10 + from + k }));
+  const own = (n, tag) => Array.from({ length: n }, (x, k) => msg(k % 2 ? 'assistant' : 'user', tag + ' ' + k, { at: 5000 + k }));
+  const mineNew = [msg('user', 'my new question on the phone', { at: 9e12 }), msg('assistant', 'my new answer', { at: 9e12 + 1 })];
+  const newRun = [msg('user', 'Weather today?', { task: 'task-1', at: 8e12 }), msg('assistant', 'Today: sunny.', { task: 'task-1', at: 8e12, provider: 'anthropic', model: 'claude-x' })];
+  const texts = list => list.map(m => m.content[0].text);
+  for (const [name, messages] of [['A', [...own(4, 'start'), ...runs(396)]], ['B', [...runs(200), ...own(4, 'mid'), ...runs(196, 200)]], ['C', [...own(2, 'start'), ...runs(200), ...own(2, 'mid'), ...runs(196, 200)]]]) {
+    const before = chat(messages, { taskId: 'task-1' }), base = frozen(r.baseOf(before));
+    const mine = frozen({ ...copy(before), messages: [...copy(messages), ...mineNew] });
+    // What the server wrote: its copy without the 2 oldest runs of the task, and the new run at its end.
+    const dropped = new Set(messages.filter(m => m.task).slice(0, 2));
+    const theirs = frozen({ ...copy(before), messages: [...copy(messages.filter(m => !dropped.has(m))), ...newRun], updatedAt: 8e12, unread: true });
+    for (const b of [base, r.UNKNOWN]) {
+      const out = r.mergeChat(b, mine, theirs, CTX);
+      is(out.chat.messages.some(m => m.versions), false, name + ': no versions');
+      same(out.notes, [], name + ': no note');
+      same(texts(out.chat.messages.filter(m => !m.task)), texts(mine.messages.filter(m => !m.task)), name + ': every own message, in order');
+      same(texts(out.chat.messages.slice(-4)), [...texts(mineNew), ...texts(newRun)], name + ': the new run after the new messages of this device');
+      is(out.chat.messages.length, mine.messages.length - 2 + 2, name + ': the 2 oldest runs gone, the new one there');
+      same(r.mergeChat(r.UNKNOWN, frozen(out.chat), theirs, CTX).chat.messages, out.chat.messages, name + ': merged again, the same');
+    }
+  }
+});
+
+test('mergeChat messages: a copy that lacks a message of mine without a task, or adds one, still forks', async () => {
+  const r = await rules();
+  const run = (k, role = k % 2 ? 'assistant' : 'user') => msg(role, 'run ' + k, { task: 't1', at: 10 + k });
+  const messages = [run(0), run(1), msg('user', 'my question', { at: 500 }), msg('assistant', 'its answer', { at: 501 }), run(2), run(3)];
+  const mine = frozen(chat([...messages, msg('user', 'new here', { at: 900 })]));
+  // theirs lacks an own message (not a task's): that is no cut of the server, so it forks as before
+  const lacksOwn = frozen(chat([run(1), messages[3], run(2), run(3), run(4), run(5)]));
+  const a = r.mergeChat(r.UNKNOWN, mine, lacksOwn, CTX);
+  same(a.notes.map(n => n.code), ['forked']);
+  // theirs cut a run and added a message that is no task's
+  const addsOwn = frozen(chat([run(1), ...messages.slice(2), msg('user', 'asked on the laptop', { at: 950 })]));
+  same(r.mergeChat(r.UNKNOWN, mine, addsOwn, CTX).notes.map(n => n.code), ['forked']);
+  // No cut of the server, so every message of mine stays: a short chat (the server cuts only past 400 messages); a copy
+  // the server went back to from a backup, which lacks the newest runs and not the oldest; and runs that hold words of
+  // the person (edited here, or with versions).
+  const runs = (n, from = 0) => Array.from({ length: n }, (x, k) => run(from + k));
+  const keeps = (name, mineList, theirsList) => {
+    const out = r.mergeChat(r.UNKNOWN, frozen(chat(mineList)), frozen(chat(theirsList)), CTX), texts = list => list.flatMap(m => [m.content[0].text, ...(m.versions || []).flat().map(x => x.content[0].text)]);
+    for (const t of texts(mineList)) assert.ok(texts(out.chat.messages).includes(t), `${name}: “${t}” stays`);
+  };
+  const newRun = [msg('user', 'new run', { task: 't1', at: 8000 }), msg('assistant', 'its result', { task: 't1', at: 8000 })], mineNew = [msg('user', 'new here', { at: 900 })];
+  keeps('short', [...runs(6), ...mineNew], [...runs(6).slice(2), ...newRun]);
+  const long = [msg('user', 'own', { at: 1 }), msg('assistant', 'own answer', { at: 2 }), ...runs(398)];
+  keeps('restored from a backup', [...long, ...mineNew], [...long.slice(0, -2), ...newRun]);
+  const edited = [...long.slice(0, 2), { ...long[2], content: [{ type: 'text', text: 'the person changed this run' }], edited: 7 }, ...long.slice(3)];
+  keeps('edited', [...edited, ...mineNew], [...long.slice(0, 2), ...long.slice(4), ...newRun]);
+  const withVersions = [...long.slice(0, 2), { ...long[2], versions: [[long[2]], [msg('user', 'a version of the person', { at: 3 })]], vi: 1 }, ...long.slice(3)];
+  keeps('versions', [...withVersions, ...mineNew], [...long.slice(0, 2), ...long.slice(4), ...newRun]);
+});
