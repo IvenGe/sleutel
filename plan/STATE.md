@@ -1762,3 +1762,5 @@ Thu Dec 31 13:35:00 UTC 2026
 - NOW: IMPROVE6 review running (wf-review-improve6.js, BASE a33d835, OUT review-a33d).
 - LANDED e244293 (test-only): tasks.test.js 37 and paired.test.js 14 waited for a toast that an earlier step left showing (same/other text); they now clear the toast first. Not time-of-day: load/speed timing. tasks 44/0, paired 18/0 on 18795. Worktree fix/time-flakes removed.
 - IMPROVE6 review (wf_c8d4c0db-d37, task wyxzppv3t) reviews a33d835; the only later change is test-only.
+- IMPROVE6 review done (wf_c8d4c0db-d37): plan pkg-args/improve6.plan.json, 6 steps in two waves. Wave A (base e244293): step 1 server-and-sync (wf_e72d1944-be3, task wzotzk0fs, pkg/improve6-1), step 2 other-chat-doors (wf_e74bd73b-f6b, task whzdwjo1i, pkg/improve6-2), step 4 copy-and-phone-fields (wf_973a56d5-0ea, task wke4ahrra, pkg/improve6-4). Baselines pkg-args/baseline-e244-{common,1,2,4}.txt, earlier pkg-args/improve6.earlier.json (14 entries).
+- Wave B after wave A lands: step 3 waiting-to-send (on a base with step 2), step 5 back-and-place, step 6 reply-to-project (uses step 2's writingIn). Merge order in index.html: improve6-2, -3, -4 markers.
