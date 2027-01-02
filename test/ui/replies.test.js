@@ -174,4 +174,31 @@ for (const scene of SCENES) test(scene.name, async () => {
   pin.check(scene.name, JSON.parse(JSON.stringify(seen).replace(/after \d+ s\b/g, 'after «n» s')));
 });
 
+// IMPROVE5 note 17 (gui-2): the arrows between the versions of a reply ('< 2/2 >', after Retry) are 40 px on touch, as
+// every other button under a message; with a mouse they keep their size. Seen failing on the base (the probe
+// gui/g5-phone-bits of the review of 1b71d6a): 26x28 px on a phone of 390x844.
+test('the arrows between the versions of a reply are 40 px on a touch phone, and as before with a mouse', async () => {
+  const sizes = async u => {
+    await u.use(...ANTHROPIC);
+    await u.sl(() => window.__sl.newChat());            // the list of chats is folded away on a phone
+    await u.say('say: one');
+    await u.reply(/one/);
+    await u.page.locator('#thread .msg-assistant').last().getByRole('button', { name: 'Retry' }).click();
+    await u.page.waitForSelector('#thread .ver button');
+    await u.reply(/one/);
+    return u.page.$$eval('#thread .ver button', bs => bs.map(b => { const r = b.getBoundingClientRect(); return [b.getAttribute('aria-label'), Math.round(r.width), Math.round(r.height)]; }));
+  };
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
+  try {
+    const got = await sizes(phone);
+    assert.deepEqual(got.map(g => g[0]), ['Previous version', 'Next version']);
+    for (const [name, w, h] of got) assert.ok(w >= 40 && h >= 40, `${name} is ${w}x${h} px on a phone`);
+    assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await phone.close(); }
+  const desk = await open(app, { viewport: { width: 1280, height: 800 } });
+  try {
+    assert.deepEqual((await sizes(desk)).map(g => g.slice(1)), [[26, 28], [26, 28]], 'with a mouse the arrows keep their size');
+  } finally { await desk.close(); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

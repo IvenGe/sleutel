@@ -2007,6 +2007,9 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    why Send or Save did nothing. */
 .pasted-bar{display:flex;justify-content:flex-end;padding:6px 10px 0}
 .edit-note{margin:0 0 6px;color:var(--muted);font-size:13px;line-height:1.45}
+/* The arrows between the versions of a message ('< 2/2 >', ui/versions.js) are 40 px on touch, as the other buttons
+   under a message are. */
+@media (pointer:coarse){.ver button{width:40px;height:40px}}
 </style>
 </head>
 <body>
