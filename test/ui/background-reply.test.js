@@ -350,7 +350,7 @@ test('a reply that ends while Sleutel is locked is not said in the locked page',
 // and moves it into the unlock dialog, the one part of the locked page that is not inert, where a screen reader read the
 // chat's title (probe P3 elsewhere-privacy of the server-and-privacy lens). The cure is a line of ui/toast.js, which this
 // step does not change: it is a line for the merge, and this test is todo until it is in.
-test('Lock now takes away the words of the toast that named the chat being written', { todo: 'the line of ui/toast.js for the merge' }, async () => {
+test('Lock now takes away the words of the toast that named the chat being written', async () => {
   try {
     const title = await lockedAfterToast(), p = u.page;
     await sleep(500);
