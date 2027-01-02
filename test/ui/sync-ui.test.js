@@ -467,6 +467,46 @@ test('a Sleutel server that refuses the sync (a page of 429 or 403 in front of i
   } finally { await A.page.evaluate(() => { const d = document.getElementById('settings'); if (d && d.open) d.close(); }); }
 });
 
+// IMPROVE5 step 3, the fix round of note (9) (the person checker's finding): while the sync line names a Sleutel server
+// that refuses the sync (a page of 403 in front of it) or that does not answer properly (a 502 page of nginx), the
+// question of Sign out says why the changes are not on the server in the same way, not that the server cannot be
+// reached; Stay signed in keeps everything. No answer at all keeps 'the server cannot be reached' (sync-signout.test.js).
+// Seen failing before the cure: '1 change is not on the server yet (the server cannot be reached). …' for both.
+test('while the Sleutel server refuses the sync or fails, the question of Sign out says so, not that it cannot be reached', async () => {
+  const id = await chatOn(A, 'say: Poppies are red.', /Poppies are red/);
+  const syncOfPage = url => url.pathname === '/api/sync' || url.pathname === '/api/batch';
+  try {
+    for (const [status, body, why] of [[403, '<html><body>Access denied</body></html>', 'the Sleutel server refuses to sync for now'],
+      [502, NGINX_502, 'the Sleutel server is not answering']]) {
+      const answer = r => r.fulfill({ status, contentType: 'text/html', body });
+      await A.page.route(syncOfPage, answer);
+      try {
+        await rename(A, id, `Poppies while the server answers ${status}`);
+        await A.sl(() => window.__sl.sync.push());
+        await until(`the sync to stop on the ${status}`, () => A.sl(() => window.__sl.sync.state() === 'offline'), 10000);
+        await A.sl(() => window.__sl.openSettingsTab('account'));
+        await A.page.click('#signOut');
+        await A.page.waitForSelector('#confirm[open]');
+        assert.equal(await A.page.textContent('#cfTitle'), 'Sign out?');
+        await A.page.click('#cfYes');
+        await until('the question of what is not on the server', () => A.page.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Not everything is on the server').catch(() => false));
+        assert.equal(await A.page.textContent('#cfText'), `1 change is not on the server yet (${why}). Signing out removes it from this browser.`, `the server answered ${status}`);
+        await A.page.click('#cfNo');
+        assert.equal(await A.page.evaluate(() => localStorage.getItem('sleutel.account')), app.email, 'still signed in');
+        // A setting of the account saved meanwhile waits on this device until the server takes it, not until it can be
+        // reached. Seen failing before the cure: 'Saved on this device. It syncs when your server can be reached.'
+        await A.sl(() => window.__sl.openSettingsTab('general'));
+        await A.page.waitForSelector('#settings[open] #fFiles');
+        await A.page.click('#fFiles');
+        await until('the foot of Settings', async () => /^Saved on this device\./.test(await A.page.textContent('#setFootNote')), 5000);
+        assert.equal(await A.page.textContent('#setFootNote'), 'Saved on this device. It syncs once your server takes changes again.', `the server answered ${status}`);
+        await A.page.click('#fFiles');
+      } finally { await A.page.unroute(syncOfPage, answer); }
+      await until(`everything on the server after the ${status}`, async () => { await round(A); return /^Everything is on the server/.test((await syncLines(A)).sync); });
+    }
+  } finally { await A.page.evaluate(() => { for (const d of ['confirm', 'settings']) { const x = document.getElementById(d); if (x && x.open) x.close(); } }); }
+});
+
 test('the pages logged no errors', () => {
   const real = l => l.filter(e => !/Failed to load resource/.test(e));
   assert.deepEqual([real(A.errors), real(B.errors)], [[], []]);

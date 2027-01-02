@@ -1405,10 +1405,13 @@ function unsentHere() {
   const plan = signOutPlan({ unsent: paused() ? undefined : unsentCount(), reason: whyUnsent() });
   return plan === 'go' ? null : plan.ask;
 }
-// Why what is not on the server is not there, in words for the question (from what the status line is made of).
+// Why what is not on the server is not there, in words for the question (from what the status line is made of): a
+// round that got no answer cannot reach the server; one the server answered with an error names it as the sync line
+// does (core/sync-status.js: an upload it did not take, 500 or more, 400 to 499).
 function whyUnsent() {
-  const s = status(), big = s.held.tooBig;
-  if (s.net === 'offline') return 'the server cannot be reached';
+  const s = status(), big = s.held.tooBig, n = s.refused;
+  if (s.net === 'offline') return n === 413 ? 'the last upload was too large for the server' : n === 507 ? 'the server has no room left'
+    : Number.isFinite(n) && n >= 500 ? 'the Sleutel server is not answering' : Number.isFinite(n) ? 'the Sleutel server refuses to sync for now' : 'the server cannot be reached';
   if (s.net === 'auth') return 'your session has ended';
   if (s.net === 'sync2') return 'this account now syncs with a newer version of Sleutel';
   if (s.lock === 'LOCKED') return 'Sleutel is locked';

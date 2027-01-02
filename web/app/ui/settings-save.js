@@ -11,8 +11,10 @@ let last = null, full = false, footTimer = 0;
 const unsaved = new Map();                // id of a field -> { label, discard(), save() }: typed, not saved yet
 const bound = new Map();                  // id of a field -> its binding (bindField)
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-// With an account whose server cannot be reached, a change waits on this device until it can.
+// With an account whose server cannot be reached, a change waits on this device until it can; one whose server answered
+// the last round with an error (a refusal in front of it, 500 or more: SYNC.problem()) waits until it takes changes again.
 const offline = () => !!SYNC.account() && (SYNC.state() === 'offline' || !navigator.onLine);
+const waitsFor = () => { const p = navigator.onLine ? SYNC.problem() : null; return p && Number.isFinite(p.status) ? 'It syncs once your server takes changes again.' : 'It syncs when your server can be reached.'; };
 
 // Writes one setting and says so in the foot. setting is { label, get, set }: label names the row ('Your name'), get
 // reads the value from the settings, set writes it there (and repaints what shows it). Says whether this browser kept
@@ -103,7 +105,7 @@ function paintFoot() {
   const note = $('setFootNote'); if (!note) return;
   const small = isSmall(); let text = SAID, acts = [];
   if (full) { text = small ? 'Not saved: storage full' : 'Not saved: browser storage is full.'; acts = ['setStorageBtn']; }
-  else if (last) { text = offline() && !last.setting.local ? (small ? 'Saved on this device' : 'Saved on this device. It syncs when your server can be reached.') : small ? 'Saved' : 'Saved: ' + last.setting.label; acts = ['setUndo']; }
+  else if (last) { text = offline() && !last.setting.local ? (small ? 'Saved on this device' : 'Saved on this device. ' + waitsFor()) : small ? 'Saved' : 'Saved: ' + last.setting.label; acts = ['setUndo']; }
   else if (unsaved.size) { const n = unsavedNames(); text = small ? (unsaved.size > 1 ? 'Unsaved keys' : 'Unsaved key') : 'Unsaved: ' + n[0].toUpperCase() + n.slice(1); acts = ['setDiscard', 'setSaveKey']; }
   // The note is a live region: every write is read out again, so it is written only when the news changes (every key
   // typed in a field paints the foot). The setting saved is part of the news, also where the words are only 'Saved'.
