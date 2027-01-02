@@ -96,8 +96,9 @@ export function editMessage(chat, i, box) {
 // question does, since it goes to the service with the next message. The same text closes the box and changes nothing;
 // an empty one says why nothing was saved.
 // The box is kept by the thread as the box of a question is (ui/thread.js editOpen, marked as a reply's), while the
-// reply is the last message of its chat with the same text; while it is open the chat is busy (core/app.js holdChat),
-// and during Undo too, so that a newer copy from another device waits and is then merged with what was saved.
+// reply stands in its place with the same text, also once the chat went on after it (Save then says it is no longer the
+// last one, and Cancel keeps it as it was); while it is open the chat is busy (core/app.js holdChat), and during Undo
+// too, so that a newer copy from another device waits and is then merged with what was saved.
 // The focus goes back to Edit reply of the reply shown after Save, Cancel, Esc and Undo.
 const REPLY_EMPTY = 'A reply needs some text. Cancel keeps it as it was.';
 const REPLY_MOVED = 'The chat went on since, so this reply is no longer the last one. Cancel keeps it as it was.';

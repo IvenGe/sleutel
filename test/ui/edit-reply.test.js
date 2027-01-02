@@ -200,6 +200,32 @@ test('the reply to a step of a work plan has no Edit reply, and a question after
   assert.equal(await lastReply().getByRole('button', { name: 'Edit reply' }).count(), 1);
 });
 
+// IMPROVE5 step 4 fix round (check-person, should): the box of Edit reply is kept as the box of a question is, while the
+// reply it was opened on stands in its place, also after the chat went on. A message sent from the message box while the
+// box is open with a typed edit took the box away with the edit in it, without a word, and the line that says the reply
+// is no longer the last one could never be seen. Seen failing on the branch: after the reply, no box (boxes 0).
+test('a message sent while Edit reply is open keeps the box and what was typed in it, and its Save says the chat went on', async () => {
+  await newChat('say: The answer is forty-one.', /forty-one/);
+  await lastReply().getByRole('button', { name: 'Edit reply' }).click();
+  const ta = editBox().getByRole('textbox', { name: 'Edit the reply' });
+  await ta.fill('The answer is forty-two. I checked it twice.');
+  await page.fill('#input', 'say: the next question');
+  await page.click('#send');
+  await ui.reply(/the next question/);
+  // The model got the reply as it is kept: the typed edit was not saved.
+  assert.ok(sentReplies().includes('The answer is forty-one.'));
+  assert.equal(await editBox().count(), 1, 'the box stays');
+  assert.equal(await editBox().getByRole('textbox', { name: 'Edit the reply' }).inputValue(), 'The answer is forty-two. I checked it twice.');
+  assert.equal(await page.locator('#thread > *').nth(1).evaluate(n => n.classList.contains('edit-box')), true, 'in the place of the reply it edits');
+  await editBox().getByRole('button', { name: 'Save' }).click();
+  assert.equal(await editBox().locator('.edit-note').textContent(), 'The chat went on since, so this reply is no longer the last one. Cancel keeps it as it was.');
+  assert.deepEqual(await ui.sl(() => window.__sl.current().messages.map(m => [m.content[0].text, 'edited' in m])),
+    [['say: The answer is forty-one.', false], ['The answer is forty-one.', false], ['say: the next question', false], ['the next question', false]]);
+  await editBox().getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await editBox().count(), 0);
+  assert.equal(await replyText(page.locator('#thread > .msg-assistant').first()), 'The answer is forty-one.');
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });
