@@ -6,7 +6,7 @@ import { I } from '../core/icons.js';
 import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { EFFORTS, PROVIDERS } from '../core/providers.js';
-import { plainText } from '../core/chats.js';
+import { answerOf, plainText } from '../core/chats.js';
 import { pastedText } from '../core/message.js';
 import { priceText, replyCost, roughCost } from '../core/prices.js';
 import { S } from '../core/settings.js';
@@ -25,7 +25,7 @@ import { canContinue } from '../chat/cutoff.js';
 import { copyText, mdToPage, saveAll, saveAs, saveFile, slug } from '../files/save.js';
 import { actButton } from './message.js';
 import { branchChat } from './thread.js';
-import { editMessage, versionSwitchEl } from './versions.js';
+import { editMessage, editReply, versionSwitchEl } from './versions.js';
 import { openModelMenu } from './modelmenu.js';
 import { openKeyFor, openSettingsAt } from './settings.js';
 
@@ -166,6 +166,19 @@ const ranCommand = st => !!st && ((st.t === 'cmd' && ((typeof st.output === 'str
 const RETRY_AGAIN = 'Retry: write this reply again from the start; its commands run again';
 export const retryReply = ({ chat, m, isLast }) => isLast && actButton({ icon: I.retry, text: 'Retry', run: () => retry(chat),
   ...((m.steps || []).some(ranCommand) ? { title: RETRY_AGAIN, label: RETRY_AGAIN } : {}) });
+// Edit reply (ideas-5), under the last reply of a chat: the person puts their own version of it in its place
+// (ui/versions.js editReply), and the next message sends that one. None under a reply that is being written, nor while a
+// reply is written in any chat (the box would stand in the way of it), nor under a reply without text, the reply to a
+// step of a work plan (the plan reads it to settle the step), or in a chat that is still being fetched from the server.
+export const editReplyButton = ({ chat, m, i, isLast, box }) => isLast && !m.pending && !app.streaming && !chat._slim
+  && !!answerOf(m).trim() && !(i > 0 && chat.messages[i - 1] && chat.messages[i - 1].planStep)
+  && actButton({ icon: I.pen, title: 'Edit this reply: the next message sends your version', label: 'Edit reply', run: () => editReply(chat, i, box) });
+// 'Edited by you' under a reply the person edited (chat/versions.js editedReply), before the note of what it took.
+export function editedNote({ m }) {
+  if (!Number.isFinite(m.edited)) return null;
+  const n = el('span', 'edited-note'); n.textContent = 'Edited by you';
+  return n;
+}
 // What core/providers.js knows of the service that wrote reply m; a reply that does not say which one is Anthropic's.
 const serviceOf = m => PROVIDERS[m.provider || 'anthropic'] || {};
 // Which model answered, and what it took. A model on the user's own computer is free, so its note is shown even when

@@ -258,3 +258,20 @@ test('a run keeps its end when it is load, stop or time, and drops any other end
   assert.deepStrictEqual(kept.b, { out: 'so far\n', err: '', imgs: [], files: [], ms: 5, end: 'stop' });
   assert.deepStrictEqual(kept.h, { out: 'old', err: 'You stopped the code.', imgs: [], files: [] }, 'a run kept before there was an end is read as it is');
 });
+
+// IMPROVE5 note 18: a reply the person edited says so (edited: when, a number; ui/message-parts.js editedNote draws
+// 'Edited by you'). An export and an import keep it, in the versions of a message too; any other value comes from
+// elsewhere and goes. Seen failing on the base for the values that are no number: every field of a message stayed.
+test('a reply keeps its edited mark when it is a time, in its versions too, and drops any other value', async () => {
+  const at = 1767225600000;
+  const original = reply('The capital is Lyon.'), edited = reply('The capital is Paris.', { edited: at, copied: true, masked: false });
+  const got = await read([chat('c-edit', [user('Capital?'), { ...edited, versions: [[original], [edited]], vi: 1 }])]);
+  const m = got.chats[0].messages[1];
+  assert.strictEqual(m.edited, at);
+  assert.strictEqual(m.versions[1][0].edited, at);
+  assert.ok(!('edited' in m.versions[0][0]), 'the original version has no mark');
+  for (const bad of ['yesterday', NaN, Infinity, null, true, { at }, [at]]) {
+    const one = (await read([chat('c-bad', [user('q'), reply('a', { edited: bad })])])).chats[0].messages[1];
+    assert.ok(!('edited' in one), `edited ${JSON.stringify(bad)} goes`);
+  }
+});

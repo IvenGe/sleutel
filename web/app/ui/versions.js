@@ -1,14 +1,15 @@
-// The versions of a message on screen: the switch under a message, and the box in which a question is edited and
-// sent again. The rules of versions themselves are in chat/versions.js.
+// The versions of a message on screen: the switch under a message, the box in which a question is edited and sent
+// again, and the box in which the last reply is edited. The rules of versions themselves are in chat/versions.js.
 import { I } from '../core/icons.js';
 import { $, el, isSmall, uid } from '../core/dom.js';
 import { app, holdChat } from '../core/app.js';
-import { plainText } from '../core/chats.js';
+import { answerOf, plainText } from '../core/chats.js';
 import { pastedText } from '../core/message.js';
 import { saveChats } from '../core/save.js';
-import { branchAt, editedQuestion, stepVersion, versionsOf } from '../chat/versions.js';
+import { SYNC } from '../core/sync.js';
+import { branchAt, editedQuestion, editedReply, stepVersion, versionsOf } from '../chat/versions.js';
 import { mayGoOut, runAssistant } from '../chat/send.js';
-import { toast } from './toast.js';
+import { toast, undoable } from './toast.js';
 import { enterSends } from './composer.js';
 import { questionKey, renderThread } from './thread.js';
 import { renderAll } from './navigation.js';
@@ -84,4 +85,71 @@ export function editMessage(chat, i, box) {
   send.addEventListener('click', go);
   // Enter does what it does in the message box on this device (ui/composer.js enterSends); Ctrl+Enter always sends.
   ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (enterSends() || e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } if (e.key === 'Escape') close(false); });
+}
+
+// Edit reply (ideas-5), under the last reply of a chat (ui/message-parts.js editReplyButton): a box with the reply as it
+// was written, its Markdown, in the place of the reply, with Cancel and Save. Enter makes a new line, Ctrl+Enter (⌘+Enter
+// on a Mac) saves and Esc cancels. Saved, the person's text becomes a new version of the reply (chat/versions.js
+// editedReply) and the original stays one click away, as version 1 of the switch under it; the next message sends the
+// edited one as the history, and the row under it says 'Edited by you'. The toast has Undo, which puts the reply back as
+// it was while nothing was added to the chat. A text that holds a saved password or a key asks first, as the box of a
+// question does, since it goes to the service with the next message. The same text closes the box and changes nothing;
+// an empty one says why nothing was saved.
+// The box is kept by the thread as the box of a question is (ui/thread.js editOpen, marked as a reply's), while the
+// reply is the last message of its chat with the same text; while it is open the chat is busy (core/app.js holdChat),
+// and during Undo too, so that a newer copy from another device waits and is then merged with what was saved.
+// The focus goes back to Edit reply of the reply shown after Save, Cancel, Esc and Undo.
+const REPLY_EMPTY = 'A reply needs some text. Cancel keeps it as it was.';
+const REPLY_MOVED = 'The chat went on since, so this reply is no longer the last one. Cancel keeps it as it was.';
+const REPLY_CHANGED = 'The chat changed meanwhile, so the reply could not be put back as it was.';
+// The text of the box as it is saved: without empty lines above it and without spaces at its end. An indented first
+// line (a code block) keeps its indent.
+const replyText = t => String(t).replace(/^(?:[ \t]*\n)+/, '').trimEnd();
+function focusEditReply(id, i) {
+  const th = $('thread'), r = th.dataset.chat === id ? th.children[i] : null, b = r && r.querySelector('button[aria-label="Edit reply"]');
+  if (b) b.focus({ preventScroll: true }); else if (!isSmall()) $('input').focus({ preventScroll: true });
+}
+export function editReply(chat, i, box) {
+  if (box.classList.contains('edit-box')) { box.querySelector('textarea').focus(); return; }
+  if (app.streaming) { toast('Wait until the reply is finished'); return; }
+  const id = chat.id, m = chat.messages[i], before = replyText(answerOf(m));
+  const wrap = el('div', 'edit-box is-reply'), ta = el('textarea'); ta.value = answerOf(m); ta.setAttribute('aria-label', 'Edit the reply');
+  const note = editNote(ta, '');
+  const row = el('div', 'btn-row'), cancel = el('button', 'btn'), save = el('button', 'btn btn-primary');
+  cancel.type = save.type = 'button'; cancel.textContent = 'Cancel'; save.textContent = 'Save';
+  row.append(cancel, save); wrap.append(note.n, ta, row); wrap.dataset.edits = 'reply';
+  box.replaceWith(wrap); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  wrap.question = questionKey(chat, i);
+  wrap.release = holdChat(id, 'edit');
+  const close = () => { wrap.question = null; wrap.release(); renderAll(); focusEditReply(id, i); };
+  cancel.addEventListener('click', close);
+  const go = async () => {
+    const text = replyText(ta.value);
+    if (!text.trim()) { note.say(REPLY_EMPTY); return; }
+    if (text === before) { close(); return; }
+    if (!await mayGoOut(text)) { if (ta.isConnected) ta.focus(); return; }
+    if (wrap.question === null) return;                       // closed meanwhile (Esc while it asked)
+    if (app.streaming) { toast('Wait until the reply is finished'); return; }
+    const c = app.chats.find(x => x.id === id);
+    if (!c || !c.messages[i] || questionKey(c, i) !== wrap.question) { close(); toast(REPLY_CHANGED); return; }
+    if (i !== c.messages.length - 1) { if (wrap.isConnected) note.say(REPLY_MOVED); else toast(REPLY_MOVED); return; }
+    const was = c.messages, edited = editedReply(c.messages[i], text), n = (c.messages[i].versions || [0]).length + 1;
+    let release = () => {};
+    undoable('Reply edited', () => {
+      release = holdChat(id, 'undo');
+      branchAt(c, i, [edited]); c.updatedAt = Date.now(); saveChats([id]);
+      wrap.question = null; wrap.release(); renderAll(); focusEditReply(id, i);
+    }, () => {
+      // Back only while the chat is as the edit left it: the same last message, with the versions the edit made.
+      const now = app.chats.find(y => y.id === id), last = now && now.messages[i], vs = last && last.versions;
+      const mine = !!vs && vs.length === n && now.messages.length === i + 1 && ((last.vi === n - 1 ? last : vs[n - 1][0]) || {}).edited === edited.edited;
+      if (!mine) { release(); SYNC.schedule(); toast(REPLY_CHANGED); return; }
+      now.messages = was; now.updatedAt = Date.now(); saveChats([id]); release(); renderAll(); focusEditReply(id, i);
+    }, () => { release(); SYNC.schedule(); });
+  };
+  save.addEventListener('click', go);
+  ta.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); go(); }
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+  });
 }

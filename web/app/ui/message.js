@@ -4,7 +4,7 @@
 import { I } from '../core/icons.js';
 import { $, el, uid } from '../core/dom.js';
 import { on } from '../core/events.js';
-import { answerOf, plainText } from '../core/chats.js';
+import { answerOf, current, plainText } from '../core/chats.js';
 import { ownText, pastedText } from '../core/message.js';
 import { saveName } from '../core/stored-rules.js';
 import { stepsEl } from './steps.js';
@@ -191,3 +191,17 @@ export function refreshTail(box, chat, m, i) {
   if (user) box.appendChild(actionsEl(actions.user, ctx)); else replyTail(box, ctx);
   return true;
 }
+// What the row under the last reply offers waits for the replies that are being written, also in another chat (Edit reply,
+// ui/message-parts.js editReplyButton): once such a reply ended elsewhere, the row of the last reply of the chat shown is
+// made anew. The thread keeps that reply as it is (nothing of it changed), so it is not made anew by the drawing itself.
+// A button of that row that had the focus has it again.
+on('reply-done', id => {
+  const c = current(), th = $('thread');
+  if (!c || c.id === id || !th || th.dataset.chat !== c.id) return;
+  const i = c.messages.length - 1, m = c.messages[i], box = th.children[i];
+  if (!m || m.role !== 'assistant' || m.pending || !box || !box.classList.contains('msg-assistant')) return;
+  const a = document.activeElement, label = a && box.contains(a) && a.closest('.msg-actions') ? a.getAttribute('aria-label') : null;
+  if (!refreshTail(box, c, m, i) || !label) return;
+  const again = [...box.querySelectorAll('.msg-actions button')].find(b => b.getAttribute('aria-label') === label);
+  if (again) again.focus({ preventScroll: true });
+});

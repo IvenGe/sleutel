@@ -174,6 +174,8 @@ function focusOn(th, c) {
 // on the screen. More than one question can be edited at once. A box goes with the chat it was opened in, and when its
 // question is gone: the question it was opened on is kept with the box (versions.js sets box.question to questionKey
 // when it opens it, and to null when it is done); a box without one is kept while a question stands in its place.
+// The box of the last reply (ui/versions.js editReply, marked data-edits="reply") is kept in the same way while a reply
+// stands in its place, and only while that reply is the last message of the chat.
 function editOpen(th, c) {
   if (!c || th.dataset.chat !== c.id) return null;
   const kids = [...th.children], scroll = $('scroll'), top = scroll.scrollTop;
@@ -186,7 +188,8 @@ function editOpen(th, c) {
     putBack() {
       for (const { box, ta, i, had, sel, inner } of open) {
         const at = th.children[i];
-        if (!at || !c.messages[i] || c.messages[i].role !== 'user') continue;
+        const reply = box.dataset.edits === 'reply';
+        if (!at || !c.messages[i] || c.messages[i].role !== (reply ? 'assistant' : 'user') || (reply && i !== c.messages.length - 1)) continue;
         if (box.question !== undefined && questionKey(c, i) !== box.question) continue;
         at.replaceWith(box); ta.scrollTop = inner; scroll.scrollTop = top;
         if (had) { ta.focus({ preventScroll: true }); ta.setSelectionRange(...sel); }

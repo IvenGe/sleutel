@@ -2010,6 +2010,12 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 /* The arrows between the versions of a message ('< 2/2 >', ui/versions.js) are 40 px on touch, as the other buttons
    under a message are. */
 @media (pointer:coarse){.ver button{width:40px;height:40px}}
+/* The box of Edit reply (ui/versions.js editReply) stands in the place of the reply, as wide as a reply, with room for
+   its text; 'Edited by you' under an edited reply (ui/message-parts.js editedNote) stands before the note of what it
+   took, in the same quiet colour. */
+.edit-box.is-reply{width:100%;align-self:stretch}
+.edit-box.is-reply textarea{min-height:160px}
+.edited-note{margin-left:8px;color:var(--muted)}
 </style>
 </head>
 <body>

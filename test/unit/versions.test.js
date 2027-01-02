@@ -17,8 +17,9 @@ test('the module needs no page: it imports nothing', async () => {
   const src = require('fs').readFileSync(path.join(__dirname, '..', '..', 'web', 'app', 'chat', 'versions.js'), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\b(document|window|localStorage)\b/);
+  // Changed on purpose by IMPROVE5 (note 18): editedReply is new.
   assert.deepStrictEqual(Object.keys(await load()).sort(),
-    ['branchAt', 'branchOf', 'editedQuestion', 'setBranchFields', 'setTail', 'stepVersion', 'stripV', 'tailFrom', 'versionsOf']);
+    ['branchAt', 'branchOf', 'editedQuestion', 'editedReply', 'setBranchFields', 'setTail', 'stepVersion', 'stripV', 'tailFrom', 'versionsOf']);
 });
 
 test('stripV takes the versions off a message and leaves the message itself alone', async () => {
@@ -207,4 +208,27 @@ test('an edited question with no text keeps its attachments and pasted texts, wi
   assert.deepStrictEqual(editedQuestion({ role: 'user', content: [pasted] }, ''), { role: 'user', content: [pasted] });
   assert.deepStrictEqual(editedQuestion({ role: 'user', content: [file, pasted, { type: 'text', text: 'old' }] }, ''), { role: 'user', content: [file, pasted] });
   assert.deepStrictEqual(editedQuestion({ role: 'user', content: [pasted, { type: 'text', text: 'old' }] }, 'new'), { role: 'user', content: [pasted, { type: 'text', text: 'new' }] });
+});
+
+// IMPROVE5 note 18 (ideas-5): the last reply edited by the person (ui/versions.js editReply). It holds one text block of
+// the new text and says when it was edited; what belonged to how it was written goes (the answers of other models,
+// an error, a Stop, a cut-off, the marks of a reply in the making, what the mask read of it), its steps, sources,
+// service, model and tokens stay. It was paid for with its original version (copied: core/prices.js counts that one
+// only), and the privacy mask reads it for names as the person's own text (masked: false). branchAt keeps the original
+// as version 1. Seen failing on the base: versions.js had no editedReply.
+test('an edited reply holds the new text and its mark, keeps its steps and tokens, and drops what was of its writing', async () => {
+  const { editedReply, branchAt } = await load();
+  const steps = [{ t: 'search', text: 'capitals' }], sources = [{ url: 'https://example.test/', title: 'Atlas' }], usage = { in: 12, out: 7 };
+  const m = reply('The capital is **Lyon**.', { provider: 'anthropic', model: 'claude-sonnet-5', steps, sources, usage, reasoning: 'Think.',
+    compare: [{ text: 'other' }], error: 'x', stopped: true, stopReason: 'max_tokens', unfinished: true, pending: true, masked: true, namesRead: 'abc',
+    versions: [[reply('old')]], vi: 0 });
+  const e = editedReply(m, 'The capital is **Paris**.', 42);
+  assert.deepStrictEqual(e, { role: 'assistant', content: [{ type: 'text', text: 'The capital is **Paris**.' }], provider: 'anthropic', model: 'claude-sonnet-5',
+    steps, sources, usage, reasoning: 'Think.', edited: 42, copied: true, masked: false });
+  assert.strictEqual(m.content[0].text, 'The capital is **Lyon**.', 'the original is left as it was');
+  assert.strictEqual(typeof editedReply(reply('a'), 'b').edited, 'number', 'when, by the clock, without a time given');
+  const chat = { messages: [user('Capital?'), reply('The capital is Lyon.')] };
+  branchAt(chat, 1, [editedReply(chat.messages[1], 'The capital is Paris.', 42)]);
+  assert.deepStrictEqual(texts(chat), ['Capital?', 'The capital is Paris.']);
+  assert.deepStrictEqual([chat.messages[1].vi, chat.messages[1].versions.map(v => v[0].content[0].text)], [1, ['The capital is Lyon.', 'The capital is Paris.']]);
 });

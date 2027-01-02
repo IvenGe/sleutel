@@ -229,7 +229,7 @@ import { setCommandAsk, setCommandMore, startStepClock } from './ui/steps.js';
 import { setBranchFields } from './chat/versions.js';
 import { setBlockDrawers, setBlockKinds } from './ui/markdown.js';
 import { setMessageActions, setQuestionClasses, setQuestionFiles, setReplyAfter, setReplyParts } from './ui/message.js';
-import { branchBefore, branchFrom, continueClass, continuePart, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, questionFiles, refusalNote, retryReply,
+import { branchBefore, branchFrom, continueClass, continuePart, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editedNote, editQuestion, editReplyButton, errorNote, questionFiles, refusalNote, retryReply,
   sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
 import { deleteMessage } from './ui/message-delete.js';
 import { askCloud } from './features/save-tokens.js';
@@ -256,7 +256,7 @@ setQuestionClasses([planStepClass, continueClass]);            // what marks a q
 setQuestionFiles(questionFiles);                // the files sent with a question: a picture opens whole, another file downloads
 setMessageActions({                             // the row under a message, left to right
   user: [copyMessage, unlessPlanStep(editQuestion), promptButton, branchBefore, deleteMessage, versionSwitch],
-  assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, shareReplyButton, branchFrom, retryReply, askCloud, deleteMessage, usageNote],
+  assistant: [versionSwitch, copyReply, editReplyButton, speakButton, canvasButton, downloadFiles, downloadReply, shareReplyButton, branchFrom, retryReply, askCloud, deleteMessage, editedNote, usageNote],
 });
 setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, continuePart, sandboxFilesPart, refusalNote]);       // under the text of a reply, top to bottom
 setReplyAfter([comparePart]);                   // after the row of buttons under a reply: the answers of other models, with buttons of their own

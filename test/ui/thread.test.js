@@ -46,6 +46,8 @@ test('the buttons under a question and under a reply, left to right', async () =
   const row = await contents(lastReply().locator('.msg-actions'));
   assert.deepEqual(row.slice(0, -1), [
     'button.act | title=Copy reply | label=Copy reply',
+    // Changed on purpose by IMPROVE5 (note 18): Edit reply, after Copy reply, under the last reply only.
+    'button.act | title=Edit this reply: the next message sends your version | label=Edit reply',
     'button.act | title=Read aloud | label=Read aloud',
     'button.act | title=Open in canvas | label=Open in canvas',
     'button.act | popup=menu | text=Download reply',
@@ -84,8 +86,9 @@ test('the blocks of a finished reply: their buttons, and the blocks that are sho
     'code | Copy (Copy the code), Download (Download app.js), Canvas (Open in the canvas to edit with Sleutel)',
   ]);
   assert.match(await lastReply().locator('.vis-image').innerText(), /Creating pictures needs an OpenAI key/);
-  // The picture is not a file of the reply; the other four are.
-  assert.deepEqual((await contents(lastReply().locator('.msg-actions'))).slice(3, 5), [
+  // The picture is not a file of the reply; the other four are. (Changed on purpose by IMPROVE5, note 18: Edit reply
+  // after Copy reply moves these two one place on.)
+  assert.deepEqual((await contents(lastReply().locator('.msg-actions'))).slice(4, 6), [
     'button.act | title=Download all files in this reply as one zip | text=Download 4 files',
     'button.act | popup=menu | text=Download reply',
   ]);

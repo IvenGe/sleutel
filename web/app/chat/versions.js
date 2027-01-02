@@ -24,6 +24,19 @@ export const versionsOf = m => !m.versions || m.versions.length < 2 ? null
 // which are attachments of their own). Without a text (a question of a pasted text or a file, sent again as it was) it
 // holds those blocks alone: no empty text block goes to the model.
 export const editedQuestion = (m, text) => ({ role: 'user', content: [...m.content.filter(b => b.fileName), ...(text ? [{ type: 'text', text }] : [])] });
+// A reply after the person edited it (ui/versions.js editReply): one text block of their text, and when they edited it
+// (edited, which the row under it shows as 'Edited by you' and which travels with the message). What belonged to how it
+// was written goes: the answers of other models, an error, a Stop, a cut-off, the marks of a reply in the making and what
+// the privacy mask read of it; its steps, sources, service, model and tokens stay. It was paid for with its original
+// version, which branchAt keeps as version 1: copied keeps it out of what the chat cost (core/prices.js chatTotal
+// counts every version). The mask reads it for names as the person's own text (masked: false, features/mask.js
+// cameMasked), as it goes to the service with the next message as any history does.
+const OF_WRITING = ['versions', 'vi', 'compare', 'error', 'stopped', 'stopReason', 'pending', 'unfinished', 'namesRead'];
+export function editedReply(m, text, now = Date.now()) {
+  const out = { ...m };
+  for (const k of OF_WRITING) delete out[k];
+  return { ...out, content: [{ type: 'text', text }], edited: now, copied: true, masked: false };
+}
 // What a branch takes from its chat besides the messages (keep: fields of the chat, copied in this order), what the
 // copied messages lose (drop: fields of a message), and what marks them as copies (mark: fields set to true on each).
 // The features that keep state there decide, so main.js hands the names over.

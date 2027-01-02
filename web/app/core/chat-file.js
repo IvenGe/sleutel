@@ -28,14 +28,16 @@ function readRun(r) {
 // to name one of them, else the message comes in as it is shown, without its other versions. The thread draws the
 // reasoning of a reply as text and its steps, sources, answers of other models and files of a computer as lists of
 // objects (ui/steps.js, ui/message-parts.js, features/compare.js, sandbox/tool.js): one of another shape lost the reply
-// those and its buttons, as it could then be shown only as raw text, so each stays only in that shape. Every other
-// field stays.
+// those and its buttons, as it could then be shown only as raw text, so each stays only in that shape. A reply the
+// person edited says when (edited, a time: chat/versions.js editedReply); any other value of it goes. Every other field
+// stays.
 function readMessage(m, left) {
   if (!isObj(m) || (m.role !== 'user' && m.role !== 'assistant')) { left.messages++; return null; }
   const content = isText(m.content) ? [{ type: 'text', text: m.content }] : Array.isArray(m.content) ? m.content.filter(readable) : [];
   if (!content.length) { left.messages++; return null; }
-  const { pending: _pending, versions, vi, runs, reasoning, steps, sources, compare, sandboxFiles, ...rest } = m, out = { ...rest, content };
+  const { pending: _pending, versions, vi, runs, reasoning, steps, sources, compare, sandboxFiles, edited, ...rest } = m, out = { ...rest, content };
   if (isText(reasoning)) out.reasoning = reasoning;
+  if (isNum(edited)) out.edited = edited;
   for (const [k, list] of Object.entries({ steps, sources, compare, sandboxFiles })) if (Array.isArray(list)) out[k] = list.filter(isObj);
   if (isObj(runs)) {
     const kept = Object.entries(runs).map(([k, r]) => [k, readRun(r)]).filter(([, r]) => r);
