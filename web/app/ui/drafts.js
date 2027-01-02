@@ -137,8 +137,12 @@ function notKept(d) {
 export function follow() {
   if (!ready()) return false;
   const changed = stale; stale = false;
-  // A send emptied the box into a new list while files of the old one were still being read (features/python.js sendRun
-  // sends by itself; Send and Enter wait): they come with the next message, as they did before.
+  // A send emptied the box into a new list while files of the old one were still being read: they come with the next
+  // message, as they did before. Nothing sends so today: Send, Enter and a hands-free send wait until the files of the box
+  // are read (ui/composer.js readingHere), and a run of Python sends its result as a message of its own and leaves the box
+  // as it is (chat/send.js submit with { text, files }). The guard stays for submit, which empties the box only once its
+  // questions (a saved password or key in the text, the monthly budget) are answered: a file that came into the box while
+  // one waited, or a way to send added later that does not wait, would otherwise be lost without a word.
   if (boxList && app.pendingFiles !== boxList && shown !== undefined && shown !== LEFT) for (const e of app.reading) if (e.list === boxList && !e.gone) e.list = app.pendingFiles;
   boxList = app.pendingFiles;
   const y = keyNow(), yp = y === null ? privateNow() : '';

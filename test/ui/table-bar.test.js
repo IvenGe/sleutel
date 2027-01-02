@@ -382,7 +382,9 @@ it('at 900x800 a date, a code and an invoice number in a cell stand on one line;
     // before.
     const cells = await p.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant .prose table tr')].map(r => [...r.cells].map(c => c.textContent)));
     assert.deepEqual(cells, CODES.split('\n').slice(2).filter(l => !/^\|-/.test(l)).map(l => l.slice(2, -2).split(' | ')));
-    await p.evaluate(() => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; });
+    // Changed on purpose by IMPROVE5 (note 23): Copy reply puts text/plain and text/html on the clipboard at once
+    // (navigator.clipboard.write); what is kept here is its text/plain, the reply as written, as before.
+    await p.evaluate(() => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; navigator.clipboard.write = async items => { for (const i of items) window.__copied.push(await (await i.getType('text/plain')).text()); }; });
     const reply = p.locator('#thread .msg-assistant').last();
     await reply.getByRole('button', { name: 'Copy table', exact: true }).click();
     await reply.getByRole('button', { name: 'Copy reply', exact: true }).click();

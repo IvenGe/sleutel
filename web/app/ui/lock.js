@@ -525,6 +525,12 @@ export function showUnlock(ask) {
       }
     } catch { err.textContent = WRONG; }
     btn.disabled = false; busy = false;
+    // A passphrase that did not unlock: the field it was typed in has the focus again, its text selected, so that the next
+    // try is typed over it (Unlock, disabled meanwhile, left the focus on nothing). The error line says it, as before.
+    if (d.open && (err.textContent === WRONG || err.textContent === WRONG_NEW)) {
+      const wrong = err.textContent === WRONG_NEW && !parts.field.hidden ? parts.second : inp;
+      wrong.focus(); wrong.select();
+    }
   };
   btn.onclick = go; inp.onkeydown = parts.second.onkeydown = e => { if (e.key === 'Enter') go(); };
   parts.later.onclick = later;

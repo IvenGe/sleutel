@@ -4,6 +4,7 @@ import { el, esc } from '../core/dom.js';
 import { bounded } from '../core/bounded.js';
 import { on } from '../core/events.js';
 import { current } from '../core/chats.js';
+import { LSK } from '../core/storage.js';
 import { toast } from './toast.js';
 import { parseCsv, sheetsToXlsx } from '../files/xlsx.js';
 import { tsvOf } from '../files/cells.js';
@@ -358,6 +359,46 @@ function toolButton(d) {
 }
 // title: the tip, which the button needs where a narrow conversation shows only its icon (index.html).
 const copyButton = (raw, title) => toolButton({ label: 'Copy', icon: I.copy, title, run: b => copyText(raw, b, 'Copy') });
+// Wrap lines: whether the long lines of the code blocks wrap is a choice of this device, kept in this browser only (never
+// a synced setting) under LSK('codeWrap') as 'on' or 'off'; without one they do not. It stands on the html element as
+// data-code-wrap="on", under which index.html wraps every block (the code itself stays as it is: Copy and Download give
+// it exactly), and it is put there as this module loads, before anything is drawn. Nothing that is kept of a drawing
+// holds it (the HTML of texts and code here, the keys of ui/drawn.js): a button gets its aria-pressed when it is made,
+// and each button made is told when the choice changes, also one that is out of the page at that moment (the element of
+// a message that the thread puts back), for as long as it is kept anywhere.
+const WRAP_KEY = () => LSK('codeWrap'), root = document.documentElement;
+const WRAP_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h13a3 3 0 0 1 0 6h-4M4 18h5"/><path d="m15 16-2 2 2 2"/></svg>';
+const wrapOn = () => root.dataset.codeWrap === 'on';
+try { if (localStorage.getItem(WRAP_KEY()) === 'on') root.dataset.codeWrap = 'on'; } catch { /* not kept: the lines do not wrap */ }
+let wraps = [], wrapsAt = 256;
+function setWrap(on) {
+  if (on) root.dataset.codeWrap = 'on'; else delete root.dataset.codeWrap;
+  try { localStorage.setItem(WRAP_KEY(), on ? 'on' : 'off'); } catch { /* for this page only */ }
+  wraps = wraps.filter(r => { const b = r.deref(); if (b) b.setAttribute('aria-pressed', String(on)); return !!b; });
+}
+// The button pressed stays where it was on the screen: the blocks above it get longer or shorter, and the browser keeps
+// the top of the screen in place, not the button, which went out of sight with the focus on it. Each box that scrolls
+// around it (an answer of another model, the conversation, the page itself) is scrolled, from the nearest out, so that
+// the button stands where it stood in that box: a box takes up what the blocks inside it moved, and a box that moved
+// itself, with the blocks above it, is put back by the box around it. (Scrolling the nearest box by the whole move
+// kept the button's place on the screen but hid it at the edge of an answer of another model.) A box that cannot
+// scroll as far leaves the rest to the one around it.
+const scrolls = p => p === document.scrollingElement || /^(auto|scroll)$/.test(getComputedStyle(p).overflowY);
+const topOf = x => (x === document.scrollingElement ? 0 : x.getBoundingClientRect().top);
+function keepInPlace(b, change) {
+  const boxes = [];
+  for (let p = b.parentElement; p; p = p.parentElement) if (scrolls(p)) boxes.push(p);
+  const y = topOf(b), was = boxes.map(topOf);
+  change();
+  boxes.forEach((p, k) => { const moved = topOf(b) - topOf(p) - (y - was[k]); if (Math.abs(moved) >= 0.5) p.scrollTop += moved; });
+}
+function wrapButton() {
+  const b = toolButton({ cls: 'code-copy code-wrap', label: 'Wrap lines', icon: WRAP_ICON, title: 'Wrap long lines in the code blocks on this device', run: b => keepInPlace(b, () => setWrap(!wrapOn())) });
+  b.setAttribute('aria-pressed', String(wrapOn()));
+  wraps.push(new WeakRef(b));
+  if (wraps.length > wrapsAt) { wraps = wraps.filter(r => r.deref()); wrapsAt = Math.max(256, 2 * wraps.length); }
+  return b;
+}
 const addButtons = (tools, kind, b) => kind.buttons(b).forEach(d => tools.appendChild(toolButton(d)));
 // What a block of code is: its language, its text, the file it is, and where it is drawn.
 function blockOf(code, final, n, used, ctx) {
@@ -388,6 +429,7 @@ function codeFrame(pre, code, b, kinds) {
   const name = el('span', 'code-name' + (named ? ' is-file' : '')); name.textContent = named ? file : (lang || 'code'); name.title = name.textContent;
   tools.appendChild(copyButton(raw, 'Copy the code'));
   if (final) tools.appendChild(toolButton({ label: 'Download', icon: I.down, title: `Download ${base}`, run: () => { saveFile(base, raw + '\n'); toast(`${base} downloaded`); } }));
+  tools.appendChild(wrapButton());
   head.append(name, tools); pre.replaceWith(wrap); wrap.append(head, pre);
   kinds.forEach(k => { addButtons(tools, k, b); k.extend(b, { tools, wrap }); });
   if (final && window.hljs) { const html = highlighted(lang, raw, keeps(b.ctx)); if (html !== null) code.innerHTML = html; }
@@ -502,11 +544,35 @@ function selectionBox(sel) {
     if (a || b || [...scope.querySelectorAll('span.math[data-math]')].some(m => r.intersectsNode(m))) touched = true;
     box.appendChild(r.cloneContents());
   }
+  asCopied(box);
+  return { box, touched };
+}
+// What a copy holds of a reply: each formula as it was written, nothing that would load or run once the copy is put in a
+// page, and not the bar above a table: its words are the page's (Copy, Download as Excel), not the reply's.
+function asCopied(box) {
   box.querySelectorAll('span.math[data-math]').forEach(m => m.replaceWith(m.dataset.math));
   box.querySelectorAll(NOT_TEXT).forEach(x => x.remove());
-  // Nor the bar above a table: its words are the page's (Copy, Download as Excel), not the reply's.
   box.querySelectorAll('.table-bar').forEach(x => x.remove());
-  return { box, touched };
+}
+// The HTML of a drawn reply as Copy reply puts it on the clipboard beside its Markdown (files/save.js copyRich), for a
+// mail or a document to paste formatted: what a copy of a selection of the whole reply holds (selectionBox), and less
+// of the page. Without the head of a block of code (its name and its buttons: Run, Copy, Download, Wrap lines, Canvas),
+// the box of a Python run, the frame of a preview (its code stays, as a block of code), the note of a picture block and
+// any button the page put there. A picture becomes its words (its alt text), also one that waits for a click: a
+// program that pastes would fetch it from its address, which tells that site that the reply was read, and can carry
+// what the chat holds (why a picture waits for a click here). What the reply hid stays out, as on the page. prose: the
+// .prose of a reply (box._prose); '' without one.
+export function proseHtml(prose) {
+  if (!prose || !prose.childNodes) return '';
+  const box = document.createElement('div');
+  for (const n of prose.childNodes) box.appendChild(n.cloneNode(true));
+  const origin = [...prose.querySelectorAll('button.pic-load, a')], copies = [...box.querySelectorAll('button.pic-load, a')];
+  copies.forEach((c, i) => { if (pictureAlts.has(origin[i])) c.replaceWith(pictureAlts.get(origin[i])); });
+  box.querySelectorAll('img').forEach(x => x.replaceWith(x.getAttribute('alt') || ''));
+  asCopied(box);
+  box.querySelectorAll('.vis > .code[hidden]').forEach(x => { x.hidden = false; });
+  box.querySelectorAll('.code-head, .run-out, button, [hidden]').forEach(x => x.remove());
+  return box.innerHTML;
 }
 // innerText reads the box as it is laid out (a paragraph on lines of its own, the cells of a table apart), so it is on
 // the page for that moment, where nobody sees or reaches it.
@@ -614,6 +680,9 @@ function carried(url) {
   return text.replace(UNSEEN, c => { try { return encodeURIComponent(c); } catch { return 'U+' + c.codePointAt(0).toString(16).toUpperCase(); } });
 }
 const pictureButtons = new WeakMap();  // a button of askForPictures -> { url, start }
+// The words of a picture that waits for a click, or that could not be loaded (its link Open picture): what a copy of the
+// reply holds in its place (proseHtml).
+const pictureAlts = new WeakMap();
 function askForPictures(root) {
   root.querySelectorAll('img[data-remote]').forEach(img => {
     let url;
@@ -638,10 +707,11 @@ function askForPictures(root) {
         const had = document.activeElement === b;
         if (r.src) { img.src = r.src; b.replaceWith(img); if (had) { img.tabIndex = -1; img.focus(); } return; }
         const a = el('a'); a.href = url.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = 'Open picture'; a.title = url.href;
+        pictureAlts.set(a, img.alt || '');
         b.replaceWith(a); load.links.push(a); if (had) a.focus();
       });
     };
-    pictureButtons.set(b, { url: url.href, start });
+    pictureButtons.set(b, { url: url.href, start }); pictureAlts.set(b, img.alt || '');
     // A picture can stand in a link: the click is the button's, not the link's. The other buttons of the address on
     // the page load with it.
     b.addEventListener('click', e => {

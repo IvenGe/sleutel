@@ -398,7 +398,9 @@ test("Compare shows under the reply's buttons with its own Copy", async () => {
   assert.deepEqual(await card.getByRole('button').allInnerTexts(), ['Use this answer', 'Copy']);
   assert.deepEqual(await heights(card), [30, 30]);                                       // with a mouse
   // its Copy copies its own answer, as written; the Copy of the reply copies the reply
-  await S(() => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; });
+  // Changed on purpose by IMPROVE5 (note 23): Copy reply puts text/plain and text/html on the clipboard at once
+  // (navigator.clipboard.write); what is kept here is its text/plain, the reply as written, as before.
+  await S(() => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; navigator.clipboard.write = async items => { for (const i of items) window.__copied.push(await (await i.getType('text/plain')).text()); }; });
   await card.getByRole('button', { name: 'Copy' }).click();
   await page.waitForFunction(() => window.__copied.length === 1);
   assert.equal(await card.getByRole('button', { name: 'Copied' }).count(), 1);

@@ -447,18 +447,19 @@ test('narrow code headers keep their labels on one line', async () => {
   // A phone: the secondary tools are icons, the main Download keeps its words, nothing breaks inside a word.
   phone = await open(app, { viewport: PHONE });
   await chat(blocks, phone);
+  // Changed on purpose by IMPROVE5 (note 24): a block of code has Wrap lines after Download, an icon where the others are.
   assert.deepEqual(await heads(phone.page), [
-    { name: { text: 'python', whole: true }, tools: ['Run (icon)', 'Copy (icon)', 'Download (icon)', 'Canvas (icon)'] },
+    { name: { text: 'python', whole: true }, tools: ['Run (icon)', 'Copy (icon)', 'Download (icon)', 'Wrap lines (icon)', 'Canvas (icon)'] },
     { name: { text: 'document.docx', whole: true }, tools: ['Copy (icon)', 'Download Word file', 'Canvas (icon)'] },
-    { name: { text: 'src/a-folder-with-a-long-name/trees-and-their-leaves.js', whole: true }, tools: ['Copy (icon)', 'Download (icon)', 'Canvas (icon)'] },
+    { name: { text: 'src/a-folder-with-a-long-name/trees-and-their-leaves.js', whole: true }, tools: ['Copy (icon)', 'Download (icon)', 'Wrap lines (icon)', 'Canvas (icon)'] },
   ]);
   // The icons keep their names for screen readers, and each has a tip for those who point at it.
   const names = await phone.page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .code > .code-head .code-copy')]
-    .slice(0, 4).map(b => b.innerText.trim() || b.textContent));
-  assert.deepEqual(names, ['Run', 'Copy', 'Download', 'Canvas']);
-  const CANVAS = 'Open in the canvas to edit with Sleutel';
-  const TIPS = ['Run this Python code in your browser', 'Copy the code', 'Download file-1.py', CANVAS, 'Copy the text', CANVAS,
-    'Copy the code', 'Download trees-and-their-leaves.js', CANVAS];
+    .slice(0, 5).map(b => b.innerText.trim() || b.textContent));
+  assert.deepEqual(names, ['Run', 'Copy', 'Download', 'Wrap lines', 'Canvas']);
+  const CANVAS = 'Open in the canvas to edit with Sleutel', WRAP = 'Wrap long lines in the code blocks on this device';
+  const TIPS = ['Run this Python code in your browser', 'Copy the code', 'Download file-1.py', WRAP, CANVAS, 'Copy the text', CANVAS,
+    'Copy the code', 'Download trees-and-their-leaves.js', WRAP, CANVAS];
   assert.deepEqual(await tips(phone.page), TIPS);
   // The Canvas button is an icon on a phone, with its name.
   await S(() => {
@@ -473,14 +474,14 @@ test('narrow code headers keep their labels on one line', async () => {
   // A computer: the same blocks with their words; next to the open canvas, the thread is narrow and shows icons.
   await chat(blocks);
   const wide = await heads();
-  assert.deepEqual(wide.map(h => h.tools), [['Run', 'Copy', 'Download', 'Canvas'], ['Copy', 'Download Word file', 'Canvas'], ['Copy', 'Download', 'Canvas']]);
+  assert.deepEqual(wide.map(h => h.tools), [['Run', 'Copy', 'Download', 'Wrap lines', 'Canvas'], ['Copy', 'Download Word file', 'Canvas'], ['Copy', 'Download', 'Wrap lines', 'Canvas']]);
   await run('/canvas');
   await page.waitForSelector('#canvas:not([hidden])');
   assert.ok(await page.evaluate(() => document.getElementById('thread').getBoundingClientRect().width < 520));
   assert.deepEqual((await heads()).map(h => h.tools), [
-    ['Run (icon)', 'Copy (icon)', 'Download (icon)', 'Canvas (icon)'],
+    ['Run (icon)', 'Copy (icon)', 'Download (icon)', 'Wrap lines (icon)', 'Canvas (icon)'],
     ['Copy (icon)', 'Download Word file', 'Canvas (icon)'],
-    ['Copy (icon)', 'Download (icon)', 'Canvas (icon)'],
+    ['Copy (icon)', 'Download (icon)', 'Wrap lines (icon)', 'Canvas (icon)'],
   ]);
   assert.ok((await heads()).every(h => h.name.whole));
   assert.deepEqual(await tips(), TIPS);

@@ -196,7 +196,9 @@ test('a link dragged onto a reply or the list of chats does nothing, so Sleutel 
 test('Copy under a reply is called Copied while it shows the check mark, also after two clicks, and Copy reply again after', async () => {
   await page.click('#newChat');
   await ui.say('say: Copy me.'); await ui.reply(/Copy me/);
-  await page.evaluate(() => { navigator.clipboard.writeText = async t => { window.copied = t; }; });
+  // Changed on purpose by IMPROVE5 (note 23): Copy reply puts text/plain and text/html on the clipboard at once
+  // (navigator.clipboard.write); what is kept here is its text/plain, the reply as written, as before.
+  await page.evaluate(() => { navigator.clipboard.writeText = async t => { window.copied = t; }; navigator.clipboard.write = async items => { window.copied = await (await items[0].getType('text/plain')).text(); }; });
   const copy = await answer().getByRole('button', { name: 'Copy reply' }).elementHandle();
   await copy.click(); await copy.click();
   assert.equal(await page.evaluate(() => window.copied), 'Copy me.');

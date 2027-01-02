@@ -2010,6 +2010,29 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .chat-item.is-writing .chat-link::after{display:none}
 /* On a touch screen the buttons under the result of a Python run are 40 px high, as those of the head of a code block. */
 @media (pointer:coarse){.run-row .code-copy{min-height:40px}}
+/* ==== improve5-6 ==== */
+/* Wrap lines (ui/markdown.js codeFrame), a choice of this device: pressed, the long lines of every code block wrap, in a
+   word where they must, instead of scrolling sideways; the code itself is as it was. Its button shows that it is
+   pressed as the tools of the canvas do (Highlight in forced colours). Its words hide where those of Copy and Download
+   do (the narrow rules of the code head), and it is 40 px on touch as they are; in a narrow conversation the name of a
+   block stands 4 px from its tools instead of 8, so that a Python block (Run, Copy, Download, Wrap lines, Canvas) keeps
+   its head on one line on a phone of 320 px, as it did with a button fewer. Up to 640 px (a computer of 900 px with the
+   list open) Wrap lines shows its icon only, with its name and its tip kept, so that the words of the others still fit
+   beside a name. The head of a block named after a file keeps its buttons beside the name wherever the name still gets
+   some seven letters a line there: a long name wraps in its own column (after a hyphen or a slash where it can, else
+   anywhere, as it already may in a narrow conversation), shown whole. Where the buttons leave it less (a block in a
+   list on a phone, an answer of another model beside another), the buttons go on a row below the name, as they did
+   before, instead of squeezing the name into a column of a letter or two. A document's card has no Wrap lines and
+   keeps its head as it was. */
+[data-code-wrap="on"] .code pre{white-space:pre-wrap;overflow-wrap:anywhere}
+@container thread (max-width:520px){.code:not(.doc-card) > .code-head{column-gap:4px}}
+@container thread (max-width:640px){
+  .code > .code-head .code-wrap span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .code > .code-head .code-wrap{padding:0 7px}
+}
+.code:not(.doc-card) > .code-head > .code-name.is-file{flex:1 1 7ch;white-space:normal;overflow-wrap:anywhere}
+.code-head .code-wrap[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent)}
+@media (forced-colors:active){.code-head .code-wrap[aria-pressed="true"]{forced-color-adjust:none;background:Highlight;color:HighlightText}}
 </style>
 </head>
 <body>

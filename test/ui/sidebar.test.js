@@ -1548,6 +1548,46 @@ test('the fold of the Projects keeps its buttons in view, offers All projects wh
   } finally { if (t) await t.close(); await u.close(); await own.stop(); }
 });
 
+// IMPROVE5 gui-3 (note 25): a project made with the + of the heading while the Projects were folded was saved, and the
+// toast said so, but the list stayed folded: 'Projects (4)', and the new project was nowhere to be seen (the probe
+// v-gui3 of the review of 1b71d6a). Making a project opens the fold, so that it shows; the focus stays where it went
+// before (on New project). On its own account, so that it has these projects alone.
+test('a project made while the Projects are folded opens the fold and shows, and the focus stays on New project', async () => {
+  const own = await stack(); own.model.script(script);
+  const u = await open(own, { viewport: { width: 1280, height: 800 } }), p = u.page;
+  try {
+    await u.sl(() => { const sl = window.__sl; for (let k = 1; k <= 3; k++) sl.projects.push({ id: 'gp' + k, name: 'Garden ' + k, instructions: '' }); sl.saveProjects(); sl.renderAll(); });
+    await p.waitForSelector('#chatList [data-key="project:gp3"]');
+    const fold = () => p.$eval('#chatList [data-key="projects:fold"]', b => [b.textContent.trim(), b.getAttribute('aria-expanded')]);
+    const shown = () => p.$$eval('#chatList .chat-link[data-key^="project:"]', ls => ls.filter(l => l.getClientRects().length).map(l => l.textContent));
+    await p.click('#chatList [data-key="projects:fold"]');
+    assert.deepEqual(await fold(), ['Projects (3)', 'false']);
+    assert.deepEqual(await shown(), []);
+    await p.click('#chatList [data-key="new-project"]');
+    await p.waitForSelector('#editor[open]');
+    await p.fill('#ed-name', 'Brand new orchard');
+    await p.click('#edSave');
+    await p.waitForFunction(() => !document.getElementById('editor').open);
+    await p.waitForSelector('#chatList[aria-busy="false"]', { state: 'attached' });
+    assert.deepEqual(await fold(), ['Projects', 'true'], 'the fold is open');
+    assert.deepEqual(await shown(), ['Garden 1', 'Garden 2', 'Garden 3', 'Brand new orchard'], 'the new project shows');
+    assert.equal(await p.locator('#chatList .chat-link', { hasText: 'Brand new orchard' }).isVisible(), true);
+    assert.equal(await p.evaluate(() => document.getElementById('toast').textContent), 'Project saved');
+    assert.equal(await p.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-label')), 'New project', 'the focus as before');
+    assert.deepEqual(await u.sl(() => Object.keys(localStorage).filter(k => /projects\.fold/.test(k))), [], 'the fold is open in this browser, after a reload too');
+    // Saving a project that was there already leaves the fold as it is.
+    await p.click('#chatList [data-key="projects:fold"]');
+    assert.deepEqual(await fold(), ['Projects (4)', 'false']);
+    await u.sl(async () => { const { editProject } = await import('/app/features/projects.js'); editProject(window.__sl.projects[0]); });
+    await p.waitForSelector('#editor[open]');
+    await p.fill('#ed-name', 'Garden one');
+    await p.click('#edSave');
+    await p.waitForFunction(() => !document.getElementById('editor').open);
+    assert.deepEqual(await fold(), ['Projects (4)', 'false'], 'an edit keeps the fold');
+    assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await u.close(); await own.stop(); }
+});
+
 test('the page logged no errors', () => {
   for (const u of [ui, other, phone]) if (u) assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

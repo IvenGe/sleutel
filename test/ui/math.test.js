@@ -333,8 +333,11 @@ it('Copy reply gives the formula as written, and Download reply > Web page shows
   const text = 'Copied: $\\frac{a}{b}$ and\n\n\\[ x = \\{1, 2\\} \\]';
   await put(text);
   await proseHas('.math .katex');
-  await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; });
+  // Changed on purpose by IMPROVE5 (note 23): Copy reply puts text/plain and text/html on the clipboard at once
+  // (navigator.clipboard.write); what is kept here is its text/plain, the reply as written, as before.
+  await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; navigator.clipboard.write = async items => { for (const i of items) window.__copied.push(await (await i.getType('text/plain')).text()); }; });
   await page.locator('#thread .msg-assistant').last().getByRole('button', { name: 'Copy reply' }).click();
+  await page.waitForFunction(() => window.__copied.length > 0);
   assert.deepEqual(await page.evaluate(() => window.__copied), [text]);
   const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), (async () => {
     await page.locator('#thread .msg-assistant .msg-actions button', { hasText: 'Download reply' }).last().click();
