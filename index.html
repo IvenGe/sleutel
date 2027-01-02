@@ -2007,9 +2007,20 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    pressed as the tools of the canvas do (Highlight in forced colours). Its words hide where those of Copy and Download
    do (the narrow rules of the code head), and it is 40 px on touch as they are; in a narrow conversation the name of a
    block stands 4 px from its tools instead of 8, so that a Python block (Run, Copy, Download, Wrap lines, Canvas) keeps
-   its head on one line on a phone of 320 px, as it did with a button fewer. */
+   its head on one line on a phone of 320 px, as it did with a button fewer. Up to 640 px (a computer of 900 px with the
+   list open) Wrap lines shows its icon only, with its name and its tip kept, so that the words of the others still fit
+   beside a name. The head of a block named after a file keeps its buttons beside the name at any width, where the
+   extra button would push them onto a row of their own: a long name wraps in its own column instead (after a hyphen
+   or a slash where it can, else anywhere, as it already may in a narrow conversation), shown whole. A document's card
+   has no Wrap lines and keeps its head as it was. */
 [data-code-wrap="on"] .code pre{white-space:pre-wrap;overflow-wrap:anywhere}
-@container thread (max-width:520px){.code > .code-head{column-gap:4px}}
+@container thread (max-width:520px){.code:not(.doc-card) > .code-head{column-gap:4px;flex-wrap:nowrap}}
+@container thread (max-width:640px){
+  .code > .code-head .code-wrap span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .code > .code-head .code-wrap{padding:0 7px}
+}
+.code:not(.doc-card) > .code-head:has(> .code-name.is-file){flex-wrap:nowrap}
+.code:not(.doc-card) > .code-head > .code-name.is-file{white-space:normal;overflow-wrap:anywhere}
 .code-head .code-wrap[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent)}
 @media (forced-colors:active){.code-head .code-wrap[aria-pressed="true"]{forced-color-adjust:none;background:Highlight;color:HighlightText}}
 </style>

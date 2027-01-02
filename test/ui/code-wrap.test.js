@@ -4,7 +4,8 @@
 // Every code block has Wrap lines in its head, after Download: pressed, the long lines of every code block of the page
 // wrap (html[data-code-wrap="on"]) and every Wrap lines button shows aria-pressed true; the choice is kept in this
 // browser only (LSK('codeWrap')), never in a synced setting, and holds after a reload. Copy and Download still give
-// the code exactly. At 320 px the head of a block keeps its buttons on one line.
+// the code exactly. At 320 px the head of a block keeps its buttons on one line, also a block named after a file, and so
+// does a named block on a phone of 390 px, in a conversation of 562 px and on a computer.
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/code-wrap.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -27,13 +28,24 @@ const blocks = p => p.evaluate(() => [...document.querySelectorAll('#thread .msg
     tools: [...c.querySelectorAll(':scope > .code-head .code-tools button')].map(x => x.textContent.trim()) };
 }));
 const attr = p => p.evaluate(() => document.documentElement.getAttribute('data-code-wrap'));
-async function chat(u) {
+async function chat(u, reply = REPLY, end = /And this/) {
   await u.use('anthropic', 'claude-sonnet-5');
   await u.page.evaluate(() => window.__sl.newChat());
-  await u.say('say: ' + REPLY);
-  await u.reply(/And this/);
+  await u.say('say: ' + reply);
+  await u.reply(end);
   await u.page.waitForSelector('#thread .msg-assistant:last-child .code-head button');
 }
+// The heads of the code blocks of the last reply: the name, whether the name and the buttons stand on one line (every part
+// of the head overlaps every other one from top to bottom; a part on a line of its own starts below the bottom of the
+// others; a name that wraps beside the buttons still overlaps them), whether the name is shown whole (none of it cut
+// off), whether every part stays inside the head, and how many buttons there are.
+const heads = p => p.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .code > .code-head')].map(h => {
+  const parts = [h.querySelector('.code-name'), ...h.querySelectorAll('.code-tools button')].map(x => x.getBoundingClientRect());
+  const box = h.getBoundingClientRect();
+  const n = h.querySelector('.code-name');
+  return { name: n.textContent.trim(), oneLine: Math.max(...parts.map(r => r.top)) < Math.min(...parts.map(r => r.bottom)), whole: n.scrollWidth <= n.clientWidth + 1,
+    inside: parts.every(r => r.right <= box.right + 0.5 && r.left >= box.left - 0.5), buttons: parts.length - 1 };
+}));
 
 test('Wrap lines in the head of a code block wraps the long lines of every block on this device, and stays after a reload', async () => {
   const ui = await open(app, PHONE), { page } = ui;
@@ -94,18 +106,21 @@ test('Wrap lines in the head of a code block wraps the long lines of every block
   } finally { await ui.close(); }
 });
 
-test('at 320 px the head of a code block keeps its buttons on one line, and on a computer the lines do not wrap by default', async () => {
+// The check of the person of this step found the heads of blocks named after a file pushed onto two rows by Wrap lines,
+// where the base kept them on one: main.py at 320 px, src/report_builder.py and deploy/install-server.sh at 390 px, and
+// on a computer of 900 px with the list open (a conversation of 562 px, where the words of the buttons show); the fix
+// round found the same for a path of 55 letters on a computer of 1280 px. The buttons now stay beside the name, which
+// wraps in its own column where it must, and up to 640 px Wrap lines shows its icon only.
+const LONG_NAME = 'src/a-folder-with-a-long-name/trees-and-their-leaves.js';
+const NAMED = `Here:\n\n${FENCE}python src/report_builder.py\n${PY}\n${FENCE}\n\n${FENCE}bash deploy/install-server.sh\n${LINE}\n${FENCE}\n\n`
+  + `${FENCE}js ${LONG_NAME}\nconsole.log(1)\n${FENCE}\n\nEnd.`;
+test('at 320 px the head of a code block keeps its buttons on one line, also one named after a file, and on a computer the lines do not wrap by default', async () => {
   const ui = await open(app, { viewport: { width: 320, height: 568 }, context: { isMobile: true, hasTouch: true } }), { page } = ui;
   try {
-    await chat(ui);
-    const heads = await page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .code > .code-head')].map(h => {
-      const parts = [h.querySelector('.code-name'), ...h.querySelectorAll('.code-tools button')].map(x => x.getBoundingClientRect());
-      const box = h.getBoundingClientRect();
-      // On one line: every part of the head overlaps every other one from top to bottom (a part on a line of its own
-      // starts below the bottom of the others).
-      return { oneLine: Math.max(...parts.map(r => r.top)) < Math.min(...parts.map(r => r.bottom)), inside: parts.every(r => r.right <= box.right + 0.5 && r.left >= box.left - 0.5), buttons: parts.length - 1 };
-    }));
-    assert.deepEqual(heads, [{ oneLine: true, inside: true, buttons: 4 }, { oneLine: true, inside: true, buttons: 5 }], 'one line each: ' + JSON.stringify(heads));
+    await chat(ui, REPLY + `\n\nAs a file:\n\n${FENCE}python main.py\n${PY}\n${FENCE}\n\nEnd.`, /End\./);
+    const got = await heads(page);
+    assert.deepEqual(got, [{ name: 'bash', oneLine: true, whole: true, inside: true, buttons: 4 }, { name: 'python', oneLine: true, whole: true, inside: true, buttons: 5 },
+      { name: 'main.py', oneLine: true, whole: true, inside: true, buttons: 5 }], 'one line each: ' + JSON.stringify(got));
     // The words of the head buttons are hidden where those of Copy and Download are: the icon shows, the name is kept.
     const wrap = await page.evaluate(() => { const b = document.querySelector('#thread .msg-assistant:last-child .code-wrap'), s = b.querySelector('span');
       return { shown: s.getBoundingClientRect().width > 2, name: b.textContent.trim(), height: Math.round(b.getBoundingClientRect().height) }; });
@@ -117,4 +132,39 @@ test('at 320 px the head of a code block keeps its buttons on one line, and on a
     const got = await blocks(desk.page);
     assert.deepEqual(got.map(b => [b.wrap.pressed, b.hidden > 100]), [['false', true], ['false', true]], 'not wrapped by default: ' + JSON.stringify(got));
   } finally { await desk.close(); }
+});
+
+test('the head of a block named after a file keeps its buttons beside the name on a phone of 390 px, in a conversation of 562 px and on a computer', async () => {
+  const ONE = [{ name: 'src/report_builder.py', oneLine: true, whole: true, inside: true, buttons: 5 }, { name: 'deploy/install-server.sh', oneLine: true, whole: true, inside: true, buttons: 4 },
+    { name: LONG_NAME, oneLine: true, whole: true, inside: true, buttons: 4 }];
+  const ui = await open(app, PHONE), { page } = ui;
+  try {
+    await chat(ui, NAMED, /End\./);
+    const got = await heads(page);
+    assert.deepEqual(got, ONE, 'beside the name on a phone: ' + JSON.stringify(got));
+  } finally { await ui.close(); }
+  // A computer of 900 px with the list of chats open: the words of Copy and Download show, Wrap lines is an icon with its
+  // name and its tip.
+  const desk = await open(app, { viewport: { width: 900, height: 800 } });
+  try {
+    await chat(desk, NAMED, /End\./);
+    // The width the rules of the code head go by: that of the conversation inside its padding.
+    const width = await desk.page.evaluate(() => { const t = document.getElementById('thread'), s = getComputedStyle(t); return t.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight); });
+    assert.ok(width > 520 && width <= 640, 'a conversation between 520 and 640 px: ' + width);
+    const got = await heads(desk.page);
+    assert.deepEqual(got, ONE, 'beside the name at 900 px: ' + JSON.stringify(got));
+    const shown = await desk.page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .code > .code-head .code-tools button')].slice(0, 5).map(b => {
+      const s = b.querySelector('span'); return [b.textContent.trim(), s.getBoundingClientRect().width > 2, b.title];
+    }));
+    assert.deepEqual(shown, [['Run', true, 'Run this Python code in your browser'], ['Copy', true, 'Copy the code'], ['Download', true, 'Download report_builder.py'],
+      ['Wrap lines', false, 'Wrap long lines in the code blocks on this device'], ['Canvas', true, 'Open in the canvas to edit with Sleutel']]);
+  } finally { await desk.close(); }
+  // A computer of 1280 px: every button with its words, beside the name; the long path wraps beside them.
+  const wide = await open(app, { viewport: { width: 1280, height: 800 } });
+  try {
+    await chat(wide, NAMED, /End\./);
+    const got = await heads(wide.page);
+    assert.deepEqual(got, ONE, 'beside the name at 1280 px: ' + JSON.stringify(got));
+    assert.deepEqual(await wide.page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child .code-wrap')].map(b => b.querySelector('span').getBoundingClientRect().width > 2)), [true, true, true]);
+  } finally { await wide.close(); }
 });
