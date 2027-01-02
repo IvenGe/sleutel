@@ -990,3 +990,39 @@ test('Update link of a reply link that the list names without its mark says what
     await ui.sl(async id => window.__sl.sync.api('DELETE', '/share/' + id, {}), made.id);
   }
 });
+
+// IMPROVE5 step 4 fix round (check-person should, check-server-and-privacy nit): a reply the person edited (Edit reply,
+// chat/versions.js editedReply) stood on the page of a shared link under the model's name alone, so visitors read the
+// person's words as the model's; in the chat the same reply says 'Edited by you'. The copy names the model and that
+// the person who shared it edited the reply, in the meta line under it (the server keeps the model line as it is sent, at
+// most 80 characters), for Share this reply and Share link alike. Seen failing on the branch: the page read
+// '…in place of the model.</p><div class="meta">Claude Sonnet 5</div>'.
+test('the page of a shared link says that a reply was edited by the person who shared it', async () => {
+  const c = { ...chat('c-edited', 'Edited bridge'), messages: [
+    { role: 'user', content: [{ type: 'text', text: 'When did the bridge open?' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'I think it opened in 1901, but check it.' }], provider: 'anthropic', model: 'claude-sonnet-5', edited: Date.now(), copied: true }] };
+  await put(c);
+  await ui.sl(id => window.__sl.openChat(id), 'c-edited');
+  await seen('the reply', () => document.querySelectorAll('#thread .msg-assistant').length === 1);
+  const made = [];
+  try {
+    let body = null;
+    const seeBody = r => { if (r.request().method() === 'POST') body = r.request().postDataJSON(); return r.fallback(); };
+    await page.route('**/api/share', seeBody);
+    try {
+      await shareReplyOf(0).click(); await page.waitForSelector('#editor[open]');
+      made.push(await (await createLink()).json()); await toast(/^Link copied/);
+    } finally { await page.unroute('**/api/share', seeBody); }
+    const META = 'Claude Sonnet 5, edited by the person who shared this';
+    assert.deepEqual(body.chat.messages.map(m => [m.role, m.model || '']), [['user', ''], ['assistant', META]]);
+    const html = await (await fetch(app.url + 'share/' + made[0].id)).text();
+    assert.ok(html.includes(`I think it opened in 1901, but check it.</p><div class="meta">${META}</div>`), html.slice(html.indexOf('1901') - 50, html.indexOf('1901') + 200));
+    // Share link of the whole chat says it too.
+    await menu('Edited bridge', 'Share link'); await page.waitForSelector('#editor[open]');
+    made.push(await (await createLink()).json()); await toast(/^Link copied/);
+    assert.ok((await (await fetch(app.url + 'share/' + made[1].id)).text()).includes(`<div class="meta">${META}</div>`));
+  } finally {
+    for (const m of made) await ui.sl(async id => window.__sl.sync.api('DELETE', '/share/' + id, {}), m.id);
+    await ui.sl(async () => (await import('/app/features/shares.js')).loadShares());
+  }
+});

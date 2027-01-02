@@ -76,10 +76,19 @@ const shareUrl = x => location.origin + '/share/' + x.id;
 // A question that holds such a text is marked (PASTED, a key that is not sent: JSON leaves out a symbol), so that the
 // questions of Share link and Update link say that those texts are in the copy.
 const PASTED = Symbol('pasted');
+// A reply the person edited (chat/versions.js editedReply) says so in the line under it, as 'Edited by you' does in the
+// chat: whoever reads the copy would take the person's words for the model's. The server keeps that line as it is sent,
+// at most 80 characters (api/lib/shares.js cleanOf), so a long model name gives way to the note, never the note to it.
+const EDITED = ', edited by the person who shared this';
+const writtenBy = m => {
+  const name = modelName(m.provider || 'anthropic', m.model);
+  if (!Number.isFinite(m.edited)) return name;
+  return name ? name.slice(0, 80 - EDITED.length) + EDITED : 'Edited by the person who shared this';
+};
 const shownOne = m => (m.role === 'user'
   ? { role: 'user', text: ownText(m), files: (m.content || []).filter(b => b.fileName && pastedText(b) === null).map(b => b.fileName),
     ...((m.content || []).some(b => pastedText(b) !== null) ? { [PASTED]: true } : {}) }
-  : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) });
+  : { role: 'assistant', text: stripMemory(answerOf(m)), model: writtenBy(m) });
 const shows = m => !!(m.text || (m.files && m.files.length));
 const shownOf = c => c.messages.filter(m => !m.pending).map(shownOne).filter(shows);
 const PASTES = 'the texts you pasted into your messages are in it', PASTES_LINE = ' The texts you pasted into your messages are in it.';
