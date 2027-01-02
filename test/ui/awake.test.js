@@ -295,3 +295,87 @@ test('a reply written in another chat keeps the screen on past ten minutes while
     assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await ui.close(); }
 });
+
+// Fix round of IMPROVE5 step 5 (the check of the step, person lens): after ten quiet minutes of a reply written in another
+// chat (a long command that prints nothing) the lock is let go, as planned; when its pieces then come again, the quiet
+// minutes count from them as for the reply on screen, and the screen is kept on again within a minute. Seen failing
+// before the fix: a minute after the pieces came again {asked:1, released:1, held:false, writing:true}, where the same
+// reply on screen had the lock back (probes p2-awake-ok and p5-end-elsewhere (b) of the person lens).
+test('after ten quiet minutes of a reply in another chat, its new pieces keep the screen on again', async () => {
+  const ui = await open(app, PHONE), page = ui.page;
+  try {
+    await ui.ctx.addInitScript(stubWakeLock);
+    await page.clock.install();
+    await ui.reload();
+    await ui.say('say: the chat on screen');
+    await ui.reply(/the chat on screen/);
+    const other = await ui.sl(() => window.__sl.app.currentId);
+    await ui.sl(() => window.__sl.newChat());
+    await page.evaluate(() => { window.__wake.asked = []; window.__wake.released = 0; });
+    await ui.say('longer run nine');
+    await busy(page);
+    await until(page, 'one request', () => window.__wake.asked.length === 1);
+    await ui.sl(id => window.__sl.openChat(id), other);
+    await until(page, 'the other chat on screen', () => document.getElementById('thread').getAttribute('aria-busy') === 'false');
+    // Ten minutes and more of the page's clock in one go: no piece comes meanwhile, as while a long command runs.
+    await page.clock.fastForward('10:10');
+    await until(page, 'the release after ten quiet minutes', () => window.__wake.released === 1);
+    // The pieces come again (the page's clock moves a little while they do), then a minute goes by.
+    for (let i = 0; i < 3; i++) { await page.clock.fastForward('00:01'); await sleep(700); }
+    await page.clock.fastForward('01:05');
+    await until(page, 'a request once the pieces came again', () => window.__wake.asked.length === 2);
+    const now = await page.evaluate(() => ({ asked: window.__wake.asked.length, held: !!window.__wake.last && !window.__wake.last.released, writing: !!window.__sl.app.streaming }));
+    assert.deepEqual(now, { asked: 2, held: true, writing: true }, 'held again while the reply in the other chat goes on');
+    await page.waitForFunction(() => !window.__sl.app.streaming, null, { timeout: 90000 });
+    await until(page, 'the release once that reply is done', () => window.__wake.released === 2);
+    assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await ui.close(); }
+});
+
+// Fix round of IMPROVE5 step 5 (server-and-privacy lens): Lock now lets the screen go also while work besides a reply
+// goes on (a Python run): nothing of it is in sight while Sleutel is locked, as Lock now does for a reply. Unlocked while
+// the run still goes on, the screen is kept on again. Seen failing before the fix: locked {asked:1, released:0, held:1,
+// work:1} until the run ended (probe P8 wake-lock-work of the check). Encryption stays on for the account: the last test.
+test('Lock now lets the screen go while a Python run goes on, and unlocking keeps it on again', async () => {
+  const stub = () => {
+    window.__wake = { asked: 0, released: 0, held: 0 };
+    Object.defineProperty(Navigator.prototype, 'wakeLock', { configurable: true, get: () => ({ request: async type => {
+      window.__wake.asked++; const s = new EventTarget(); s.type = type; s.released = false; window.__wake.held++;
+      s.release = async () => { if (s.released) return; s.released = true; window.__wake.released++; window.__wake.held--; s.dispatchEvent(new Event('release')); };
+      return s; } }) });
+  };
+  const ui = await device(PHONE, stub), page = ui.page;
+  const held = () => page.evaluate(() => ({ ...window.__wake, work: window.__sl.app.work.size }));
+  try {
+    await fakePyodide(ui.ctx);
+    const PASS = ['zq', 'awake', 'test', 'pass'].join('-');
+    await ui.sl(() => window.__sl.openSettingsTab('security'));
+    await page.click('#lockRow button.btn-primary');
+    await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS);
+    await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+    await page.click('#edSave');
+    await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
+    await page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+    const F = '```', RUN = 'Run this Python code in your browser';
+    await ui.sl(([id, text]) => { const sl = window.__sl, at = Date.now();
+      sl.chats.push({ id, title: 'Python lock', titled: true, createdAt: at, updatedAt: at,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Work it out.' }] }, { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+      sl.saveChats(); sl.openChat(id); }, ['py' + Date.now().toString(36), 'Here it is.\n\n' + F + 'python\nprint("begun")\n#sleep 20000\nprint("done")\n' + F]);
+    await page.waitForSelector(`#thread button[title="${RUN}"]`);
+    await page.locator(`#thread button[title="${RUN}"]`).click();
+    await until(page, 'a request while the code runs', () => window.__wake.held === 1);
+    await page.waitForFunction(() => /Running…/.test((document.querySelector('#thread .run-status') || {}).textContent || ''), null, { timeout: 30000 });
+    await ui.sl(() => window.__sl.openSettingsTab('security'));
+    await page.evaluate(() => document.getElementById('lockNow').click());
+    await page.waitForFunction(() => !!document.getElementById('unlock') && document.getElementById('unlock').open, null, { timeout: 15000 });
+    await until(page, 'the release at Lock now', () => window.__wake.held === 0, null, 5000);
+    const locked = await held();
+    assert.deepEqual([locked.asked, locked.released, locked.held, locked.work], [1, 1, 0, 1], 'let go at Lock now, while the run goes on');
+    await page.fill('#ulPass', PASS); await page.click('#ulGo');
+    await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+    await until(page, 'a request once unlocked while the run goes on', () => window.__wake.held === 1, null, 5000);
+    assert.equal((await held()).work, 1, 'the run still goes on');
+    await page.waitForFunction(() => window.__sl.app.work.size === 0, null, { timeout: 40000 });
+    await until(page, 'the release once the run ended', () => window.__wake.held === 0);
+  } finally { await ui.close(); }
+});
