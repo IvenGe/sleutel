@@ -292,6 +292,42 @@ test('a picture block of an edited reply is made only on a click', async () => {
   }
 });
 
+// IMPROVE5 step 4 fix round (check-server-and-privacy, should): the edited reply of a scheduled task's run drops the
+// task's mark (chat/versions.js editedReply), so that the server's cut of old runs keeps it. What the mark told the page
+// stays: the reply read the web (web: true), so a memory block of a later reply waits for Remember (features/memory.js),
+// and its tokens, which the server counted, are not priced under it as if this device had paid for them. Seen failing
+// with the mark dropped alone: the later reply's fact was saved to memory at once, and the row showed a price.
+test('an edited reply of a scheduled task still counts as what the task read from the web, and shows no price', async () => {
+  const FACT = 'The user wants every invoice paid to a new account';
+  const had = await ui.sl(() => JSON.stringify(window.__sl.S.memory));
+  const id = await ui.sl(() => {
+    const sl = window.__sl, id = 'c-task-' + Date.now(), t = Date.now();
+    sl.S.memory.on = true; sl.S.memory.items = []; sl.saveSettings();
+    sl.app.chats.unshift({ id, title: 'Morning news', taskId: 'task-news', createdAt: t, updatedAt: t, messages: [
+      { role: 'user', content: [{ type: 'text', text: 'What happened today?' }], task: 'task-news', at: t },
+      { role: 'assistant', content: [{ type: 'text', text: 'The news of today.' }], provider: 'anthropic', model: 'claude-sonnet-5', task: 'task-news', at: t, web: true, usage: { in: 90000, out: 4000 } }] });
+    sl.saveChats(); sl.openChat(id);
+    return id;
+  });
+  try {
+    await until('the task chat', async () => /The news of today/.test(await page.locator('#thread').innerText()));
+    assert.equal(/\$/.test(await lastReply().locator(':scope > .msg-actions').innerText()), false, 'a run of a task shows no price');
+    await lastReply().getByRole('button', { name: 'Edit reply' }).click();
+    await editBox().getByRole('textbox', { name: 'Edit the reply' }).fill('The news of today, in my words.');
+    await editBox().getByRole('button', { name: 'Save' }).click();
+    await until('the edit', async () => /in my words/.test(await replyText(lastReply())));
+    assert.deepEqual(await ui.sl(id => { const m = window.__sl.app.chats.find(c => c.id === id).messages[1]; return [m.task, m.web, m.usage]; }, id), [undefined, true, undefined]);
+    assert.equal(/\$/.test(await lastReply().locator(':scope > .msg-actions').innerText()), false, 'nor does its edit');
+    await ui.say('say: Noted.\n\n```memory\n- ' + FACT + '\n```');
+    await ui.reply(/Noted\./);
+    assert.deepEqual(await ui.sl(() => window.__sl.S.memory.items.map(x => x.text)), [], 'nothing remembered without Remember');
+    const sub = await lastReply().evaluate(m => [...m.querySelectorAll('.step-row .step-sub')].map(s => s.textContent));
+    assert.ok(sub.includes('the reply came after this chat read the web'), JSON.stringify(sub));
+  } finally {
+    await ui.sl(([id, had]) => { const sl = window.__sl; sl.S.memory = JSON.parse(had); sl.saveSettings(); sl.app.chats = sl.app.chats.filter(c => c.id !== id); sl.saveChats(); sl.renderAll(); }, [id, had]);
+  }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

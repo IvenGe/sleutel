@@ -102,9 +102,10 @@ function outsideOf(chat, msg) {
   if (files.some(b => b.web)) return 'read a web page';
   // What an earlier reply found on the web stays in the chat for the replies after it: one that came with its sources, and
   // one a scheduled task wrote while it searched (the server says so with web, api/lib/tasks.js; a reply of a task written
-  // before it said so counts as one that searched).
+  // before it said so counts as one that searched), also once the person edited it (it has lost the task's mark then,
+  // and keeps web: true, chat/versions.js editedReply).
   const msgs = chat.messages || [], at = msgs.indexOf(msg), earlier = at < 0 ? msgs : msgs.slice(0, at);
-  if (earlier.some(m => m !== msg && m.role === 'assistant' && ((m.sources || []).length || (m.task && m.web !== false)))) return 'came after this chat read the web';
+  if (earlier.some(m => m !== msg && m.role === 'assistant' && ((m.sources || []).length || (m.task && m.web !== false) || m.web === true))) return 'came after this chat read the web';
   return files.length ? 'read attached files' : '';
 }
 

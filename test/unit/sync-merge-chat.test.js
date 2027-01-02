@@ -1014,3 +1014,37 @@ test('mergeChat messages: the chat of a task merged before, cut again by the ser
     same(texts(out.chat.messages), texts([...own, ...runs(2, 198), ...mineNew, ...newRun1, ...newRun2]), 'run 1 stays out, run 500 once, run 501 last');
   }
 });
+
+// IMPROVE5 step 4 fix round (check-server-and-privacy, should): the person edits the reply of the first run in the chat
+// of a scheduled task (Edit reply, as ui/versions.js does it: branchAt with chat/versions.js editedReply). Later runs fill
+// the chat to 400 messages, and one more runs on the server (api/lib/tasks.js runTask, whose cut of old runs takes out
+// the oldest messages of that task). The edited reply holds words of the person: the server keeps it with its question,
+// as it keeps a reply asked again with Retry, and the merge on a device without changes of its own keeps them too. Seen
+// failing on the branch: the edited reply kept the task's mark, the server cut it, and the merge took the server's copy
+// without the person's words.
+test('mergeChat messages: an edited reply in the chat of a scheduled task survives the server\'s cut of old runs', async () => {
+  const r = await rules();
+  const V = await import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'chat', 'versions.js')).href);
+  const createTasks = require('../../api/lib/tasks'), { fakeClock, fakeFiles, fakeAccount } = require('../../api/test/unit/fakes');
+  const runs = (n, from = 0) => Array.from({ length: n }, (x, k) => msg(k % 2 ? 'assistant' : 'user', 'run ' + (from + k), { task: 'task-1', at: 10 + from + k }));
+  const first = { messages: runs(2) };
+  V.branchAt(first, 1, [V.editedReply(first.messages[1], 'MY OWN VERSION of the weather', 123)]);
+  const clock = fakeClock(Date.UTC(2026, 5, 1, 8, 0, 0)), files = fakeFiles(), ANN = '/users/ann';
+  const tasks = createTasks({ files, userDirs: () => [ANN], accountAt: dir => fakeAccount(files, dir), settingsOf: () => ({}),
+    ask: async () => ({ text: 'Today: sunny.', usage: { in: 1, out: 1 } }), services: ['anthropic'], now: clock.now, log: () => {} });
+  const before = chat([...first.messages, ...runs(398, 2)], { id: 'tasktask-1', title: 'Weather', taskId: 'task-1' });
+  files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: copy(before) });
+  const base = frozen(r.baseOf(before)), mine = frozen(copy(before));
+  await tasks.runTask(ANN, { id: 'task-1', title: 'Weather', prompt: 'Weather today?', time: '08:00', repeat: 'daily', days: [], tz: 'Europe/Brussels', provider: 'anthropic', model: 'claude-x', web: false, enabled: true });
+  const theirs = frozen(files.disk.get(ANN + '/chats/tasktask-1.json').data);
+  const words = ms => JSON.stringify(ms).includes('MY OWN VERSION');
+  is(words(theirs.messages), true, 'the server kept the edited reply');
+  same(theirs.messages.slice(0, 2).map(m => m.content[0].text), ['run 0', 'MY OWN VERSION of the weather'], 'with its question, in its place');
+  is(theirs.messages[1].versions[0][0].content[0].text, 'run 1', 'and the original in its versions');
+  is(theirs.messages.slice(-1)[0].content[0].text, 'Today: sunny.', 'the new run is there');
+  for (const b of [base, r.UNKNOWN]) {
+    const out = r.mergeChat(b, mine, theirs, CTX);
+    is(words(out.chat.messages), true, 'the merge keeps the person\'s words');
+    same(out.notes, [], 'no note');
+  }
+});

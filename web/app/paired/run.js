@@ -175,10 +175,11 @@ export function tainted(chat, key) {
     // A scheduled task runs at the service, with web search unless the task has it off, and its reply keeps sources only
     // when the model cited a page: a task's reply counts as the web unless it says the task searched nothing (web: false,
     // api/lib/tasks.js). One written before it said so counts (once too often for a task with web search off, never once
-    // too few). The passages of the project's files go in the system text of a reply (features/kb.js knowledgeNote), as
+    // too few), and so does one the person edited, which lost the task's mark and keeps web: true (chat/versions.js
+    // editedReply). The passages of the project's files go in the system text of a reply (features/kb.js knowledgeNote), as
     // an attached file would; its step is marked kb, and that of an older chat says so in its words, as
     // features/memory.js outsideOf reads them.
-    if (m.role === 'assistant' && m.task && m.web !== false) got.add('web');
+    if (m.role === 'assistant' && ((m.task && m.web !== false) || m.web === true)) got.add('web');
     if (Array.isArray(m.steps) && m.steps.some(st => st && (st.kb === true || (st.t === 'route' && /^Used \d+ passages? from the project files$/.test(st.label || ''))))) got.add('files');
     // What the chat read through device_files (a listing, a file's text) taints as files the jobs of every other device
     // (design device-control P11, decision 7), as an attached file does; never those of the device it came from.

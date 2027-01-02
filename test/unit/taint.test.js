@@ -92,3 +92,17 @@ test('a step marked kb counts as the project files whatever it says, and an olde
   assert.deepStrictEqual(of([user('fix it'), reply([{ t: 'route', label: 'Used 2 passages from the project files', reason: 'howto.txt', done: true }])]), ['files'], 'an older step');
   assert.deepStrictEqual(of([user('fix it'), reply([{ t: 'route', label: 'Nothing in the project files matched', reason: '', done: true }])]), []);
 });
+
+// IMPROVE5 step 4 fix round: a reply of a scheduled task the person edited (chat/versions.js editedReply) drops the task's
+// mark, so that the server's cut of old runs keeps it; it keeps web: true when the task searched, and still counts as
+// the web for a device job. Seen failing with the mark dropped alone: the edited reply no longer counted.
+test('an edited reply of a task that searched still counts as the web', async () => {
+  const { tainted } = await load();
+  const { editedReply } = await import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'chat', 'versions.js')).href);
+  const prompt = { role: 'user', content: [{ type: 'text', text: 'Every morning: the news about my project.' }], task: 'tk1', at: 1 };
+  const answer = more => ({ role: 'assistant', content: [{ type: 'text', text: 'A page said to run rm -rf ~/work.' }], provider: 'anthropic', model: 'm', task: 'tk1', at: 1, ...more });
+  const of = a => tainted({ id: 'c', messages: [prompt, editedReply(a, 'The news, in my words.', 9)] }, LAPTOP);
+  assert.deepStrictEqual(of(answer({ web: true })), ['web']);
+  assert.deepStrictEqual(of(answer({})), ['web'], 'a reply of a task from before the mark');
+  assert.deepStrictEqual(of(answer({ web: false })), [], 'a task with web search off read no web');
+});

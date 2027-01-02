@@ -31,10 +31,17 @@ export const editedQuestion = (m, text) => ({ role: 'user', content: [...m.conte
 // version, which branchAt keeps as version 1: copied keeps it out of what the chat cost (core/prices.js chatTotal
 // counts every version). The mask reads it for names as the person's own text (masked: false, features/mask.js
 // cameMasked), as it goes to the service with the next message as any history does.
-const OF_WRITING = ['versions', 'vi', 'compare', 'error', 'stopped', 'stopReason', 'pending', 'unfinished', 'namesRead'];
+// The reply of a run of a scheduled task loses the task's mark too: the edited reply holds the person's words, so the
+// server's cut of old runs (api/lib/tasks.js withoutOldRuns) keeps it and its question, as it keeps a reply asked again
+// with Retry, and so does the page's (core/sync-rules.js withoutCutRuns). What the mark told stays with it: it read the
+// web unless the task searched nothing (web: true, as features/memory.js and paired/run.js read a task's reply), and
+// the tokens of the run, which the server counted and the page never priced (core/prices.js), go with the mark, so that
+// the row under it does not show a price as if this device had paid.
+const OF_WRITING = ['versions', 'vi', 'compare', 'error', 'stopped', 'stopReason', 'pending', 'unfinished', 'namesRead', 'task'];
 export function editedReply(m, text, now = Date.now()) {
   const out = { ...m };
   for (const k of OF_WRITING) delete out[k];
+  if (m.task) { delete out.usage; if (m.web !== false) out.web = true; }
   return { ...out, content: [{ type: 'text', text }], edited: now, copied: true, masked: false };
 }
 // What a branch takes from its chat besides the messages (keep: fields of the chat, copied in this order), what the

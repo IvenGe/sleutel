@@ -232,3 +232,23 @@ test('an edited reply holds the new text and its mark, keeps its steps and token
   assert.deepStrictEqual(texts(chat), ['Capital?', 'The capital is Paris.']);
   assert.deepStrictEqual([chat.messages[1].vi, chat.messages[1].versions.map(v => v[0].content[0].text)], [1, ['The capital is Lyon.', 'The capital is Paris.']]);
 });
+
+// IMPROVE5 step 4 fix round (check-server-and-privacy, should): the edited reply of a run of a scheduled task kept the
+// task's mark, so the server's cut of old runs (api/lib/tasks.js withoutOldRuns) took it out with its question once the
+// chat passed 400 messages, the original in its versions too, and the person's words were gone everywhere. It drops the
+// mark as a reply asked again with Retry has none, so the server keeps it and its question. What the mark told stays:
+// it read the web unless the task searched nothing (web: true, which features/memory.js and paired/run.js read), and
+// its tokens, which the server counted and the page never priced, do not become a price under it. Seen failing on the
+// branch: editedReply kept task 'task-1' and the usage.
+test('an edited reply of a scheduled task loses the task mark and its tokens, and keeps what it read of the web', async () => {
+  const { editedReply } = await load();
+  const run = extra => reply('Today: sunny.', { provider: 'anthropic', model: 'claude-sonnet-5', task: 'task-1', at: 5, usage: { in: 900, out: 40 }, ...extra });
+  const searched = editedReply(run({ web: true }), 'Today: rain later.', 42);
+  assert.deepStrictEqual(searched, { role: 'assistant', content: [{ type: 'text', text: 'Today: rain later.' }], provider: 'anthropic', model: 'claude-sonnet-5', at: 5,
+    web: true, edited: 42, copied: true, masked: false });
+  assert.strictEqual(editedReply(run({}), 'x', 42).web, true, 'a reply of a task from before the mark counts as one that searched');
+  assert.strictEqual(editedReply(run({ web: false }), 'x', 42).web, false, 'a task with web search off searched nothing');
+  // A reply of the person's own chat keeps its tokens, as before, and gets no web mark.
+  const own = editedReply(reply('a', { usage: { in: 1, out: 2 } }), 'b', 42);
+  assert.deepStrictEqual([own.usage, 'web' in own, 'task' in own], [{ in: 1, out: 2 }, false, false]);
+});
