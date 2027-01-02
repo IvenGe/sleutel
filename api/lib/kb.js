@@ -91,7 +91,14 @@ module.exports = function createKb({ files, nextRev, free = null, minFree = 0, q
       for (const f of files.namesStrict(dir)) if (f.endsWith('.json')) { const e = entryOf(dir, f); if (e) out.push(e); }
       return reply(200, { docs: out, quota: Number.isFinite(quota) ? quota : null, most: MAX_DOCS });
     }],
-    ['GET', ONE, ({ account: a, match, reply }) => { const r = files.readJson(fileOf(a, match[1]), null); return r ? reply(200, r) : reply(404, { error: 'Not found' }); }],
+    // A record that is not there, or cannot be read as one (cut off where it was written: a SyntaxError), is 'Not found'.
+    // A read the disk refuses for a moment (EMFILE, EIO) throws (500): the page keeps the file's mark and asks again,
+    // never taking the file for gone from the server.
+    ['GET', ONE, ({ account: a, match, reply }) => {
+      let r;
+      try { r = files.readJsonIfThere(fileOf(a, match[1])); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+      return r ? reply(200, r) : reply(404, { error: 'Not found' });
+    }],
     // After the body is read and before anything is written, the room: 507 { error: 'disk' } or { error: 'quota' }. The
     // record is { rev, size, data }, or { rev, size, from, data } when it keeps from (see noRoom), data always last.
     ['PUT', ONE, async ({ account: a, match, body, reply }) => {

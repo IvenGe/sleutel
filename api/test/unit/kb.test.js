@@ -475,3 +475,26 @@ test('on the disk a save whose quota cannot be counted, as the stats of the othe
   write('empty000', '');
   assert.equal((await call(kb, 'PUT', '/kb/small000', { account, body: { data: { text: 's' } } })).status, 200, 'an empty file and one that is not there count as 0; only a refused stat fails');
 });
+
+// IMPROVE5 (server-1): a read of a project file that the disk refuses for a moment (EMFILE under load, EIO) is no "Not
+// found": the page would take the file for gone from the server. GET /kb/<id> answers 500 then (the router's answer to a
+// route that throws), and the page keeps the file's mark and asks again; a file that is not there, or a record cut off
+// where it was written, is still 404.
+test('on the disk a read of a project file that the disk refuses answers 500, never 404; not there and cut off are still 404', async t => {
+  const { fs, path, kb, account, dir, write } = onDisk(t);
+  const put = await call(kb, 'PUT', '/kb/doc00001', { account, body: { data: { name: 'notes.md', text: 'readable text of a project file' } } });
+  assert.equal(put.status, 200);
+  const file = path.join(dir, 'doc00001.json'), readFileSync = fs.readFileSync;
+  let left = 1;
+  fs.readFileSync = function (f, ...a) { if (left > 0 && path.resolve(String(f)) === file) { left--; throw Object.assign(new Error('EMFILE: too many open files, open ' + f), { code: 'EMFILE' }); } return readFileSync.call(this, f, ...a); };
+  t.after(() => { fs.readFileSync = readFileSync; });
+  await assert.rejects(call(kb, 'GET', '/kb/doc00001', { account }), { code: 'EMFILE' }, 'not 404: the file is there');
+  fs.readFileSync = readFileSync;
+  const again = await call(kb, 'GET', '/kb/doc00001', { account });
+  assert.equal(again.status, 200);
+  assert.deepEqual(again.body, { rev: put.body.rev, size: JSON.stringify({ name: 'notes.md', text: 'readable text of a project file' }).length, data: { name: 'notes.md', text: 'readable text of a project file' } });
+  assert.deepEqual([(await call(kb, 'GET', '/kb/doc00009', { account })).status, (await call(kb, 'GET', '/kb/doc00009', { account })).body], [404, { error: 'Not found' }], 'not there');
+  write('cut00001', JSON.stringify({ rev: 11, size: 900008, data: { text: 'q'.repeat(900000) } }).slice(0, 500000));
+  write('empty001', '');
+  for (const id of ['cut00001', 'empty001']) assert.deepEqual([(await call(kb, 'GET', '/kb/' + id, { account })).status], [404], id + ': cut off, or empty');
+});
