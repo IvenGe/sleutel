@@ -153,16 +153,19 @@ function drawn(c, m, i) {
 }
 // The focus on a button of a message (Copy reply, Edit message) when the same chat is drawn anew (news of it came, or the
 // copy that waited while an edit box was open): the same button of the same message gets it back, so that a keyboard user
-// keeps their place. The focus in an edit box is the box's own (editOpen).
+// keeps their place. A message can hold several buttons of one name (Send the result to Sleutel under each block of
+// Python): the one at the same place among them gets it, else the first. The focus in an edit box is the box's own
+// (editOpen).
 function focusOn(th, c) {
   const a = document.activeElement;
   if (!c || th.dataset.chat !== c.id || !a || a === th || !th.contains(a) || a.closest('.edit-box')) return null;
   const msg = a.closest('#thread > *'), label = a.getAttribute('aria-label'), i = [...th.children].indexOf(msg);
   if (i < 0 || !label) return null;
+  const named = box => [...box.querySelectorAll(`[aria-label="${CSS.escape(label)}"]`)], nth = Math.max(0, named(msg).indexOf(a));
   return {
     putBack() {
       if (document.activeElement && document.activeElement !== document.body) return;
-      const at = th.children[i], again = at && at.querySelector(`[aria-label="${CSS.escape(label)}"]`);
+      const at = th.children[i], all = at ? named(at) : [], again = all[nth] || all[0];
       if (again) again.focus({ preventScroll: true });
     },
   };

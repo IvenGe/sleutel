@@ -255,11 +255,13 @@ function paintRun(id, key, code, shown = null) {
   for (const at of RUN_EL.get(id) || []) paintBox(at, key, code, shown && shown.m === at.m ? shown.r : undefined);
 }
 // What the box of a run that did not end by itself says (r.end): Python could not be loaded (while this device is offline,
-// that; else the CDN of Pyodide could not be reached), it was stopped, or it passed the time limit of PY_LIMIT.
+// that; else the CDN of Pyodide could not be reached), it did not finish loading within the time limit of PY_LIMIT (the
+// CDN answered too slowly), it was stopped, or it passed that limit while it ran.
 const PY_HOST = new URL(PYODIDE).host, PY_LIMIT = 180000;
 const ENDS = {
   load: () => typeof navigator !== 'undefined' && navigator.onLine === false ? 'Python could not be loaded: this device is offline. Choose Run again once it is back online.'
     : `Python could not be loaded in this browser: ${PY_HOST} could not be reached. Check the connection, then choose Run again.`,
+  slow: () => `Python did not finish loading within 3 minutes: ${PY_HOST} answered too slowly. Choose Run again once the connection is faster.`,
   stop: () => 'You stopped the code.',
   time: () => 'The code was stopped after 3 minutes, the longest a run may take in the browser.',
 };
@@ -308,7 +310,7 @@ function drawBox({ chat, m, box }, key, code, r = m.runs && m.runs[key]) {
   if (end) { const p = el('p', 'run-gone'); p.textContent = ENDS[end](); p.id = 'run-desc-' + (++runDesc); desc.push(p.id); box.appendChild(p); }
   if (r.slim) { const p = el('p', 'run-gone'); p.textContent = 'Its charts and files were not kept, as this browser\'s storage was full. Run the code again to see them.'; box.appendChild(p); }
   const row = el('div', 'run-row'), meta = el('span', 'run-meta'), took = r.ms ? `, ${(r.ms / 1000).toFixed(1)} s` : '';
-  meta.textContent = end === 'load' ? 'Did not run' : end ? `Stopped in your browser${took}` : `${r.err ? 'Stopped with an error' : 'Ran'} in your browser${took}`; row.appendChild(meta);
+  meta.textContent = end === 'load' || end === 'slow' ? 'Did not run' : end ? `Stopped in your browser${took}` : `${r.err ? 'Stopped with an error' : 'Ran'} in your browser${took}`; row.appendChild(meta);
   meta.id = 'run-desc-' + (++runDesc); desc.push(meta.id);
   (r.files || []).forEach(f => row.appendChild(pbtn(`⤓ ${f.name}`, () => {
     const bytes = f.b64 ? b64ToBytes(f.b64) : RUN_FILES.get(id + ':' + f.name); if (!bytes) { toast('This file was too big to keep. Run the code again.'); return; }
@@ -376,12 +378,12 @@ async function runOnce(chat, m, key, code) {
       resolve(r);
     };
     // Stop and the time limit take the frame away, which ends its worker. A run that still waits has no frame yet,
-    // and the run before it goes on. why: 'stop', 'time', or 'load' for the limit reached before the worker said
-    // Running… (ran): Python or its packages did not load in time, and the code never began.
-    const stop = why => { if (job.over) return; const f = frame; end(why === 'load' ? { load: true } : { stopped: why }); if (f) dropFrame(f); pyNext(); };
+    // and the run before it goes on. why: 'stop', 'time', or 'slow' for the limit reached before the worker said
+    // Running… (ran): Python or its packages did not finish loading in time, and the code never began.
+    const stop = why => { if (job.over) return; const f = frame; end(why === 'slow' ? { slow: true } : { stopped: why }); if (f) dropFrame(f); pyNext(); };
     function start() {
       frame = pythonFrame(chat.id); live.status = 'Starting Python…'; repaint();
-      timer = setTimeout(() => stop(ran ? 'time' : 'load'), PY_LIMIT);
+      timer = setTimeout(() => stop(ran ? 'time' : 'slow'), PY_LIMIT);
       PY_WAIT.set(run, { frame, end: r => { end(r); pyNext(); }, take: (t, x) => {
         if (t === 'done') { end(doneOf(x)); pyNext(); }
         else if (t === 'error') { end({ error: isText(x) ? x : 'Python stopped working.' }); pyNext(); }
@@ -410,7 +412,7 @@ async function runOnce(chat, m, key, code) {
   const out = live.out + (res.shown ? res.shown + '\n' : '') + (!res.error && live.err.trim() ? live.err : '')   // warnings
     + (left ? `${left === 1 ? '1 chart is' : left + ' charts are'} not shown, as the charts of a run are kept up to ${IMG_KEEP / 1e6} MB in all.\n` : '');
   // A run that did not end by itself says how (end), and has no error: the code was not wrong.
-  const ended = res.load ? 'load' : res.stopped === 'stop' || res.stopped === 'time' ? res.stopped : '';
+  const ended = res.load ? 'load' : res.slow ? 'slow' : res.stopped === 'stop' || res.stopped === 'time' ? res.stopped : '';
   const r = { out: tail(out), err: res.error ? errText.slice(-6000) : '', imgs: imgs.map(b => 'data:image/png;base64,' + b), files, ms: Date.now() - t0, at: Date.now(), ...(ended ? { end: ended } : {}) };
   RUNS.delete(id); PAINTS.delete(id);
   // Into the chat and the message as they are kept now: a result written into a copy that a pull replaced would be

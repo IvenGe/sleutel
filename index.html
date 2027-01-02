@@ -2008,6 +2008,8 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .chat-writing::before{content:'';display:inline-block;width:6px;height:6px;margin-right:6px;border-radius:50%;background:var(--accent);vertical-align:1px}
 .chat-item.is-writing .chat-link{height:auto;min-height:34px;padding-block:5px}
 .chat-item.is-writing .chat-link::after{display:none}
+/* On a touch screen the buttons under the result of a Python run are 40 px high, as those of the head of a code block. */
+@media (pointer:coarse){.run-row .code-copy{min-height:40px}}
 </style>
 </head>
 <body>

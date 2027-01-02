@@ -258,3 +258,11 @@ test('a run keeps its end when it is load, stop or time, and drops any other end
   assert.deepStrictEqual(kept.b, { out: 'so far\n', err: '', imgs: [], files: [], ms: 5, end: 'stop' });
   assert.deepStrictEqual(kept.h, { out: 'old', err: 'You stopped the code.', imgs: [], files: [] }, 'a run kept before there was an end is read as it is');
 });
+
+// IMPROVE5 note 22 (n3): a run whose time limit came while Python was still loading ends as 'slow' (features/python.js),
+// and an export and an import keep it, as they keep load, stop and time. Seen failing at 018f304: the end went.
+test('a run keeps its end slow: Python did not finish loading in time', async () => {
+  const runs = { a: { out: '', err: '', imgs: [], files: [{ name: 'made.txt', size: 4 }], ms: 180000, end: 'slow' } };
+  const kept = (await read([chat('c-slow', [user('run it'), reply('```python\nprint(1)\n```', { runs })])])).chats[0].messages[1].runs;
+  assert.deepStrictEqual(kept.a, { out: '', err: '', imgs: [], files: [{ name: 'made.txt', size: 4 }], ms: 180000, end: 'slow' });
+});

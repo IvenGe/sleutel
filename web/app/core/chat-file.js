@@ -14,7 +14,7 @@ const readable = b => isObj(b) && isText(b.type) && (b.type !== 'text' || isText
 // (never an address, which the box would fetch), its files by name, and how a run that did not end by itself ended
 // (end: Python could not be loaded, it was stopped, or it passed the time limit); whatever else a run holds comes from
 // elsewhere.
-const PNG = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, BASE64 = /^[A-Za-z0-9+/]*={0,2}$/, ENDS = ['load', 'stop', 'time'];
+const PNG = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, BASE64 = /^[A-Za-z0-9+/]*={0,2}$/, ENDS = ['load', 'slow', 'stop', 'time'];
 function readRun(r) {
   if (!isObj(r)) return null;
   const files = Array.isArray(r.files) ? r.files.filter(f => isObj(f) && isText(f.name) && f.name)

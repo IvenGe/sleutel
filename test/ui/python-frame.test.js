@@ -524,18 +524,26 @@ test('output that prints a line of ``` stays one code block when sent: a link af
 });
 
 // The 3-minute limit counts from the run's turn, while Python and its packages load as well: reached before the code
-// began, Python did not load in time, and the code never ran, so nothing asks the model to change it.
-test('the time limit reached while Python still loads is said as Python that could not be loaded, and asks nothing of the model', async () => {
+// began, Python did not load in time, and the code never ran, so nothing asks the model to change it. Changed on purpose
+// by IMPROVE5 (note 22, n3): the load was slow, not unreachable, so the box says so (end 'slow'); on 018f304 it said
+// the host could not be reached (end 'load'). A load that failed keeps 'load' and its words (the test above). The page's
+// clock runs the 3 minutes; the stand-in of Pyodide takes a minute of real time to load.
+const SLOW = 'Python did not finish loading within 3 minutes: cdn.jsdelivr.net answered too slowly. Choose Run again once the connection is faster.';
+test('the time limit reached while Python still loads says that it loaded too slowly, and asks nothing of the model', async () => {
   const slow = await open(app); await slow.use('anthropic', 'claude-haiku-5-5');
   await fakePyodide(slow.ctx, { delay: 60000 });
   try {
-    const id = await put(slow, 'print("never")');
-    await slow.page.evaluate(() => { const was = window.setTimeout; window.setTimeout = (fn, ms, ...a) => was(fn, ms === 180000 ? 800 : ms, ...a); });
+    await slow.page.clock.install();
+    await slow.reload();
+    const id = await put(slow, 'print("never")\n#file made.txt early');
     await run(0, slow);
+    await slow.page.waitForFunction(() => /Loading|Starting/.test((document.querySelector('#thread .run-status') || {}).textContent || ''));
+    await slow.page.clock.fastForward('03:01');
     const r = await result(0, slow);
-    assert.deepEqual([r.gone, r.meta, r.buttons, r.out, r.err], [LOAD, 'Did not run', ['Run again'], '', '']);
+    assert.deepEqual([r.gone, r.meta, r.buttons, r.out, r.err], [SLOW, 'Did not run', ['Run again'], '', '']);
     const [kept] = Object.values(await slow.sl(id => window.__sl.chats.find(c => c.id === id).messages[1].runs, id));
-    assert.deepEqual([kept.end, kept.err], ['load', '']);
+    assert.deepEqual([kept.end, kept.err], ['slow', '']);
+    assert.equal(await slow.page.locator('#replyNews').textContent(), SLOW, 'the news of the run uses its words');
   } finally { await slow.close(); }
 });
 
@@ -601,4 +609,37 @@ test('Send the result by keyboard: after the reply the focus is back on the butt
   await sleep(300);
   assert.deepEqual(await page.evaluate(() => { const a = document.activeElement, b = document.querySelector('#thread .run-out'); return [!!b && b.contains(a), a.textContent]; }),
     [true, 'Send the result to Sleutel']);
+});
+
+// IMPROVE5 note 22 (gui-1, n2 of the review of 1b71d6a): on a touch screen the buttons under a result (the file it made,
+// Run again, Send the result to Sleutel, Ask Sleutel to fix it or about it) are 40 px high, as the buttons of the head of
+// a code block are. Seen failing at 018f304: 26 px (the probe verify1/v-gui12 of the review).
+test('on a touch screen the buttons under a result are at least 40 px high', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
+  await phone.use('anthropic', 'claude-haiku-5-5');
+  await fakePyodide(phone.ctx);
+  try {
+    await put(phone, 'print("forty-two")\n#file report.csv a,b', '#error NameError: x');
+    await run(0, phone); await result(0, phone);
+    await run(1, phone); await result(1, phone);
+    const sizes = await phone.page.evaluate(() => [...document.querySelectorAll('#thread .run-out .run-row button')].map(b => [b.textContent, Math.round(b.getBoundingClientRect().height)]));
+    assert.deepEqual(sizes.map(([t]) => t), ['⤓ report.csv', 'Run again', 'Send the result to Sleutel', 'Run again', 'Ask Sleutel to fix it']);
+    assert.deepEqual(sizes.filter(([, h]) => h < 40), [], 'every button is at least 40 px high: ' + JSON.stringify(sizes));
+  } finally { await phone.close(); }
+});
+
+// After Send the result to Sleutel of the second of two blocks in a reply, pressed with the keyboard, the focus is on the
+// second block's button once the question is in and the reply drawn anew (ui/thread.js focusOn keeps which of the
+// buttons of that name had it). Seen failing at 018f304: the focus went to the first block's button (the probe r1-two-runs
+// of the check of IMPROVE4 step 2).
+test('Send the result of the second of two blocks by keyboard: the focus comes back to the second block', async () => {
+  await put(ui, 'print("first")', 'print("second")');
+  await run(0); await result(0);
+  await run(1); await result(1);
+  await page.locator('#thread .run-out').nth(1).locator('.run-row button', { hasText: 'Send the result to Sleutel' }).focus();
+  await page.keyboard.press('Enter');
+  await ui.reply();
+  await sleep(300);
+  assert.deepEqual(await page.evaluate(() => { const a = document.activeElement, boxes = [...document.querySelectorAll('#thread .run-out')], b = a && a.closest('.run-out');
+    return [boxes.indexOf(b), a.textContent]; }), [1, 'Send the result to Sleutel']);
 });
