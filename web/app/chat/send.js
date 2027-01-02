@@ -11,7 +11,7 @@ import { blockKind } from '../core/stored-rules.js';
 import { keepOnServer, withBytes } from '../core/stored.js';
 import { secretIn } from '../core/passwords.js';
 import { confirmDialog, toast } from '../ui/toast.js';
-import { stepsEl, updateSteps } from '../ui/steps.js';
+import { endedNews, stepsEl, updateSteps } from '../ui/steps.js';
 import { maxInputOf, modelList, modelName } from './models.js';
 import { apiError, ask, explain, headers, onRoad, PER_MINUTE, settle, siteSays } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
@@ -623,9 +623,10 @@ export async function runAssistant(chat, opts = {}) {
 // (index.html): the thread itself is no live region, as it is drawn anew whole when a chat opens. 'Reply finished: ' and
 // the start of the reply as it is drawn (its text, spaces joined, at most NEWS_MOST characters), 'Reply stopped.' after a
 // Stop, or 'Reply failed. ' and the words of the note under it. The news of steps and of the question of a command
-// (ui/steps.js, sandbox/tool.js) use the same line; what the last drawing of the reply told there (how a discussion of
-// agents ended) goes first, in the same words: set in the same moment, only the last words of the line would be said.
-// Nothing is stored or sent.
+// (ui/steps.js, sandbox/tool.js) use the same line; what the last drawing of the reply told there goes first, in the same
+// words: set in the same moment, only the last words of the line would be said. A discussion of agents that a final reply
+// follows is said in the one line of its end: 'Reply finished after 3 agents discussed in 2 rounds: …' (ui/steps.js
+// endedNews, the agents line as ui/step-lines.js writes it). Nothing is stored or sent.
 const NEWS_MOST = 300, NOT_READ = 'button, .code-head, .code-tools, .katex, .sr, [hidden], [aria-hidden="true"], script, style';
 const BLOCK = 'p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr, td, th, dt, dd, div, br';
 function shownText(root) {
@@ -644,8 +645,9 @@ function replyNews(chat, msg, heard = '') {
   else if (msg.error) { const note = box && box.querySelector('.msg-error'); words = 'Reply failed. ' + ((note && note.textContent.trim()) || msg.error); }
   else {
     const prose = box && (box._prose || box.querySelector(':scope > .prose'));
-    const text = (prose ? shownText(prose) : answerOf(msg)).replace(/\s+/g, ' ').trim();
-    words = !text ? 'Reply finished.' : 'Reply finished: ' + (text.length > NEWS_MOST ? text.slice(0, NEWS_MOST).trimEnd() + '…' : text);
+    const text = (prose ? shownText(prose) : answerOf(msg)).replace(/\s+/g, ' ').trim(), agents = endedNews(msg);
+    const end = agents ? `Reply finished after ${agents.replace(/[.…]$/, '')}` : 'Reply finished';
+    words = !text ? end + '.' : end + ': ' + (text.length > NEWS_MOST ? text.slice(0, NEWS_MOST).trimEnd() + '…' : text);
   }
   if (told && told !== heard) words = told.replace(/[.…]?$/, '.') + ' ' + words;
   tellNews(chat.id, words);

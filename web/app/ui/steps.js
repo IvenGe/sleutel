@@ -300,11 +300,16 @@ function sameLine(h, w) {
 // What a screen reader is told of a discussion: the words of the line above its steps, without the clock, each time
 // they change, and once it is done what it came to. In #replyNews, a status line outside the thread (index.html), as
 // the thread is drawn anew with every word of a reply. Only a discussion that was in the making in this page is told.
+// When a final reply follows (the reply has text, and was neither stopped nor failed), what it came to is not told on its
+// own: the end of the reply says it, in one line (chat/send.js replyNews: 'Reply finished after <it>: …', endedNews).
 function news(m, steps, live) {
   const u = uiOf(m), line = $('replyNews'), words = live ? liveLabel(steps) : u.news ? summary(steps) : '';
   if (!line || !words || words === u.news) return;
+  if (!live && !m.stopped && !m.error && (m.content || []).some(b => b && b.type === 'text' && String(b.text || '').trim())) { u.news = ''; u.ended = words; return; }
   u.news = live ? words : ''; line.textContent = words;
 }
+// What a discussion that was in the making in this page came to, for the end of its reply, once (news above).
+export function endedNews(m) { const u = uiOf(m), words = u.ended || ''; delete u.ended; return words; }
 
 /* ---- what the user opened, and the clock of a reply in the making ---- */
 const UI = new WeakMap();
